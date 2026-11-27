@@ -169,6 +169,14 @@ const STATE = {
   toastTimer: null,
   // Temporary input prompt modal
   promptModal: null,
+  // Searchable persistent help overlay (closed by Escape, never by timer)
+  helpOpen: false,
+  helpSearching: false,
+  helpFilter: '',
+  helpModal: null,
+  helpShown: false,
+  helpSearchModal: null,
+  helpKeys: [],
   // Re-entrancy and focus-feedback guards
   isApplyingLayout: false,
   ignoreEventsUntil: 0,
@@ -2526,6 +2534,9 @@ function syncManagedHotkeysRegistration() {
   if (shouldDisable && STATE.resizeMode) {
     exitResizeMode();
   }
+  if (shouldDisable && STATE.helpOpen) {
+    closeHelpOverlay();
+  }
   for (const kh of STATE.managedKeys) {
     try {
       if (shouldDisable) {
@@ -2609,16 +2620,19 @@ function enterResizeMode() {
   bindTemp('k', [], () => adjustSplitOrScratchpad('h', -CONFIG.RESIZE_STEP));
   bindTemp('j', [], () => adjustSplitOrScratchpad('h', CONFIG.RESIZE_STEP));
 
-  bindTemp('left', ['shift'], () => resizeScratchpadContainer(-0.05, 0));
-  bindTemp('right', ['shift'], () => resizeScratchpadContainer(0.05, 0));
-  bindTemp('up', ['shift'], () => resizeScratchpadContainer(0, -0.05));
-  bindTemp('down', ['shift'], () => resizeScratchpadContainer(0, 0.05));
-
   bindTemp('=', [], () => {
     const ctx = getActiveTreeContext();
+    let changed = false;
     const match = findNearestAncestorSplit(ctx.root, ctx.activeFrameId, null);
     if (match) {
       match.split.ratio = 0.5;
+      changed = true;
+    }
+    if (ctx.isScratchpad) {
+      ctx.screenState.scratchpad.box = { x: 0.14, y: 0.14, w: 0.72, h: 0.72 };
+      changed = true;
+    }
+    if (changed) {
       applyLayout(ctx.screen, { forceResize: true, focusActive: false });
     }
   });
@@ -2627,17 +2641,7 @@ function enterResizeMode() {
   bindTemp('return', [], exitResizeMode);
 
   renderPersistentHUD();
-  notifyToast('Resize Mode: Arrows/HJKL resize split (Shift+Arrows resize scratchpad, Esc/Enter exit)', 2.0);
-}
-
-function resizeScratchpadContainer(dw, dh) {
-  const ss = getScreenState(currentScreen());
-  const box = ss.scratchpad.box;
-  box.w = Math.min(0.96, Math.max(0.3, box.w + dw));
-  box.h = Math.min(0.96, Math.max(0.3, box.h + dh));
-  box.x = (1 - box.w) / 2;
-  box.y = (1 - box.h) / 2;
-  applyLayout(currentScreen(), { forceResize: true, focusActive: false });
+  notifyToast('Resize Mode: Arrows/HJKL resize split (= reset, Esc/Enter exit)', 2.0);
 }
 
 function exitResizeMode() {
@@ -2758,40 +2762,220 @@ function launchTerminal() {
   }
 }
 
+const HELP_KEYBINDING_LINES = [
+  'META+F12 / ALTMETA+F12 : Pause Window Management (keep layout) / Toggle Hotkeys Passthrough',
+  'META+I / ALTMETA+I     : Split current frame Horizontally (Top/Bottom) / Vertically (Left/Right)',
+  'META+X                 : Destroy/close current split frame (merges tabs into sibling)',
+  'META+W / ALTMETA+W     : Focus next / previous split frame',
+  'META+Tab / ALTMETA+Tab : Forward / backward circulate split frame focus',
+  'META+A / S / D / F     : Switch to Tab 1 / 2 / 3 / 4 in active frame',
+  'META+] / META+[        : Next / previous tab inside active frame (vim-scrolls < >)',
+  'ALTMETA+] / [          : Scroll HUD tab bar horizontally right > / left <',
+  'META+, / META+.        : Move current tab right / left within frame',
+  'META+Z (or ALTMETA+S)  : Shade / unshade (roll up) current window',
+  'META+Q                 : Toggle focused window native full-screen',
+  'META+T / ALTMETA+T     : Tag current window / Clear all tags',
+  'META+N                 : Attach all tagged windows to current split or scratchpad frame',
+  'META+Space             : Toggle Scratchpad (supports its own splits, tabs & resize)',
+  'ALTMETA+Space          : Move focused window into / out of Scratchpad',
+  'ALTMETA+D              : Detach (float) window or reattach floating window to active split',
+  'META+R / ALTMETA+R     : Toggle Resize mode (Arrows/HJKL, = reset, Esc exit) / Raise focused window',
+  'META+H / META+V        : Maximize/restore current frame full width / full height',
+  'META+1..0              : Switch to Workspace 1..10',
+  'META+` / ALTMETA+`     : Cycle next / previous non-empty workspace & full-screen apps',
+  'META+Esc / ALTMETA+Esc : Focus next / previous monitor (also ALTMETA+1..9, META+F1..F3)',
+  'META+F5 / ALTMETA+F5   : Save Workspace & Scratchpad layout / Restore saved layout',
+  'META+F9 / ALTMETA+F9   : Query/rename workspace / Reset workspace (or Scratchpad when open)',
+  'META+U / META+B        : Toggle Desktop Splits HUD / Toggle per-frame top Tab Bars',
+  'META+G / META+J        : Go to window query / Run shell command (also ALTMETA+M)',
+  'META+Return            : Launch / focus terminal emulator',
+  'META+L / ALTMETA+L     : Sleep display (pmset) / Force re-apply layout (nudge)',
+  'META+C / ALTMETA+C     : Close current window / Terminate app owning window',
+  'META+/                 : Show searchable keybindings help (/ or ? to filter, Esc to close)',
+];
+
+function clearHelpKeys() {
+  for (const id of STATE.helpKeys) {
+    try {
+      Key.off(id);
+    } catch (e) {}
+  }
+  STATE.helpKeys = [];
+}
+
+function bindHelpKeys(includeSearchTriggers) {
+  clearHelpKeys();
+  const bindTemp = (key, mods, fn) => {
+    const id = Key.on(key, mods, fn);
+    if (id) STATE.helpKeys.push(id);
+  };
+  bindTemp('escape', [], () => closeHelpOverlay());
+  if (includeSearchTriggers) {
+    bindTemp('/', [], () => openHelpSearchInput());
+    bindTemp('/', ['shift'], () => openHelpSearchInput());
+  }
+}
+
+function filterHelpLines(query) {
+  const q = (query || '').trim().toLowerCase();
+  if (!q) return HELP_KEYBINDING_LINES;
+  const tokens = q.split(/\s+/).filter(Boolean);
+  return HELP_KEYBINDING_LINES.filter((line) => {
+    const lower = line.toLowerCase();
+    return tokens.every((tok) => lower.includes(tok));
+  });
+}
+
+function renderHelpOverlay(filterQuery) {
+  const scr = currentScreen();
+  if (!scr) return;
+  if (filterQuery !== undefined) {
+    STATE.helpFilter = String(filterQuery || '');
+  }
+
+  const matched = filterHelpLines(STATE.helpFilter);
+  const hasFilter = STATE.helpFilter.trim().length > 0;
+  const header = hasFilter
+    ? `─── NotionWM Keybindings │ Filter: "${STATE.helpFilter.trim()}" (${matched.length}/${HELP_KEYBINDING_LINES.length}) ───`
+    : `─── NotionWM Keybindings (META = ${META_LABEL}, ALTMETA = ${ALTMETA_LABEL}) ───`;
+  const body =
+    matched.length > 0
+      ? matched
+      : [`  (No matching keybindings for "${STATE.helpFilter.trim()}")`];
+  const footer = STATE.helpSearching
+    ? '─── Type to filter  │  Enter: keep results  │  Esc: close ───'
+    : '─── Press / or ? to filter search  │  Esc: close ───';
+
+  const text = [header].concat(body, [footer]).join('\n');
+
+  if (!STATE.helpModal) {
+    const m = new Modal();
+    m.appearance = 'dark';
+    m.font = CONFIG.HUD_FONT;
+    m.weight = 12;
+    m.duration = 0;
+    m.animationDuration = 0;
+    m.hasShadow = true;
+    m.textAlignment = 'left';
+    STATE.helpModal = m;
+    STATE.helpShown = false;
+  }
+
+  STATE.helpModal.text = text;
+  const hf = STATE.helpModal.frame();
+  const vf = scr.visibleFrame();
+
+  if (STATE.helpSearching && STATE.helpSearchModal) {
+    const sf = STATE.helpSearchModal.frame();
+    const searchY = Math.round(vf.y + vf.height * 0.84 - sf.height);
+    STATE.helpSearchModal.origin = {
+      x: Math.round(vf.x + (vf.width - sf.width) / 2),
+      y: searchY,
+    };
+    STATE.helpModal.origin = {
+      x: Math.round(vf.x + (vf.width - hf.width) / 2),
+      y: Math.max(Math.round(vf.y + 16), Math.round(searchY - hf.height - 10)),
+    };
+  } else {
+    STATE.helpModal.origin = {
+      x: Math.round(vf.x + (vf.width - hf.width) / 2),
+      y: Math.round(vf.y + (vf.height - hf.height) / 2),
+    };
+  }
+
+  if (!STATE.helpShown) {
+    STATE.helpModal.show();
+    STATE.helpShown = true;
+  }
+}
+
+function closeHelpSearchInputOnly() {
+  STATE.helpSearching = false;
+  if (STATE.helpSearchModal) {
+    try {
+      STATE.helpSearchModal.origin = OFFSCREEN_ORIGIN;
+      STATE.helpSearchModal.close();
+    } catch (e) {}
+    STATE.helpSearchModal = null;
+  }
+}
+
+function openHelpSearchInput() {
+  if (!STATE.helpOpen) return;
+  closeHelpSearchInputOnly();
+  STATE.helpSearching = true;
+  // Unbind '/' and '?' so user can type freely, while keeping Escape bound to close everything
+  bindHelpKeys(false);
+
+  const scr = currentScreen();
+  if (!scr) return;
+  const vf = scr.visibleFrame();
+  const m = new Modal();
+  m.appearance = 'dark';
+  m.font = CONFIG.HUD_FONT;
+  m.weight = 14;
+  m.duration = 0;
+  m.animationDuration = 0;
+  m.hasShadow = true;
+  m.isInput = true;
+  m.inputPlaceholder = 'Filter help (e.g. split, scratchpad, tab, F5)... [Esc to close]';
+  if (STATE.helpFilter) {
+    m.text = STATE.helpFilter;
+  }
+  m.textDidChange = (value) => {
+    if (!STATE.helpOpen) return;
+    renderHelpOverlay(value || '');
+  };
+  m.textDidCommit = (value, action) => {
+    if (!STATE.helpOpen) return;
+    STATE.helpFilter = String(value || '');
+    closeHelpSearchInputOnly();
+    if (STATE.helpOpen) {
+      bindHelpKeys(true);
+      renderHelpOverlay(STATE.helpFilter);
+    }
+  };
+
+  STATE.helpSearchModal = m;
+  const sf = m.frame();
+  const searchY = Math.round(vf.y + vf.height * 0.84 - sf.height);
+  m.origin = {
+    x: Math.round(vf.x + (vf.width - sf.width) / 2),
+    y: searchY,
+  };
+  m.show();
+  m.focus();
+  renderHelpOverlay(STATE.helpFilter);
+}
+
+function closeHelpOverlay() {
+  clearHelpKeys();
+  closeHelpSearchInputOnly();
+  STATE.helpOpen = false;
+  STATE.helpFilter = '';
+  if (STATE.helpModal && STATE.helpShown) {
+    STATE.helpModal.origin = OFFSCREEN_ORIGIN;
+  }
+  // Return keyboard focus smoothly to the active window
+  const w = getActiveContextWindow();
+  if (w) {
+    try {
+      setEventGuard(180);
+      w.focus();
+    } catch (e) {}
+  }
+}
+
 function showKeybindingsHelp() {
-  const helpText = [
-    `─── NotionWM Keybindings (META = ${META_LABEL}, ALTMETA = ${ALTMETA_LABEL}) ───`,
-    'META+F12 / ALTMETA+F12 : Pause Window Management (keep layout) / Toggle Hotkeys Passthrough',
-    'META+I / ALTMETA+I     : Split current frame Horizontally (Top/Bottom) / Vertically (Left/Right)',
-    'META+X                 : Destroy/close current split frame (merges tabs into sibling)',
-    'META+W / ALTMETA+W     : Focus next / previous split frame',
-    'META+Tab / ALTMETA+Tab : Forward / backward circulate split frame focus',
-    'META+A / S / D / F     : Switch to Tab 1 / 2 / 3 / 4 in active frame',
-    'META+] / META+[        : Next / previous tab inside active frame (vim-scrolls < >)',
-    'ALTMETA+] / [          : Scroll HUD tab bar horizontally right > / left <',
-    'META+, / META+.        : Move current tab right / left within frame',
-    'META+Z (or ALTMETA+S)  : Shade / unshade (roll up) current window',
-    'META+Q                 : Toggle focused window native full-screen',
-    'META+T / ALTMETA+T     : Tag current window / Clear all tags',
-    'META+N                 : Attach all tagged windows to current split or scratchpad frame',
-    'META+Space             : Toggle Scratchpad (supports its own splits, tabs & resize)',
-    'ALTMETA+Space          : Move focused window into / out of Scratchpad',
-    'ALTMETA+D              : Detach (float) window or reattach floating window to active split',
-    'META+R / ALTMETA+R     : Toggle Resize mode (Arrows/HJKL, Shift+Arrows) / Raise focused window',
-    'META+H / META+V        : Maximize/restore current frame full width / full height',
-    'META+1..0              : Switch to Workspace 1..10',
-    'META+` / ALTMETA+`     : Cycle next / previous non-empty workspace & full-screen apps',
-    'META+Esc / ALTMETA+Esc : Focus next / previous monitor (also ALTMETA+1..9, META+F1..F3)',
-    'META+F5 / ALTMETA+F5   : Save Workspace & Scratchpad layout / Restore saved layout',
-    'META+F9 / ALTMETA+F9   : Query/rename workspace / Reset workspace (or Scratchpad when open)',
-    'META+U / META+B        : Toggle Desktop Splits HUD / Toggle per-frame top Tab Bars',
-    'META+G / META+J        : Go to window query / Run shell command (also ALTMETA+M)',
-    'META+Return            : Launch / focus terminal emulator',
-    'META+L / ALTMETA+L     : Sleep display (pmset) / Force re-apply layout (nudge)',
-    'META+C / ALTMETA+C     : Close current window / Terminate app owning window',
-    'META+/ / META+M / F7   : Show this keybindings help overlay',
-  ].join('\n');
-  notifyToast(helpText, 6.0);
+  if (STATE.helpOpen) {
+    closeHelpOverlay();
+    return;
+  }
+  STATE.helpOpen = true;
+  STATE.helpSearching = false;
+  STATE.helpFilter = '';
+  bindHelpKeys(true);
+  renderHelpOverlay('');
 }
 
 // ============================================================================
@@ -3308,8 +3492,7 @@ bindKey('f9', ALTMOD, () => {
   notifyToast(`Reset ${ws.name} to default 1/2 split`, 1.2);
 });
 
-// Mod4+M: Display main menu / help
-bindKey('m', MOD, () => showKeybindingsHelp());
+// Shift+Mod4+M: Run shell command query
 bindKey('m', ALTMOD, () => queryShellCommand());
 
 // --- Client Windows ---
@@ -3422,9 +3605,8 @@ bindKey('l', MOD, () => {
   Task.run('/usr/bin/pmset', ['displaysleepnow']);
 });
 
-// Mod4+slash / Mod4+F7: Show NotionWM live docs / keybindings
+// Mod4+slash: Show searchable NotionWM keybindings help
 bindKey('/', MOD, () => showKeybindingsHelp());
-bindKey('f7', MOD, () => showKeybindingsHelp());
 
 // Shift+Mod4+D: Detach (float) or reattach an object to its previous/current location
 bindKey('d', ALTMOD, () => toggleFloatFocusedWindow());

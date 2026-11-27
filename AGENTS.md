@@ -19,7 +19,7 @@ Build a **NotionWM-inspired manual tiling, tabbed, scratchpad, and workspace win
   - **`Alt + V`** toggles **100% full vertical height** across the entire workspace (or scratchpad container), completely covering and ignoring any other tiles above or below.
   - Pressing both maximizes across 100% width and height; pressing either again restores all windows in the group to their split tile geometry.
 - **Interactive Resize Mode (`Alt + R`)**:
-  - Enters modal resize mode where `Arrows` or `H`/`J`/`K`/`L` adjust the split ratio, `Shift + Arrows` resizes the overall scratchpad bounding box, `=` resets the split to `50/50`, and `Esc`/`Enter` exits.
+  - Enters modal resize mode where `Arrows` or `H`/`J`/`K`/`L` adjust the active split ratio (or Scratchpad bounding box when Scratchpad is open), `=` resets the split to `50/50`, and `Esc`/`Enter` exits.
 
 ### 2. Tabs, Fixed-Width Vim-Style Horizontal Scrolling & Window Shading
 - **Tabbed Frames**:
@@ -85,7 +85,7 @@ Build a **NotionWM-inspired manual tiling, tabbed, scratchpad, and workspace win
 | `Ctrl + Alt + Z` (or `Ctrl + Alt + Shift + S`) | **Shade / unshade** (roll up) current window |
 | `Ctrl + Alt + Q` | Toggle focused window **native full-screen** |
 | `Ctrl + Alt + H` / `Ctrl + Alt + V` | **Maximize / restore** active frame full horizontal width / full vertical height |
-| `Ctrl + Alt + R` / `Ctrl + Alt + Shift + R` | Toggle interactive **Resize Mode** (`Arrows`/`HJKL`, `Shift+Arrows` for scratchpad, `=` reset, `Esc` exit) / **Raise** focused window |
+| `Ctrl + Alt + R` / `Ctrl + Alt + Shift + R` | Toggle interactive **Resize Mode** (`Arrows`/`HJKL`, `=` reset, `Esc` exit) / **Raise** focused window |
 | `Ctrl + Alt + T` / `Ctrl + Alt + Shift + T` | **Toggle tag** on focused window / **Clear all tags** |
 | `Ctrl + Alt + N` | **Attach all tagged windows** to current split or scratchpad frame |
 | `Ctrl + Alt + Space` | **Toggle Scratchpad** |
@@ -100,4 +100,4 @@ Build a **NotionWM-inspired manual tiling, tabbed, scratchpad, and workspace win
 | `Ctrl + Alt + Return` | Launch / focus terminal emulator |
 | `Ctrl + Alt + L` / `Ctrl + Alt + Shift + L` | Sleep display (`pmset displaysleepnow`) / Force re-apply layout (nudge) |
 | `Ctrl + Alt + C` / `Ctrl + Alt + Shift + C` | Close focused window / Terminate app owning window |
-| `Ctrl + Alt + /` or `Ctrl + Alt + M` or `Ctrl + Alt + F7` | Show on-screen keybindings help overlay |
+| `Ctrl + Alt + /` | Show searchable keybindings help overlay (`/` or `?` to live-filter, `Esc` to close) |
