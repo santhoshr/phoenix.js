@@ -83,17 +83,20 @@ Build a **NotionWM-inspired manual tiling, tabbed, scratchpad, and workspace win
 | `Ctrl + Alt + Shift + ]` / `Ctrl + Alt + Shift + [` | Manually scroll HUD tab viewport right `>` / left `<` |
 | `Ctrl + Alt + ,` / `Ctrl + Alt + .` | Reorder active tab right / left within frame |
 | `Ctrl + Alt + Z` (or `Ctrl + Alt + Shift + S`) | **Shade / unshade** (roll up) current window |
+| `Ctrl + Alt + Q` | Toggle focused window **native full-screen** |
 | `Ctrl + Alt + H` / `Ctrl + Alt + V` | **Maximize / restore** active frame full horizontal width / full vertical height |
-| `Ctrl + Alt + R` | Toggle interactive **Resize Mode** (`Arrows`/`HJKL`, `Shift+Arrows` for scratchpad, `=` reset, `Esc` exit) |
+| `Ctrl + Alt + R` / `Ctrl + Alt + Shift + R` | Toggle interactive **Resize Mode** (`Arrows`/`HJKL`, `Shift+Arrows` for scratchpad, `=` reset, `Esc` exit) / **Raise** focused window |
 | `Ctrl + Alt + T` / `Ctrl + Alt + Shift + T` | **Toggle tag** on focused window / **Clear all tags** |
 | `Ctrl + Alt + N` | **Attach all tagged windows** to current split or scratchpad frame |
 | `Ctrl + Alt + Space` | **Toggle Scratchpad** |
 | `Ctrl + Alt + Shift + Space` | Move focused window directly **into / out of Scratchpad** |
 | `Ctrl + Alt + Shift + D` | Toggle focused window between **Floating** and **Tiled** |
 | `Ctrl + Alt + 1..9, 0` | Switch to **Workspace 1..10** |
-| `Ctrl + Alt + \`` / `Ctrl + Alt + Shift + \`` | Cycle next / previous workspace |
+| `Ctrl + Alt + \`` / `Ctrl + Alt + Shift + \`` | Cycle next / previous non-empty workspace & native full-screen apps |
+| `Ctrl + Alt + Esc` / `Ctrl + Alt + Shift + Esc` | Focus next / previous monitor (also `Ctrl + Alt + Shift + 1..9`, `Ctrl + Alt + F1..F3`) |
 | `Ctrl + Alt + F9` / `Ctrl + Alt + Shift + F9` | Query/rename workspace / Reset workspace to default 1/2 split |
-| `Ctrl + Alt + G` / `Ctrl + Alt + J` | Go to window by title query / Run shell command query |
+| `Ctrl + Alt + G` / `Ctrl + Alt + J` (or `Ctrl + Alt + Shift + M`) | Go to window by title query / Run shell command query |
 | `Ctrl + Alt + Return` | Launch / focus terminal emulator |
+| `Ctrl + Alt + L` / `Ctrl + Alt + Shift + L` | Sleep display (`pmset displaysleepnow`) / Force re-apply layout (nudge) |
 | `Ctrl + Alt + C` / `Ctrl + Alt + Shift + C` | Close focused window / Terminate app owning window |
 | `Ctrl + Alt + /` or `Ctrl + Alt + M` or `Ctrl + Alt + F7` | Show on-screen keybindings help overlay |
