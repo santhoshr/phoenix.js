@@ -145,6 +145,8 @@ const STATE = {
   fullScreenWinHashes: new Set(),
   // Cooldown timestamp for fallback full-screen window discovery scan
   fullScreenScanAt: 0,
+  // Tracks in-flight Space transition target during rapid workspace cycling
+  pendingCycleTarget: null,
   // Armed when user switches focus to an empty split so the next opened/focused window tiles into it
   // { frameId, originWinHash, timestamp }
   armedEmptyFrame: null,
@@ -1857,14 +1859,76 @@ function pruneFullScreenSpaces(scr, activeFsHashSet) {
   return removed;
 }
 
+const IGNORED_BUNDLE_PREFIXES = [
+  'com.apple.WebKit',
+  'com.apple.Core',
+  'com.apple.AppKit',
+  'com.apple.Siri',
+  'com.apple.accessibility',
+  'com.apple.security',
+  'com.apple.TextInput',
+  'com.apple.ViewBridge',
+  'com.apple.Cloud',
+  'com.apple.AirPlay',
+  'com.apple.InputMethodKit',
+  'com.apple.AmbientDisplay',
+  'com.apple.OSDUIHelper',
+  'com.apple.universalcontrol',
+  'com.apple.dock.',
+  'com.apple.QuickLook',
+  'com.apple.PassKit',
+  'com.apple.LocalAuthentication',
+  'com.apple.AuthenticationServices',
+  'com.apple.StoreKit',
+  'com.apple.RemoteManagement',
+  'com.apple.ScreenTime',
+  'com.apple.FamilyControls',
+  'com.apple.Notification',
+  'com.apple.UserNotification',
+  'com.apple.Safari.SafeBrowsing',
+];
+
+function isLikelyGuiApp(app) {
+  if (!app) return false;
+  try {
+    if (app.isTerminated() || app.isHidden()) return false;
+    const bid = app.bundleIdentifier();
+    if (!bid || IGNORED_BUNDLE_IDS.has(bid)) return false;
+    const lowerBid = bid.toLowerCase();
+    if (
+      lowerBid.includes('.helper') ||
+      lowerBid.includes('.agent') ||
+      lowerBid.includes('.xpc') ||
+      lowerBid.includes('renderer') ||
+      lowerBid.includes('plugin') ||
+      lowerBid.includes('daemon') ||
+      lowerBid.includes('updater') ||
+      lowerBid.includes('crashpad') ||
+      lowerBid.includes('notifier') ||
+      lowerBid.includes('service')
+    ) {
+      return false;
+    }
+    for (const prefix of IGNORED_BUNDLE_PREFIXES) {
+      if (bid.startsWith(prefix)) return false;
+    }
+    const name = app.name();
+    if (!name || name.trim().length === 0) return false;
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
 /**
  * Fallback discovery for pre-existing fullscreen Spaces not yet seen via spaceDidChange.
- * Rate-limited and early-exits as soon as all missing fullscreen Space hashes are resolved.
+ * Rate-limited, skips background daemons/helpers, and early-exits as soon as resolved.
+ * When `asyncChunked` is true, scans in small non-blocking chunks so the UI never freezes.
  */
-function discoverUncachedFullScreenSpaces(scr, missingHashes) {
+function discoverUncachedFullScreenSpaces(scr, missingHashes, asyncChunked) {
   if (!scr || !missingHashes || missingHashes.size === 0) return;
   const now = nowMs();
-  if (now - STATE.fullScreenScanAt < 5000) return;
+  if (!asyncChunked && now - STATE.fullScreenScanAt < 5000) return;
   STATE.fullScreenScanAt = now;
 
   const remaining = new Set(missingHashes);
@@ -1901,30 +1965,69 @@ function discoverUncachedFullScreenSpaces(scr, missingHashes) {
   }
   if (remaining.size === 0) return;
 
-  // 3. Scan only active, non-hidden, non-ignored apps and stop immediately once resolved
-  let apps = [];
+  // 3. Filter to likely GUI apps (pure in-memory checks, 0 AX IPC)
+  let guiApps = [];
   try {
-    apps = App.all();
+    guiApps = App.all().filter(isLikelyGuiApp);
   } catch (e) {
     return;
   }
-  for (const app of apps) {
-    if (remaining.size === 0) break;
+  if (guiApps.length === 0) return;
+
+  const scanApp = (app) => {
     try {
-      if (app.isTerminated() || app.isHidden()) continue;
-      const bid = app.bundleIdentifier();
-      if (bid && IGNORED_BUNDLE_IDS.has(bid)) continue;
       const wins = app.windows();
-      if (wins && wins.length > 0) {
-        for (const w of wins) {
-          if (remaining.size === 0) break;
-          tryMatchWindow(w);
-        }
-      } else {
-        const mw = app.mainWindow();
-        if (mw) tryMatchWindow(mw);
+      if (!wins || wins.length === 0) return;
+      for (const w of wins) {
+        if (remaining.size === 0) break;
+        tryMatchWindow(w);
       }
     } catch (e) {}
+  };
+
+  if (asyncChunked) {
+    const chunkSize = 5;
+    let idx = 0;
+    const runChunk = () => {
+      if (remaining.size === 0 || idx >= guiApps.length) return;
+      const end = Math.min(guiApps.length, idx + chunkSize);
+      for (; idx < end && remaining.size > 0; idx++) {
+        scanApp(guiApps[idx]);
+      }
+      if (remaining.size > 0 && idx < guiApps.length) {
+        Timer.after(0.02, runChunk);
+      }
+    };
+    Timer.after(0.02, runChunk);
+    return;
+  }
+
+  for (const app of guiApps) {
+    if (remaining.size === 0) break;
+    scanApp(app);
+  }
+}
+
+function warmFullScreenCacheAsync() {
+  for (const scr of Screen.all()) {
+    let spaces = [];
+    try {
+      spaces = scr.spaces() || [];
+    } catch (e) {
+      continue;
+    }
+    const missing = new Set();
+    for (const sp of spaces) {
+      try {
+        if (sp.isFullScreen()) {
+          const sh = Number(sp.hash());
+          if (!STATE.fullScreenSpaces.has(sh)) missing.add(sh);
+        }
+      } catch (e) {}
+    }
+    if (missing.size > 0) {
+      discoverUncachedFullScreenSpaces(scr, missing, true);
+    }
   }
 }
 
@@ -1975,6 +2078,9 @@ function getFullScreenTargetsForScreen(scr) {
       });
     }
   }
+  // Keep a deterministic order by spaceHash (creation order) so macOS Mission Control's
+  // "Automatically rearrange Spaces based on most recent use" never scrambles cycle order.
+  targets.sort((a, b) => a.spaceHash - b.spaceHash);
   return targets;
 }
 
@@ -2105,6 +2211,7 @@ function cycleWorkspace(delta) {
 
   if (targets.length === 0) return;
 
+  const sid = scr.identifier();
   let curSpace = null;
   let onFullScreen = false;
   let curSpaceHash = null;
@@ -2115,10 +2222,20 @@ function cycleWorkspace(delta) {
   } catch (e) {}
 
   let curTargetIdx = -1;
-  if (onFullScreen && curSpaceHash !== null) {
-    curTargetIdx = targets.findIndex((t) => t.type === 'fullscreen' && t.spaceHash === curSpaceHash);
-  } else {
-    curTargetIdx = targets.findIndex((t) => t.type === 'workspace' && t.wsIndex === ss.activeWsIndex);
+  const pending = STATE.pendingCycleTarget;
+  if (pending && pending.screenId === sid && nowMs() - pending.timestamp < 450) {
+    if (pending.type === 'fullscreen') {
+      curTargetIdx = targets.findIndex((t) => t.type === 'fullscreen' && t.spaceHash === pending.spaceHash);
+    } else if (pending.type === 'workspace') {
+      curTargetIdx = targets.findIndex((t) => t.type === 'workspace' && t.wsIndex === pending.wsIndex);
+    }
+  }
+  if (curTargetIdx === -1) {
+    if (onFullScreen && curSpaceHash !== null) {
+      curTargetIdx = targets.findIndex((t) => t.type === 'fullscreen' && t.spaceHash === curSpaceHash);
+    } else {
+      curTargetIdx = targets.findIndex((t) => t.type === 'workspace' && t.wsIndex === ss.activeWsIndex);
+    }
   }
 
   let nextTarget = null;
@@ -2150,6 +2267,13 @@ function cycleWorkspace(delta) {
   }
 
   if (!nextTarget) return;
+  STATE.pendingCycleTarget = {
+    screenId: sid,
+    type: nextTarget.type,
+    wsIndex: nextTarget.wsIndex,
+    spaceHash: nextTarget.spaceHash,
+    timestamp: nowMs(),
+  };
   if (nextTarget.type === 'workspace') {
     switchToWorkspace(nextTarget.wsIndex);
   } else {
@@ -2182,29 +2306,11 @@ function focusScreen(targetScreen) {
 function serializeLayoutNode(node) {
   if (!node) return null;
   if (node.type === 'frame') {
-    const windowHints = [];
-    for (const h of node.tabs || []) {
-      const meta = STATE.windows[h];
-      if (!meta) continue;
-      let bid = null;
-      try {
-        if (meta.win && meta.win.app && meta.win.app()) {
-          bid = meta.win.app().bundleIdentifier() || null;
-        }
-      } catch (e) {}
-      windowHints.push({
-        bundleId: bid,
-        appName: meta.appName || '',
-        title: meta.rawTitle || meta.title || '',
-      });
-    }
     return {
       type: 'frame',
       id: node.id,
       maxH: Boolean(node.maxH),
       maxV: Boolean(node.maxV),
-      activeTab: Number(node.activeTab) || 0,
-      windowHints: windowHints,
     };
   }
   return {
@@ -2217,24 +2323,18 @@ function serializeLayoutNode(node) {
   };
 }
 
-function deserializeLayoutNode(savedNode, prefix, idMap, frameHintsList) {
+function deserializeLayoutNode(savedNode, prefix, idMap) {
   if (!savedNode || typeof savedNode !== 'object') return null;
   if (savedNode.type === 'frame') {
     const frame = createFrameNode(prefix);
     frame.maxH = Boolean(savedNode.maxH);
     frame.maxV = Boolean(savedNode.maxV);
-    frame.activeTab = Number(savedNode.activeTab) || 0;
     if (savedNode.id) idMap[savedNode.id] = frame.id;
-    frameHintsList.push({
-      frame: frame,
-      savedActiveTab: Number(savedNode.activeTab) || 0,
-      windowHints: Array.isArray(savedNode.windowHints) ? savedNode.windowHints : [],
-    });
     return frame;
   }
   if (savedNode.type === 'split') {
-    const first = deserializeLayoutNode(savedNode.first, prefix, idMap, frameHintsList);
-    const second = deserializeLayoutNode(savedNode.second, prefix, idMap, frameHintsList);
+    const first = deserializeLayoutNode(savedNode.first, prefix, idMap);
+    const second = deserializeLayoutNode(savedNode.second, prefix, idMap);
     if (!first && !second) return null;
     if (!first) return second;
     if (!second) return first;
@@ -2252,43 +2352,37 @@ function deserializeLayoutNode(savedNode, prefix, idMap, frameHintsList) {
   return null;
 }
 
-function getWindowMatchMeta(win) {
-  const h = registerWindow(win);
-  if (!h) return null;
-  const meta = STATE.windows[h];
-  let bid = null;
-  try {
-    const app = win.app();
-    if (app) bid = app.bundleIdentifier() || null;
-  } catch (e) {}
-  return {
-    hash: h,
-    win: win,
-    bundleId: bid || '',
-    appName: (meta && meta.appName) || '',
-    title: (meta && (meta.rawTitle || meta.title)) || '',
-  };
-}
-
-function applySavedLayoutToScreen(scr, savedScreen, availableWins) {
+/**
+ * Restores ONLY layout geometry (workspace split trees, ratios, names, and scratchpad
+ * split tree & bounding box) — without restoring/matching apps or windows.
+ * Any currently tracked windows in a workspace or scratchpad are kept in its first split.
+ */
+function applySavedLayoutToScreen(scr, savedScreen) {
   if (!scr || !savedScreen) return false;
   const ss = getScreenState(scr);
-  const frameHintsList = [];
 
-  // 1. Rebuild workspaces from saved trees
+  // 1. Rebuild workspace split trees (preserving any existing tracked windows in each WS's first split)
   if (Array.isArray(savedScreen.workspaces)) {
     for (let i = 0; i < ss.workspaces.length; i++) {
       const sws = savedScreen.workspaces[i];
       if (!sws || !sws.root) continue;
+      const ws = ss.workspaces[i];
+      const existingTabs = getLeafFrames(ws.root).reduce((acc, f) => acc.concat(f.tabs), []);
       const idMap = {};
-      const rebuilt = deserializeLayoutNode(sws.root, 'F', idMap, frameHintsList);
+      const rebuilt = deserializeLayoutNode(sws.root, 'F', idMap);
       if (rebuilt) {
-        const ws = ss.workspaces[i];
         ws.root = rebuilt;
         if (typeof sws.name === 'string' && sws.name.trim().length > 0) {
           ws.name = sws.name.trim();
         }
         const leaves = getLeafFrames(rebuilt);
+        if (leaves.length > 0 && existingTabs.length > 0) {
+          for (const h of existingTabs) {
+            if (!leaves[0].tabs.includes(h)) leaves[0].tabs.push(h);
+            if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+          }
+          normalizeFrameTabsAndScroll(leaves[0]);
+        }
         const mappedActive = sws.activeFrameId ? idMap[sws.activeFrameId] : null;
         ws.activeFrameId =
           mappedActive && findNodeById(rebuilt, mappedActive)
@@ -2308,7 +2402,7 @@ function applySavedLayoutToScreen(scr, savedScreen, availableWins) {
     ss.activeWsIndex = savedScreen.activeWsIndex;
   }
 
-  // 2. Rebuild scratchpad tree and bounding box
+  // 2. Rebuild scratchpad split tree and bounding box (preserving existing scratchpad windows in first split)
   if (savedScreen.scratchpad) {
     const ssp = savedScreen.scratchpad;
     if (ssp.box && typeof ssp.box === 'object') {
@@ -2319,11 +2413,19 @@ function applySavedLayoutToScreen(scr, savedScreen, availableWins) {
       ss.scratchpad.box = { x: x, y: y, w: w, h: h };
     }
     if (ssp.root) {
+      const existingSpTabs = getLeafFrames(ss.scratchpad.root).reduce((acc, f) => acc.concat(f.tabs), []);
       const spIdMap = {};
-      const rebuiltSp = deserializeLayoutNode(ssp.root, 'SP', spIdMap, frameHintsList);
+      const rebuiltSp = deserializeLayoutNode(ssp.root, 'SP', spIdMap);
       if (rebuiltSp) {
         ss.scratchpad.root = rebuiltSp;
         const spLeaves = getLeafFrames(rebuiltSp);
+        if (spLeaves.length > 0 && existingSpTabs.length > 0) {
+          for (const h of existingSpTabs) {
+            if (!spLeaves[0].tabs.includes(h)) spLeaves[0].tabs.push(h);
+            if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+          }
+          normalizeFrameTabsAndScroll(spLeaves[0]);
+        }
         const mappedSpActive = ssp.activeFrameId ? spIdMap[ssp.activeFrameId] : null;
         ss.scratchpad.activeFrameId =
           mappedSpActive && findNodeById(rebuiltSp, mappedSpActive)
@@ -2335,76 +2437,6 @@ function applySavedLayoutToScreen(scr, savedScreen, availableWins) {
     }
   }
 
-  // 3. Match available windows into restored workspace & scratchpad frames
-  const pool = [];
-  const seenHashes = new Set();
-  for (const w of availableWins || []) {
-    const info = getWindowMatchMeta(w);
-    if (!info || seenHashes.has(info.hash) || STATE.floating.has(info.hash)) continue;
-    seenHashes.add(info.hash);
-    pool.push(info);
-  }
-
-  const assigned = new Set();
-  const pendingSlots = [];
-
-  // Pass 1: exact (bundleId/appName + title) match
-  for (const item of frameHintsList) {
-    for (const hint of item.windowHints) {
-      const idx = pool.findIndex((p) => {
-        if (assigned.has(p.hash)) return false;
-        const appMatch =
-          (hint.bundleId && p.bundleId && hint.bundleId === p.bundleId) ||
-          (hint.appName && p.appName && hint.appName === p.appName);
-        return appMatch && hint.title && p.title === hint.title;
-      });
-      if (idx !== -1) {
-        const matched = pool[idx];
-        assigned.add(matched.hash);
-        item.frame.tabs.push(matched.hash);
-        if (STATE.windows[matched.hash]) STATE.windows[matched.hash].lastAppliedRect = null;
-      } else {
-        pendingSlots.push({ frame: item.frame, hint: hint });
-      }
-    }
-  }
-
-  // Pass 2: fallback (bundleId || appName) match
-  for (const slot of pendingSlots) {
-    const hint = slot.hint;
-    const idx = pool.findIndex((p) => {
-      if (assigned.has(p.hash)) return false;
-      return (
-        (hint.bundleId && p.bundleId && hint.bundleId === p.bundleId) ||
-        (hint.appName && p.appName && hint.appName === p.appName)
-      );
-    });
-    if (idx !== -1) {
-      const matched = pool[idx];
-      assigned.add(matched.hash);
-      slot.frame.tabs.push(matched.hash);
-      if (STATE.windows[matched.hash]) STATE.windows[matched.hash].lastAppliedRect = null;
-    }
-  }
-
-  // Distribute any unmatched windows into the active workspace's frames so none are orphaned
-  const activeWs = getActiveWorkspace(ss);
-  const activeFrames = getLeafFrames(activeWs.root);
-  let rrIdx = 0;
-  for (const p of pool) {
-    if (assigned.has(p.hash)) continue;
-    if (activeFrames.length > 0) {
-      activeFrames[rrIdx % activeFrames.length].tabs.push(p.hash);
-      rrIdx++;
-      if (STATE.windows[p.hash]) STATE.windows[p.hash].lastAppliedRect = null;
-    }
-  }
-
-  for (const item of frameHintsList) {
-    item.frame.activeTab = item.savedActiveTab;
-    item.frame.tabScrollOffset = 0;
-    normalizeFrameTabsAndScroll(item.frame);
-  }
   return true;
 }
 
@@ -2493,22 +2525,7 @@ function restoreSavedLayout(silent) {
     const savedScr = findSavedScreenEntry(saved, scr, i);
     if (!savedScr) continue;
 
-    // Collect all tracked non-fullscreen windows belonging to this screen
-    const screenWins = [];
-    const ss = getScreenState(scr);
-    const collectFromTree = (root) => {
-      for (const f of getLeafFrames(root)) {
-        for (const h of f.tabs) {
-          if (STATE.fullScreenWinHashes.has(h)) continue;
-          const meta = STATE.windows[h];
-          if (meta && meta.win) screenWins.push(meta.win);
-        }
-      }
-    };
-    for (const ws of ss.workspaces) collectFromTree(ws.root);
-    collectFromTree(ss.scratchpad.root);
-
-    if (applySavedLayoutToScreen(scr, savedScr, screenWins)) {
+    if (applySavedLayoutToScreen(scr, savedScr)) {
       restoredAny = true;
       applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: !silent });
     }
@@ -2983,43 +3000,13 @@ function showKeybindingsHelp() {
 // ============================================================================
 
 function syncExistingWindows() {
-  for (const scr of Screen.all()) {
-    getScreenState(scr);
-  }
+  const allScreens = Screen.all();
+  const curSpaceByScreen = {};
+  const fsSpaceByHash = new Map();
+  const screenByFsHash = new Map();
 
-  // Gather currently on-screen windows on the active Space and strictly deduplicate them
-  const rawRecent = Window.recent().filter((w) => isManageableWindow(w, false));
-  const uniqueWins = [];
-  for (const w of rawRecent) {
-    const scr = w.screen() || Screen.main();
-    if (scr) {
-      const curSpace = scr.currentSpace();
-      const wSpaces = w.spaces();
-      if (curSpace && wSpaces && wSpaces.length > 0 && !wSpaces.some((s) => s.isEqual(curSpace))) {
-        continue;
-      }
-    }
-    const alreadyAdded = uniqueWins.some((u) => {
-      try {
-        return w.isEqual(u) || Number(w.hash()) === Number(u.hash());
-      } catch (e) {
-        return false;
-      }
-    });
-    if (!alreadyAdded) {
-      uniqueWins.push(w);
-    }
-  }
-
-  const byScreen = {};
-  for (const win of uniqueWins) {
-    const scr = win.screen() || Screen.main();
-    if (!scr) continue;
-    const sid = scr.identifier();
-    if (!byScreen[sid]) byScreen[sid] = { screen: scr, wins: [] };
-    byScreen[sid].wins.push(win);
-  }
-
+  // 1. Initialize screen states, restore saved layout geometry ONLY (no app/window matching),
+  //    and record active desktop & full-screen Space IDs (fast CGS calls, 0 AX IPC).
   let savedLayout = null;
   if (typeof Storage !== 'undefined') {
     try {
@@ -3027,40 +3014,138 @@ function syncExistingWindows() {
     } catch (e) {}
   }
 
-  const allScreens = Screen.all();
   for (let sIdx = 0; sIdx < allScreens.length; sIdx++) {
-    const screen = allScreens[sIdx];
-    const sid = screen.identifier();
-    const wins = byScreen[sid] ? byScreen[sid].wins : [];
-    const savedScr = findSavedScreenEntry(savedLayout, screen, sIdx);
+    const scr = allScreens[sIdx];
+    const sid = scr.identifier();
+    getScreenState(scr);
 
+    const savedScr = findSavedScreenEntry(savedLayout, scr, sIdx);
     if (savedScr) {
-      applySavedLayoutToScreen(screen, savedScr, wins);
-      continue;
+      applySavedLayoutToScreen(scr, savedScr);
     }
 
+    try {
+      const curSp = scr.currentSpace();
+      if (curSp && curSp.isNormal()) {
+        curSpaceByScreen[sid] = curSp;
+      }
+      const spaces = scr.spaces() || [];
+      for (const sp of spaces) {
+        if (sp.isFullScreen()) {
+          const sh = Number(sp.hash());
+          fsSpaceByHash.set(sh, sp);
+          screenByFsHash.set(sh, scr);
+        } else if (!curSpaceByScreen[sid] && sp.isNormal()) {
+          curSpaceByScreen[sid] = sp;
+        }
+      }
+    } catch (e) {}
+  }
+
+  // 2. Fast GUI-only window scan (avoids Window.recent(), which queries 150+ background daemons!).
+  //    Gathers desktop windows into the FIRST split and leaves full-screen apps untouched
+  //    (while opportunistically caching them in STATE.fullScreenSpaces for instant cycling).
+  let focusedWin = null;
+  let focusedHash = 0;
+  try {
+    focusedWin = Window.focused();
+    if (focusedWin) focusedHash = Number(focusedWin.hash()) || 0;
+  } catch (e) {}
+
+  let guiApps = [];
+  try {
+    guiApps = App.all().filter(isLikelyGuiApp);
+  } catch (e) {}
+
+  const byScreen = {};
+  const seenWinHashes = new Set();
+
+  for (const app of guiApps) {
+    let wins = [];
+    try {
+      wins = app.windows() || [];
+    } catch (e) {
+      continue;
+    }
+    for (const w of wins) {
+      let h = 0;
+      try {
+        h = Number(w.hash()) || 0;
+      } catch (e) {
+        continue;
+      }
+      if (!h || seenWinHashes.has(h)) continue;
+
+      let wSpaces = null;
+      try {
+        wSpaces = w.spaces();
+      } catch (e) {}
+
+      // If this window belongs to a full-screen Space, cache it and leave it completely untouched!
+      let isOnFsSpace = false;
+      if (wSpaces && wSpaces.length > 0) {
+        for (const sp of wSpaces) {
+          const sh = Number(sp.hash());
+          if (fsSpaceByHash.has(sh)) {
+            recordFullScreenSpace(fsSpaceByHash.get(sh), w, screenByFsHash.get(sh));
+            isOnFsSpace = true;
+          }
+        }
+      }
+      if (isOnFsSpace) {
+        seenWinHashes.add(h);
+        continue;
+      }
+
+      if (!isManageableWindow(w, false)) continue;
+
+      const scr = w.screen() || Screen.main();
+      if (!scr) continue;
+      const sid = scr.identifier();
+      const targetDesktopSpace = curSpaceByScreen[sid];
+      if (
+        targetDesktopSpace &&
+        wSpaces &&
+        wSpaces.length > 0 &&
+        !wSpaces.some((s) => s.isEqual(targetDesktopSpace))
+      ) {
+        continue;
+      }
+
+      seenWinHashes.add(h);
+      if (!byScreen[sid]) byScreen[sid] = { screen: scr, wins: [] };
+      if (h === focusedHash) {
+        byScreen[sid].wins.unshift(w);
+      } else {
+        byScreen[sid].wins.push(w);
+      }
+    }
+  }
+
+  // 3. Gather all desktop windows on each screen into the FIRST split of its active workspace
+  for (const sid of Object.keys(byScreen)) {
+    const { screen, wins } = byScreen[sid];
     if (wins.length === 0) continue;
     const ss = getScreenState(screen);
     const ws = getActiveWorkspace(ss);
     const frames = getLeafFrames(ws.root);
+    const firstFrame = frames[0];
+    if (!firstFrame) continue;
 
-    // Keep frontmost windows at index 0 (Tab 1) so Tab 1 is highlighted and on top!
-    wins.forEach((win, i) => {
+    for (const win of wins) {
       const h = registerWindow(win);
       if (h && !findWindowLocation(h)) {
-        const targetFrame = frames[i % frames.length];
-        targetFrame.tabs.push(h);
+        firstFrame.tabs.push(h);
       }
-    });
-
-    for (const f of frames) {
-      f.activeTab = 0;
-      f.tabScrollOffset = 0;
-      normalizeFrameTabsAndScroll(f);
     }
+
+    firstFrame.activeTab = 0;
+    firstFrame.tabScrollOffset = 0;
+    normalizeFrameTabsAndScroll(firstFrame);
+    ws.activeFrameId = firstFrame.id;
   }
 
-  for (const scr of Screen.all()) {
+  for (const scr of allScreens) {
     applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: false });
   }
 }
@@ -3238,6 +3323,7 @@ Event.on('appDidTerminate', (app) => {
 });
 
 Event.on('spaceDidChange', () => {
+  STATE.pendingCycleTarget = null;
   const scr = currentScreen();
   if (!scr) return;
   let curSpace = null;
@@ -3615,11 +3701,9 @@ bindKey('d', ALTMOD, () => toggleFloatFocusedWindow());
 // 13. INITIALIZATION
 // ============================================================================
 
-syncExistingWindows();
-// Warm full-screen Space cache once in the background so first workspace cycle is instant
-Timer.after(0.4, () => {
-  for (const scr of Screen.all()) {
-    getFullScreenTargetsForScreen(scr);
-  }
+// Defer initial window sync by 1 tick so Phoenix finishes launching its menubar icon
+// and runloop immediately without blocking on Accessibility IPC during script load.
+Timer.after(0.05, () => {
+  syncExistingWindows();
+  notifyToast(`NotionWM loaded (META = ${META_LABEL}, ${META_LABEL}+U: HUD, ${META_LABEL}+/: Help)`, 2.0);
 });
-notifyToast(`NotionWM loaded (META = ${META_LABEL}, ${META_LABEL}+U: HUD, ${META_LABEL}+/: Help)`, 2.0);
