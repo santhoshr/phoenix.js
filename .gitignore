@@ -1,0 +1,8 @@
+# Ignore Phoenix Objective-C source repository
+phoenix/
+
+# macOS & Editor artifacts
+.DS_Store
+*.swp
+*~
+node_modules/
