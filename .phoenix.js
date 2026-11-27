@@ -86,6 +86,7 @@ const CONFIG = {
 };
 
 const OFFSCREEN_ORIGIN = { x: -30000, y: -30000 };
+const STORAGE_LAYOUT_KEY = 'notionwm_saved_layout_v1';
 
 // ============================================================================
 // 2. STATE & DATA STRUCTURES
@@ -2167,6 +2168,351 @@ function focusScreen(targetScreen) {
 }
 
 // ============================================================================
+// 7B. PERSISTENT LAYOUT SAVE & RESTORE (WORKSPACES + SCRATCHPAD)
+// ============================================================================
+
+function serializeLayoutNode(node) {
+  if (!node) return null;
+  if (node.type === 'frame') {
+    const windowHints = [];
+    for (const h of node.tabs || []) {
+      const meta = STATE.windows[h];
+      if (!meta) continue;
+      let bid = null;
+      try {
+        if (meta.win && meta.win.app && meta.win.app()) {
+          bid = meta.win.app().bundleIdentifier() || null;
+        }
+      } catch (e) {}
+      windowHints.push({
+        bundleId: bid,
+        appName: meta.appName || '',
+        title: meta.rawTitle || meta.title || '',
+      });
+    }
+    return {
+      type: 'frame',
+      id: node.id,
+      maxH: Boolean(node.maxH),
+      maxV: Boolean(node.maxV),
+      activeTab: Number(node.activeTab) || 0,
+      windowHints: windowHints,
+    };
+  }
+  return {
+    type: 'split',
+    id: node.id,
+    dir: node.dir === 'h' ? 'h' : 'v',
+    ratio: Math.min(0.9, Math.max(0.1, Number(node.ratio) || 0.5)),
+    first: serializeLayoutNode(node.first),
+    second: serializeLayoutNode(node.second),
+  };
+}
+
+function deserializeLayoutNode(savedNode, prefix, idMap, frameHintsList) {
+  if (!savedNode || typeof savedNode !== 'object') return null;
+  if (savedNode.type === 'frame') {
+    const frame = createFrameNode(prefix);
+    frame.maxH = Boolean(savedNode.maxH);
+    frame.maxV = Boolean(savedNode.maxV);
+    frame.activeTab = Number(savedNode.activeTab) || 0;
+    if (savedNode.id) idMap[savedNode.id] = frame.id;
+    frameHintsList.push({
+      frame: frame,
+      savedActiveTab: Number(savedNode.activeTab) || 0,
+      windowHints: Array.isArray(savedNode.windowHints) ? savedNode.windowHints : [],
+    });
+    return frame;
+  }
+  if (savedNode.type === 'split') {
+    const first = deserializeLayoutNode(savedNode.first, prefix, idMap, frameHintsList);
+    const second = deserializeLayoutNode(savedNode.second, prefix, idMap, frameHintsList);
+    if (!first && !second) return null;
+    if (!first) return second;
+    if (!second) return first;
+    const split = {
+      id: nextNodeId('S'),
+      type: 'split',
+      dir: savedNode.dir === 'h' ? 'h' : 'v',
+      ratio: Math.min(0.9, Math.max(0.1, Number(savedNode.ratio) || 0.5)),
+      first: first,
+      second: second,
+    };
+    if (savedNode.id) idMap[savedNode.id] = split.id;
+    return split;
+  }
+  return null;
+}
+
+function getWindowMatchMeta(win) {
+  const h = registerWindow(win);
+  if (!h) return null;
+  const meta = STATE.windows[h];
+  let bid = null;
+  try {
+    const app = win.app();
+    if (app) bid = app.bundleIdentifier() || null;
+  } catch (e) {}
+  return {
+    hash: h,
+    win: win,
+    bundleId: bid || '',
+    appName: (meta && meta.appName) || '',
+    title: (meta && (meta.rawTitle || meta.title)) || '',
+  };
+}
+
+function applySavedLayoutToScreen(scr, savedScreen, availableWins) {
+  if (!scr || !savedScreen) return false;
+  const ss = getScreenState(scr);
+  const frameHintsList = [];
+
+  // 1. Rebuild workspaces from saved trees
+  if (Array.isArray(savedScreen.workspaces)) {
+    for (let i = 0; i < ss.workspaces.length; i++) {
+      const sws = savedScreen.workspaces[i];
+      if (!sws || !sws.root) continue;
+      const idMap = {};
+      const rebuilt = deserializeLayoutNode(sws.root, 'F', idMap, frameHintsList);
+      if (rebuilt) {
+        const ws = ss.workspaces[i];
+        ws.root = rebuilt;
+        if (typeof sws.name === 'string' && sws.name.trim().length > 0) {
+          ws.name = sws.name.trim();
+        }
+        const leaves = getLeafFrames(rebuilt);
+        const mappedActive = sws.activeFrameId ? idMap[sws.activeFrameId] : null;
+        ws.activeFrameId =
+          mappedActive && findNodeById(rebuilt, mappedActive)
+            ? mappedActive
+            : leaves[0]
+            ? leaves[0].id
+            : null;
+      }
+    }
+  }
+
+  if (
+    typeof savedScreen.activeWsIndex === 'number' &&
+    savedScreen.activeWsIndex >= 0 &&
+    savedScreen.activeWsIndex < ss.workspaces.length
+  ) {
+    ss.activeWsIndex = savedScreen.activeWsIndex;
+  }
+
+  // 2. Rebuild scratchpad tree and bounding box
+  if (savedScreen.scratchpad) {
+    const ssp = savedScreen.scratchpad;
+    if (ssp.box && typeof ssp.box === 'object') {
+      const w = Math.min(0.96, Math.max(0.3, Number(ssp.box.w) || 0.72));
+      const h = Math.min(0.96, Math.max(0.3, Number(ssp.box.h) || 0.72));
+      const x = Math.min(0.98 - w, Math.max(0.02, Number(ssp.box.x) || (1 - w) / 2));
+      const y = Math.min(0.98 - h, Math.max(0.02, Number(ssp.box.y) || (1 - h) / 2));
+      ss.scratchpad.box = { x: x, y: y, w: w, h: h };
+    }
+    if (ssp.root) {
+      const spIdMap = {};
+      const rebuiltSp = deserializeLayoutNode(ssp.root, 'SP', spIdMap, frameHintsList);
+      if (rebuiltSp) {
+        ss.scratchpad.root = rebuiltSp;
+        const spLeaves = getLeafFrames(rebuiltSp);
+        const mappedSpActive = ssp.activeFrameId ? spIdMap[ssp.activeFrameId] : null;
+        ss.scratchpad.activeFrameId =
+          mappedSpActive && findNodeById(rebuiltSp, mappedSpActive)
+            ? mappedSpActive
+            : spLeaves[0]
+            ? spLeaves[0].id
+            : null;
+      }
+    }
+  }
+
+  // 3. Match available windows into restored workspace & scratchpad frames
+  const pool = [];
+  const seenHashes = new Set();
+  for (const w of availableWins || []) {
+    const info = getWindowMatchMeta(w);
+    if (!info || seenHashes.has(info.hash) || STATE.floating.has(info.hash)) continue;
+    seenHashes.add(info.hash);
+    pool.push(info);
+  }
+
+  const assigned = new Set();
+  const pendingSlots = [];
+
+  // Pass 1: exact (bundleId/appName + title) match
+  for (const item of frameHintsList) {
+    for (const hint of item.windowHints) {
+      const idx = pool.findIndex((p) => {
+        if (assigned.has(p.hash)) return false;
+        const appMatch =
+          (hint.bundleId && p.bundleId && hint.bundleId === p.bundleId) ||
+          (hint.appName && p.appName && hint.appName === p.appName);
+        return appMatch && hint.title && p.title === hint.title;
+      });
+      if (idx !== -1) {
+        const matched = pool[idx];
+        assigned.add(matched.hash);
+        item.frame.tabs.push(matched.hash);
+        if (STATE.windows[matched.hash]) STATE.windows[matched.hash].lastAppliedRect = null;
+      } else {
+        pendingSlots.push({ frame: item.frame, hint: hint });
+      }
+    }
+  }
+
+  // Pass 2: fallback (bundleId || appName) match
+  for (const slot of pendingSlots) {
+    const hint = slot.hint;
+    const idx = pool.findIndex((p) => {
+      if (assigned.has(p.hash)) return false;
+      return (
+        (hint.bundleId && p.bundleId && hint.bundleId === p.bundleId) ||
+        (hint.appName && p.appName && hint.appName === p.appName)
+      );
+    });
+    if (idx !== -1) {
+      const matched = pool[idx];
+      assigned.add(matched.hash);
+      slot.frame.tabs.push(matched.hash);
+      if (STATE.windows[matched.hash]) STATE.windows[matched.hash].lastAppliedRect = null;
+    }
+  }
+
+  // Distribute any unmatched windows into the active workspace's frames so none are orphaned
+  const activeWs = getActiveWorkspace(ss);
+  const activeFrames = getLeafFrames(activeWs.root);
+  let rrIdx = 0;
+  for (const p of pool) {
+    if (assigned.has(p.hash)) continue;
+    if (activeFrames.length > 0) {
+      activeFrames[rrIdx % activeFrames.length].tabs.push(p.hash);
+      rrIdx++;
+      if (STATE.windows[p.hash]) STATE.windows[p.hash].lastAppliedRect = null;
+    }
+  }
+
+  for (const item of frameHintsList) {
+    item.frame.activeTab = item.savedActiveTab;
+    item.frame.tabScrollOffset = 0;
+    normalizeFrameTabsAndScroll(item.frame);
+  }
+  return true;
+}
+
+function findSavedScreenEntry(savedPayload, scr, screenIdx) {
+  if (!savedPayload || !savedPayload.screens) return null;
+  const sid = scr.identifier();
+  if (savedPayload.screens[sid]) return savedPayload.screens[sid];
+  const keys = Object.keys(savedPayload.screens);
+  if (keys.length === 1) return savedPayload.screens[keys[0]];
+  if (typeof screenIdx === 'number' && keys[screenIdx]) {
+    return savedPayload.screens[keys[screenIdx]];
+  }
+  return null;
+}
+
+function saveCurrentLayout() {
+  if (typeof Storage === 'undefined') {
+    notifyToast('Storage API unavailable', 1.4);
+    return false;
+  }
+  const scr = currentScreen();
+  if (scr) getScreenState(scr);
+
+  const serializedScreens = {};
+  for (const sid of Object.keys(STATE.screens)) {
+    const ss = STATE.screens[sid];
+    serializedScreens[sid] = {
+      screenId: sid,
+      activeWsIndex: ss.activeWsIndex,
+      workspaces: ss.workspaces.map((ws) => ({
+        index: ws.index,
+        name: ws.name,
+        activeFrameId: ws.activeFrameId,
+        root: serializeLayoutNode(ws.root),
+      })),
+      scratchpad: {
+        box: { ...ss.scratchpad.box },
+        activeFrameId: ss.scratchpad.activeFrameId,
+        root: serializeLayoutNode(ss.scratchpad.root),
+      },
+    };
+  }
+
+  const payload = {
+    version: 1,
+    savedAt: nowMs(),
+    screens: serializedScreens,
+  };
+
+  try {
+    Storage.set(STORAGE_LAYOUT_KEY, payload);
+  } catch (e) {
+    notifyToast('Failed to save layout', 1.5);
+    return false;
+  }
+
+  const ss = scr ? getScreenState(scr) : null;
+  const inScratchpad = Boolean(ss && ss.scratchpad.visible && ss.scratchpad.focused);
+  const ws = ss ? getActiveWorkspace(ss) : null;
+  const spSplits = ss ? getLeafFrames(ss.scratchpad.root).length : 1;
+  const wsSplits = ws ? getLeafFrames(ws.root).length : 1;
+  const label = inScratchpad
+    ? `💾 Saved Scratchpad (${spSplits} split${spSplits > 1 ? 's' : ''}) & ${ws ? ws.name : 'Workspaces'} layout`
+    : `💾 Saved ${ws ? ws.name : 'Workspace'} (${wsSplits} split${wsSplits > 1 ? 's' : ''}) & Scratchpad layout`;
+  notifyToast(label, 1.5);
+  return true;
+}
+
+function restoreSavedLayout(silent) {
+  if (typeof Storage === 'undefined') return false;
+  let saved = null;
+  try {
+    saved = Storage.get(STORAGE_LAYOUT_KEY);
+  } catch (e) {
+    saved = null;
+  }
+  if (!saved || !saved.screens) {
+    if (!silent) notifyToast(`No saved layout found (press ${META_LABEL}+F5 to save)`, 1.5);
+    return false;
+  }
+
+  const screens = Screen.all();
+  let restoredAny = false;
+  for (let i = 0; i < screens.length; i++) {
+    const scr = screens[i];
+    const savedScr = findSavedScreenEntry(saved, scr, i);
+    if (!savedScr) continue;
+
+    // Collect all tracked non-fullscreen windows belonging to this screen
+    const screenWins = [];
+    const ss = getScreenState(scr);
+    const collectFromTree = (root) => {
+      for (const f of getLeafFrames(root)) {
+        for (const h of f.tabs) {
+          if (STATE.fullScreenWinHashes.has(h)) continue;
+          const meta = STATE.windows[h];
+          if (meta && meta.win) screenWins.push(meta.win);
+        }
+      }
+    };
+    for (const ws of ss.workspaces) collectFromTree(ws.root);
+    collectFromTree(ss.scratchpad.root);
+
+    if (applySavedLayoutToScreen(scr, savedScr, screenWins)) {
+      restoredAny = true;
+      applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: !silent });
+    }
+  }
+
+  if (!silent) {
+    notifyToast(restoredAny ? '📂 Restored saved Workspace & Scratchpad layout' : 'No matching screen layout found', 1.4);
+  }
+  return restoredAny;
+}
+
+// ============================================================================
 // 8. ALT+F12 PAUSE WM & ALT+SHIFT+F12 HOTKEYS PASSTHROUGH
 // ============================================================================
 
@@ -2436,7 +2782,8 @@ function showKeybindingsHelp() {
     'META+1..0              : Switch to Workspace 1..10',
     'META+` / ALTMETA+`     : Cycle next / previous non-empty workspace & full-screen apps',
     'META+Esc / ALTMETA+Esc : Focus next / previous monitor (also ALTMETA+1..9, META+F1..F3)',
-    'META+F9 / ALTMETA+F9   : Query/rename workspace / Reset workspace to default 1/2 split',
+    'META+F5 / ALTMETA+F5   : Save Workspace & Scratchpad layout / Restore saved layout',
+    'META+F9 / ALTMETA+F9   : Query/rename workspace / Reset workspace (or Scratchpad when open)',
     'META+U / META+B        : Toggle Desktop Splits HUD / Toggle per-frame top Tab Bars',
     'META+G / META+J        : Go to window query / Run shell command (also ALTMETA+M)',
     'META+Return            : Launch / focus terminal emulator',
@@ -2489,8 +2836,26 @@ function syncExistingWindows() {
     byScreen[sid].wins.push(win);
   }
 
-  for (const sid of Object.keys(byScreen)) {
-    const { screen, wins } = byScreen[sid];
+  let savedLayout = null;
+  if (typeof Storage !== 'undefined') {
+    try {
+      savedLayout = Storage.get(STORAGE_LAYOUT_KEY);
+    } catch (e) {}
+  }
+
+  const allScreens = Screen.all();
+  for (let sIdx = 0; sIdx < allScreens.length; sIdx++) {
+    const screen = allScreens[sIdx];
+    const sid = screen.identifier();
+    const wins = byScreen[sid] ? byScreen[sid].wins : [];
+    const savedScr = findSavedScreenEntry(savedLayout, screen, sIdx);
+
+    if (savedScr) {
+      applySavedLayoutToScreen(screen, savedScr, wins);
+      continue;
+    }
+
+    if (wins.length === 0) continue;
     const ss = getScreenState(screen);
     const ws = getActiveWorkspace(ss);
     const frames = getLeafFrames(ws.root);
@@ -2903,10 +3268,31 @@ bindKey('space', MOD, () => toggleScratchpad());
 // Alt+Shift+Space: Move current window into/out of scratchpad directly
 bindKey('space', ALTMOD, () => moveFocusedWindowToOrFromScratchpad());
 
-// Mod4+F9: Query for workspace or reset workspace to default 1/2 split
+// Mod4+F5 / Shift+Mod4+F5: Save / Restore Workspace & Scratchpad layout (works in workspaces & scratchpad)
+bindKey('f5', MOD, () => saveCurrentLayout());
+bindKey('f5', ALTMOD, () => restoreSavedLayout(false));
+
+// Mod4+F9: Query for workspace; Shift+Mod4+F9: Reset workspace (or Scratchpad when open)
 bindKey('f9', MOD, () => queryWorkspace());
 bindKey('f9', ALTMOD, () => {
-  const ss = getScreenState(currentScreen());
+  const scr = currentScreen();
+  const ss = getScreenState(scr);
+  if (ss.scratchpad.visible) {
+    const sp = ss.scratchpad;
+    const allSpHashes = getLeafFrames(sp.root).reduce((acc, f) => acc.concat(f.tabs), []);
+    sp.root = createDefaultScratchpadTree();
+    sp.activeFrameId = sp.root.id;
+    sp.box = { x: 0.14, y: 0.14, w: 0.72, h: 0.72 };
+    allSpHashes.forEach((h) => {
+      if (!sp.root.tabs.includes(h)) sp.root.tabs.push(h);
+      if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+    });
+    normalizeFrameTabsAndScroll(sp.root);
+    applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: sp.focused });
+    notifyToast('Reset Scratchpad to default layout', 1.2);
+    return;
+  }
+
   const ws = getActiveWorkspace(ss);
   const allHashes = getLeafFrames(ws.root).reduce((acc, f) => acc.concat(f.tabs), []);
   ws.root = createDefaultWorkspaceTree();
@@ -2918,7 +3304,7 @@ bindKey('f9', ALTMOD, () => {
   });
   normalizeFrameTabsAndScroll(ws.root.first);
   normalizeFrameTabsAndScroll(ws.root.second);
-  applyLayout(currentScreen(), { forceResize: true, raiseAll: true, focusActive: false });
+  applyLayout(scr, { forceResize: true, raiseAll: true, focusActive: false });
   notifyToast(`Reset ${ws.name} to default 1/2 split`, 1.2);
 });
 

@@ -94,7 +94,8 @@ Build a **NotionWM-inspired manual tiling, tabbed, scratchpad, and workspace win
 | `Ctrl + Alt + 1..9, 0` | Switch to **Workspace 1..10** |
 | `Ctrl + Alt + \`` / `Ctrl + Alt + Shift + \`` | Cycle next / previous non-empty workspace & native full-screen apps |
 | `Ctrl + Alt + Esc` / `Ctrl + Alt + Shift + Esc` | Focus next / previous monitor (also `Ctrl + Alt + Shift + 1..9`, `Ctrl + Alt + F1..F3`) |
-| `Ctrl + Alt + F9` / `Ctrl + Alt + Shift + F9` | Query/rename workspace / Reset workspace to default 1/2 split |
+| `Ctrl + Alt + F5` / `Ctrl + Alt + Shift + F5` | **Save** Workspace & Scratchpad layouts (works in both workspace and scratchpad) / **Restore** saved layout |
+| `Ctrl + Alt + F9` / `Ctrl + Alt + Shift + F9` | Query/rename workspace / Reset workspace to default 1/2 split (or reset Scratchpad when open) |
 | `Ctrl + Alt + G` / `Ctrl + Alt + J` (or `Ctrl + Alt + Shift + M`) | Go to window by title query / Run shell command query |
 | `Ctrl + Alt + Return` | Launch / focus terminal emulator |
 | `Ctrl + Alt + L` / `Ctrl + Alt + Shift + L` | Sleep display (`pmset displaysleepnow`) / Force re-apply layout (nudge) |
