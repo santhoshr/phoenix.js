@@ -2601,6 +2601,7 @@
   }
 
   // src/prompts.ts
+  var activePromptKind = null;
   function clearPromptKeys() {
     for (const id of STATE.promptKeys) {
       try {
@@ -2610,9 +2611,9 @@
     }
     STATE.promptKeys = [];
   }
-  function openInputPrompt(placeholder, onCommit, options) {
-    const opts = options || {};
+  function closeActiveInputPrompt() {
     clearPromptKeys();
+    activePromptKind = null;
     if (STATE.promptModal) {
       try {
         STATE.promptModal.origin = OFFSCREEN_ORIGIN;
@@ -2621,6 +2622,10 @@
       }
       STATE.promptModal = null;
     }
+  }
+  function openInputPrompt(placeholder, onCommit, options) {
+    const opts = options || {};
+    closeActiveInputPrompt();
     const scr = currentScreen();
     if (!scr) return;
     const vf = scr.visibleFrame();
@@ -2644,6 +2649,7 @@
       }
       if (STATE.promptModal === m) {
         STATE.promptModal = null;
+        activePromptKind = null;
       }
       if (!shouldCommit) return;
       const trimmed = String(value || "").trim();
@@ -2679,11 +2685,77 @@
     m.show();
     m.focus();
     STATE.promptModal = m;
+    activePromptKind = opts.kind || null;
+  }
+  function focusWindowByHash(h) {
+    const meta = STATE.windows[h];
+    if (!meta || !meta.win) return false;
+    const loc = findWindowLocation(h);
+    if (loc && loc.type === "workspace") {
+      if (loc.screenState.activeWsIndex !== loc.workspace.index) {
+        loc.screenState.prevWsIndex = loc.screenState.activeWsIndex;
+      }
+      loc.screenState.activeWsIndex = loc.workspace.index;
+      loc.workspace.activeFrameId = loc.frame.id;
+      loc.frame.activeTab = loc.tabIndex;
+      normalizeFrameTabsAndScroll(loc.frame);
+      loc.screenState.scratchpad.focused = false;
+      recordWindowFocus(h);
+      const targetScr = Screen.all().find((s) => s.identifier() === loc.screenState.screenId) || currentScreen();
+      applyLayout(targetScr, { forceResize: true, raiseActive: true, focusActive: true });
+      return true;
+    }
+    if (loc && loc.type === "scratchpad") {
+      loc.screenState.scratchpad.visible = true;
+      loc.screenState.scratchpad.focused = true;
+      loc.screenState.scratchpad.activeFrameId = loc.frame.id;
+      loc.frame.activeTab = loc.tabIndex;
+      normalizeFrameTabsAndScroll(loc.frame);
+      recordWindowFocus(h);
+      const targetScr = Screen.all().find((s) => s.identifier() === loc.screenState.screenId) || currentScreen();
+      applyLayout(targetScr, { forceResize: true, raiseActive: true, focusActive: true });
+      return true;
+    }
+    recordWindowFocus(h);
+    try {
+      meta.win.focus();
+      meta.win.raise();
+    } catch (e) {
+    }
+    return true;
+  }
+  function switchToLastWindowInCurrentSpace() {
+    const scr = currentScreen();
+    if (!scr) return false;
+    const curCtx = getActiveTreeContext(scr);
+    const curActiveHash = getCurrentActiveTabHash(curCtx);
+    if (curActiveHash) recordWindowFocus(curActiveHash);
+    const prevLoc = findPreviousTabInCurrentContext(curCtx, curActiveHash);
+    if (prevLoc) {
+      const targetHash = prevLoc.frame.tabs[prevLoc.tabIndex];
+      if (targetHash && focusWindowByHash(targetHash)) return true;
+    }
+    const activeFrame = findFrameById(curCtx.root, curCtx.activeFrameId);
+    if (activeFrame) {
+      for (const h of activeFrame.tabs) {
+        if (h !== curActiveHash && STATE.windows[h] && STATE.windows[h].win) {
+          if (focusWindowByHash(h)) return true;
+        }
+      }
+    }
+    for (const f of getLeafFrames(curCtx.root)) {
+      for (const h of f.tabs) {
+        if (h !== curActiveHash && STATE.windows[h] && STATE.windows[h].win) {
+          if (focusWindowByHash(h)) return true;
+        }
+      }
+    }
+    return false;
   }
   function switchToPreviousTabInOtherWorkspace() {
     const scr = currentScreen();
     const ss = getScreenState(scr);
-    if (!scr || !ss) return;
+    if (!scr || !ss) return false;
     const curSid = ss.screenId;
     const curWsIdx = ss.activeWsIndex;
     const curCtx = getActiveTreeContext(scr);
@@ -2695,18 +2767,7 @@
       const loc = findWindowLocation(h);
       if (!loc || loc.type !== "workspace") continue;
       if (loc.screenState.screenId === curSid && loc.workspace.index === curWsIdx) continue;
-      if (loc.screenState.screenId === curSid && loc.workspace.index !== ss.activeWsIndex) {
-        ss.prevWsIndex = ss.activeWsIndex;
-      }
-      loc.screenState.activeWsIndex = loc.workspace.index;
-      loc.workspace.activeFrameId = loc.frame.id;
-      loc.frame.activeTab = loc.tabIndex;
-      normalizeFrameTabsAndScroll(loc.frame);
-      loc.screenState.scratchpad.focused = false;
-      recordWindowFocus(h);
-      const targetScr = Screen.all().find((s) => s.identifier() === loc.screenState.screenId) || scr;
-      applyLayout(targetScr, { forceResize: true, raiseActive: true, focusActive: true });
-      return;
+      if (focusWindowByHash(h)) return true;
     }
     const candidateWsIndices = [];
     if (ss.prevWsIndex !== null && ss.prevWsIndex !== curWsIdx) {
@@ -2723,25 +2784,49 @@
       const activeFrame = findFrameById(ws.root, ws.activeFrameId);
       const frameWithTab = (activeFrame && activeFrame.tabs.length > 0 ? activeFrame : null) || getLeafFrames(ws.root).find((f) => f.tabs.length > 0);
       if (frameWithTab) {
-        ss.prevWsIndex = curWsIdx;
-        ss.activeWsIndex = wsIdx;
-        ws.activeFrameId = frameWithTab.id;
         normalizeFrameTabsAndScroll(frameWithTab);
-        ss.scratchpad.focused = false;
         const targetHash = frameWithTab.tabs[frameWithTab.activeTab];
-        if (targetHash) recordWindowFocus(targetHash);
-        applyLayout(scr, { forceResize: true, raiseActive: true, focusActive: true });
-        return;
+        if (targetHash && focusWindowByHash(targetHash)) return true;
       }
     }
-    notifyToast("No previous tab in another workspace", 1.4);
+    if (switchToLastWindowInCurrentSpace()) {
+      return true;
+    }
+    notifyToast("No previous window found", 1.4);
+    return false;
+  }
+  function switchToAnyLastWindow() {
+    const scr = currentScreen();
+    if (!scr) return false;
+    const curCtx = getActiveTreeContext(scr);
+    const curActiveHash = getCurrentActiveTabHash(curCtx);
+    if (curActiveHash) recordWindowFocus(curActiveHash);
+    for (const h of STATE.focusHistory) {
+      if (h === curActiveHash) continue;
+      if (!STATE.windows[h] || !STATE.windows[h].win) continue;
+      if (STATE.fullScreenWinHashes.has(h)) continue;
+      if (focusWindowByHash(h)) return true;
+    }
+    if (switchToLastWindowInCurrentSpace()) return true;
+    if (switchToPreviousTabInOtherWorkspace()) return true;
+    notifyToast("No previous window found", 1.4);
+    return false;
   }
   function queryGoToWindow() {
+    if (STATE.promptModal && activePromptKind === "goto") {
+      closeActiveInputPrompt();
+      switchToAnyLastWindow();
+      return;
+    }
     openInputPrompt(
-      "Go to window (empty + Enter/Tab: prev tab in other WS):",
-      (query) => {
+      `Go to window (Enter: last in WS | Tab: other WS | ${META_LABEL}+G: any last):`,
+      (query, action) => {
         if (!query) {
-          switchToPreviousTabInOtherWorkspace();
+          if (action === "tab") {
+            switchToPreviousTabInOtherWorkspace();
+          } else if (!switchToLastWindowInCurrentSpace()) {
+            notifyToast("No previous window in current workspace", 1.4);
+          }
           return;
         }
         const q = query.toLowerCase();
@@ -2754,41 +2839,13 @@
             const curCtx = getActiveTreeContext();
             const curHash = getCurrentActiveTabHash(curCtx);
             if (curHash) recordWindowFocus(curHash);
-            const loc = findWindowLocation(h);
-            if (loc && loc.type === "workspace") {
-              if (loc.screenState.activeWsIndex !== loc.workspace.index) {
-                loc.screenState.prevWsIndex = loc.screenState.activeWsIndex;
-              }
-              loc.screenState.activeWsIndex = loc.workspace.index;
-              loc.workspace.activeFrameId = loc.frame.id;
-              loc.frame.activeTab = loc.tabIndex;
-              normalizeFrameTabsAndScroll(loc.frame);
-              loc.screenState.scratchpad.focused = false;
-              recordWindowFocus(h);
-              const targetScr = Screen.all().find((s) => s.identifier() === loc.screenState.screenId) || currentScreen();
-              applyLayout(targetScr, { forceResize: true, raiseActive: true, focusActive: true });
-              return;
-            } else if (loc && loc.type === "scratchpad") {
-              loc.screenState.scratchpad.visible = true;
-              loc.screenState.scratchpad.focused = true;
-              loc.screenState.scratchpad.activeFrameId = loc.frame.id;
-              loc.frame.activeTab = loc.tabIndex;
-              normalizeFrameTabsAndScroll(loc.frame);
-              recordWindowFocus(h);
-              const targetScr = Screen.all().find((s) => s.identifier() === loc.screenState.screenId) || currentScreen();
-              applyLayout(targetScr, { forceResize: true, raiseActive: true, focusActive: true });
-              return;
-            } else {
-              recordWindowFocus(h);
-              meta.win.focus();
-              meta.win.raise();
-              return;
-            }
+            focusWindowByHash(h);
+            return;
           }
         }
         notifyToast(`No window matching "${query}"`, 1.5);
       },
-      { allowEmptyCommit: true }
+      { allowEmptyCommit: true, kind: "goto" }
     );
   }
   function queryWorkspace() {
@@ -2847,7 +2904,7 @@
     "META+F5 / ALTMETA+F5   : Save Workspace & Scratchpad layout / Restore saved layout",
     "META+F9 / ALTMETA+F9   : Query/rename workspace / Reset workspace (or Scratchpad when open)",
     "META+U / META+B        : Toggle Desktop Splits HUD / Toggle per-frame top Tab Bars",
-    "META+G / META+J        : Go to window (empty+Enter/Tab: prev tab other WS) / Run shell cmd",
+    "META+G / META+J        : Go to window (G:any last, Enter:WS, Tab:other WS) / Run shell cmd",
     "META+Return            : Launch / focus terminal emulator",
     "META+L / ALTMETA+L     : Sleep display (pmset) / Force re-apply layout (nudge)",
     "META+C / ALTMETA+C     : Close current window / Terminate app owning window",

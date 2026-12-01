@@ -157,6 +157,7 @@ export interface RouteWindowOptions {
 
 export interface InputPromptOptions {
   allowEmptyCommit?: boolean;
+  kind?: string;
 }
 
 export interface CycleTargetWorkspace {
