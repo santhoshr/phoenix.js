@@ -1455,7 +1455,7 @@ function cycleFrameFocus(delta) {
 }
 
 /**
- * Switches active tab inside current frame (Alt+A/S/D/F or Alt+]/[)
+ * Switches active tab inside current frame (META+A/S/D/F or META+./,)
  * and scrolls the horizontal `< ... >` tab bar vim-style so the active tab is visible & highlighted.
  */
 function switchTabInActiveFrame(indexOrDelta, isRelative) {
@@ -2786,9 +2786,9 @@ const HELP_KEYBINDING_LINES = [
   'META+W / ALTMETA+W     : Focus next / previous split frame',
   'META+Tab / ALTMETA+Tab : Forward / backward circulate split frame focus',
   'META+A / S / D / F     : Switch to Tab 1 / 2 / 3 / 4 in active frame',
-  'META+] / META+[        : Next / previous tab inside active frame (vim-scrolls < >)',
+  'META+. / META+,        : Next / previous tab inside active frame (vim-scrolls < >)',
   'ALTMETA+] / [          : Scroll HUD tab bar horizontally right > / left <',
-  'META+, / META+.        : Move current tab right / left within frame',
+  'META+] / META+[        : Move current tab right / left within frame',
   'META+Z (or ALTMETA+S)  : Shade / unshade (roll up) current window',
   'META+Q                 : Toggle focused window native full-screen',
   'META+T / ALTMETA+T     : Tag current window / Clear all tags',
@@ -3644,8 +3644,8 @@ bindKey('b', MOD, () => {
 });
 
 // Cycle next/previous tab within active frame (auto-scrolls < > horizontally vim-style)
-bindKey(']', MOD, () => switchTabInActiveFrame(1, true));
-bindKey('[', MOD, () => switchTabInActiveFrame(-1, true));
+bindKey('.', MOD, () => switchTabInActiveFrame(1, true));
+bindKey(',', MOD, () => switchTabInActiveFrame(-1, true));
 
 // Scroll tab viewport horizontally right (>) / left (<) vim-style without changing active tab
 bindKey(']', ALTMOD, () => scrollActiveFrameTabs(1));
@@ -3654,9 +3654,9 @@ bindKey('[', ALTMOD, () => scrollActiveFrameTabs(-1));
 // Mod4+N: Attach tagged objects to this frame
 bindKey('n', MOD, () => attachTaggedWindowsToActiveFrame());
 
-// Mod4+comma / Mod4+period: Move current tab right / left within the frame
-bindKey(',', MOD, () => moveTabInActiveFrame(1));
-bindKey('.', MOD, () => moveTabInActiveFrame(-1));
+// Mod4+] / Mod4+[: Move current tab right / left within the frame
+bindKey(']', MOD, () => moveTabInActiveFrame(1));
+bindKey('[', MOD, () => moveTabInActiveFrame(-1));
 
 // --- Tilings ---
 // Mod4+W / Shift+Mod4+W: Go to frame below / above current frame
