@@ -630,6 +630,7 @@
       }
     }
     STATE.floating.delete(h);
+    STATE.tagged.delete(h);
   }
   function attachWindowToFrame(win, frame) {
     if (!win || !frame) return null;
@@ -2231,6 +2232,7 @@
         if (!recipientFrame.tabs.includes(h)) {
           recipientFrame.tabs.push(h);
         }
+        STATE.tagged.delete(h);
         if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
       }
       recipientFrame.activeTab = recipientFrame.tabs.length - 1;
@@ -2496,6 +2498,7 @@
       STATE.tagged.delete(rawHash);
       STATE.tagged.delete(h);
     }
+    STATE.tagged.clear();
     if (attachedCount > 0) {
       targetFrame.activeTab = targetFrame.tabs.length - 1;
       normalizeFrameTabsAndScroll(targetFrame);

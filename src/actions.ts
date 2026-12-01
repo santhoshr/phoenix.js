@@ -107,6 +107,7 @@ export function destroyActiveFrame(): void {
       if (!recipientFrame.tabs.includes(h)) {
         recipientFrame.tabs.push(h);
       }
+      STATE.tagged.delete(h);
       if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
     }
     recipientFrame.activeTab = recipientFrame.tabs.length - 1;
@@ -432,6 +433,7 @@ export function attachTaggedWindowsToActiveFrame(): void {
     STATE.tagged.delete(rawHash);
     STATE.tagged.delete(h);
   }
+  STATE.tagged.clear();
 
   if (attachedCount > 0) {
     targetFrame.activeTab = targetFrame.tabs.length - 1;

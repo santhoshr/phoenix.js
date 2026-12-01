@@ -277,6 +277,7 @@ export function detachWindowEverywhere(winHash: number): void {
     }
   }
   STATE.floating.delete(h);
+  STATE.tagged.delete(h);
 }
 
 export function attachWindowToFrame(win: Window | null | undefined, frame: FrameNode | null | undefined): number | null {
