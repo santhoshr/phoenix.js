@@ -1,0 +1,16 @@
+{
+  "name": "notionwm-phoenix",
+  "version": "1.0.0",
+  "private": true,
+  "description": "NotionWM-inspired tiling, tabbed, scratchpad, and workspace window manager for Phoenix (macOS)",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "node scripts/build.mjs",
+    "watch": "node scripts/build.mjs --watch",
+    "check": "node scripts/build.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.0"
+  }
+}

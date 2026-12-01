@@ -1,0 +1,578 @@
+import { renderFrameTabBars, renderPersistentHUD } from './hud';
+import { applyLayout } from './layout';
+import {
+  STATE,
+  currentScreen,
+  getActiveTreeContext,
+  getActiveWorkspace,
+  getScreenState,
+  nowMs,
+  recordWindowFocus,
+  setEventGuard,
+} from './state';
+import { findFrameById, getLeafFrames, normalizeFrameTabsAndScroll } from './tree';
+import {
+  IGNORED_BUNDLE_IDS,
+  detachWindowEverywhere,
+  findExistingRegisteredHash,
+  safeWindowTitle,
+} from './windows';
+import type {
+  CycleTarget,
+  CycleTargetFullScreen,
+  FrameNode,
+  FullScreenSpaceEntry,
+  WorkspaceState,
+} from './types/wm';
+
+export function isWorkspaceNonEmpty(ws: WorkspaceState | null | undefined): boolean {
+  if (!ws || !ws.root) return false;
+  const frames = getLeafFrames(ws.root);
+  for (const f of frames) {
+    for (const h of f.tabs) {
+      if (STATE.fullScreenWinHashes.has(h)) continue;
+      const meta = STATE.windows[h];
+      if (meta && meta.win) return true;
+    }
+  }
+  return false;
+}
+
+export function recordFullScreenSpace(
+  space: Space | null | undefined,
+  win: Window | null | undefined,
+  screen?: Screen
+): FullScreenSpaceEntry | null {
+  if (!space || !win) return null;
+  let spaceHash: number | null = null;
+  try {
+    spaceHash = Number(space.hash());
+  } catch (e) {
+    return null;
+  }
+  if (!spaceHash) return null;
+
+  let winHash: number | null = null;
+  let app: App | null = null;
+  let appName = 'App';
+  let title = '';
+  try {
+    winHash = findExistingRegisteredHash(win) || Number(win.hash()) || null;
+    app = win.app();
+    if (app) {
+      const bid = app.bundleIdentifier();
+      if (bid && IGNORED_BUNDLE_IDS.has(bid)) return null;
+      appName = app.name() || 'App';
+    }
+    title = safeWindowTitle(win);
+  } catch (e) {
+    return null;
+  }
+
+  // If this window was previously tiled in a workspace, detach it (preserving lastPlacement)
+  // so its old workspace isn't treated as non-empty or refocused back into this fullscreen Space.
+  if (winHash) {
+    if (STATE.windows[winHash]) {
+      detachWindowEverywhere(winHash);
+      STATE.parked.delete(winHash);
+    }
+    STATE.fullScreenWinHashes.add(winHash);
+  }
+
+  const scr = screen || currentScreen();
+  const entry: FullScreenSpaceEntry = {
+    spaceHash,
+    screenId: scr ? scr.identifier() : null,
+    win,
+    winHash,
+    pid: app ? app.processIdentifier() : null,
+    app,
+    appName,
+    title,
+  };
+  STATE.fullScreenSpaces.set(spaceHash, entry);
+  return entry;
+}
+
+export function pruneFullScreenSpaces(scr: Screen | undefined, activeFsHashSet: Set<number>): FullScreenSpaceEntry[] {
+  const screenId = scr ? scr.identifier() : null;
+  const removed: FullScreenSpaceEntry[] = [];
+  for (const [sHash, entry] of STATE.fullScreenSpaces.entries()) {
+    if (screenId && entry.screenId && entry.screenId !== screenId) continue;
+    let isDead = !activeFsHashSet.has(sHash);
+    if (!isDead && entry.app) {
+      try {
+        if (entry.app.isTerminated()) isDead = true;
+      } catch (e) {
+        isDead = true;
+      }
+    }
+    if (isDead) {
+      STATE.fullScreenSpaces.delete(sHash);
+      if (entry.winHash) STATE.fullScreenWinHashes.delete(entry.winHash);
+      removed.push(entry);
+    }
+  }
+  return removed;
+}
+
+const IGNORED_BUNDLE_PREFIXES = [
+  'com.apple.WebKit',
+  'com.apple.Core',
+  'com.apple.AppKit',
+  'com.apple.Siri',
+  'com.apple.accessibility',
+  'com.apple.security',
+  'com.apple.TextInput',
+  'com.apple.ViewBridge',
+  'com.apple.Cloud',
+  'com.apple.AirPlay',
+  'com.apple.InputMethodKit',
+  'com.apple.AmbientDisplay',
+  'com.apple.OSDUIHelper',
+  'com.apple.universalcontrol',
+  'com.apple.dock.',
+  'com.apple.QuickLook',
+  'com.apple.PassKit',
+  'com.apple.LocalAuthentication',
+  'com.apple.AuthenticationServices',
+  'com.apple.StoreKit',
+  'com.apple.RemoteManagement',
+  'com.apple.ScreenTime',
+  'com.apple.FamilyControls',
+  'com.apple.Notification',
+  'com.apple.UserNotification',
+  'com.apple.Safari.SafeBrowsing',
+];
+
+export function isLikelyGuiApp(app: App | null | undefined): boolean {
+  if (!app) return false;
+  try {
+    if (app.isTerminated() || app.isHidden()) return false;
+    const bid = app.bundleIdentifier();
+    if (!bid || IGNORED_BUNDLE_IDS.has(bid)) return false;
+    const lowerBid = bid.toLowerCase();
+    if (
+      lowerBid.includes('.helper') ||
+      lowerBid.includes('.agent') ||
+      lowerBid.includes('.xpc') ||
+      lowerBid.includes('renderer') ||
+      lowerBid.includes('plugin') ||
+      lowerBid.includes('daemon') ||
+      lowerBid.includes('updater') ||
+      lowerBid.includes('crashpad') ||
+      lowerBid.includes('notifier') ||
+      lowerBid.includes('service')
+    ) {
+      return false;
+    }
+    for (const prefix of IGNORED_BUNDLE_PREFIXES) {
+      if (bid.startsWith(prefix)) return false;
+    }
+    const name = app.name();
+    if (!name || name.trim().length === 0) return false;
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+/**
+ * Fallback discovery for pre-existing fullscreen Spaces not yet seen via spaceDidChange.
+ * Rate-limited, skips background daemons/helpers, and early-exits as soon as resolved.
+ * When `asyncChunked` is true, scans in small non-blocking chunks so the UI never freezes.
+ */
+export function discoverUncachedFullScreenSpaces(
+  scr: Screen,
+  missingHashes: Set<number>,
+  asyncChunked?: boolean
+): void {
+  if (!scr || !missingHashes || missingHashes.size === 0) return;
+  const now = nowMs();
+  if (!asyncChunked && now - STATE.fullScreenScanAt < 5000) return;
+  STATE.fullScreenScanAt = now;
+
+  const remaining = new Set<number>(missingHashes);
+
+  const tryMatchWindow = (w: Window | undefined) => {
+    if (!w || remaining.size === 0) return;
+    try {
+      const wSpaces = w.spaces();
+      if (!wSpaces || wSpaces.length === 0) return;
+      for (const sp of wSpaces) {
+        const sh = Number(sp.hash());
+        if (remaining.has(sh)) {
+          recordFullScreenSpace(sp, w, scr);
+          remaining.delete(sh);
+        }
+      }
+    } catch (e) {}
+  };
+
+  // 1. Check focused window first (1 AX call)
+  try {
+    tryMatchWindow(Window.focused());
+  } catch (e) {}
+  if (remaining.size === 0) return;
+
+  // 2. Check already-tracked windows before enumerating apps
+  for (const hStr of Object.keys(STATE.windows)) {
+    if (remaining.size === 0) return;
+    const meta = STATE.windows[Number(hStr)];
+    if (meta && meta.win) tryMatchWindow(meta.win);
+  }
+  if (remaining.size === 0) return;
+
+  // 3. Filter to likely GUI apps (pure in-memory checks, 0 AX IPC)
+  let guiApps: App[] = [];
+  try {
+    guiApps = App.all().filter(isLikelyGuiApp);
+  } catch (e) {
+    return;
+  }
+  if (guiApps.length === 0) return;
+
+  const scanApp = (app: App) => {
+    try {
+      const wins = app.windows();
+      if (!wins || wins.length === 0) return;
+      for (const w of wins) {
+        if (remaining.size === 0) break;
+        tryMatchWindow(w);
+      }
+    } catch (e) {}
+  };
+
+  if (asyncChunked) {
+    const chunkSize = 5;
+    let idx = 0;
+    const runChunk = () => {
+      if (remaining.size === 0 || idx >= guiApps.length) return;
+      const end = Math.min(guiApps.length, idx + chunkSize);
+      for (; idx < end && remaining.size > 0; idx++) {
+        scanApp(guiApps[idx]);
+      }
+      if (remaining.size > 0 && idx < guiApps.length) {
+        Timer.after(0.02, runChunk);
+      }
+    };
+    Timer.after(0.02, runChunk);
+    return;
+  }
+
+  for (const app of guiApps) {
+    if (remaining.size === 0) break;
+    scanApp(app);
+  }
+}
+
+export function warmFullScreenCacheAsync(): void {
+  for (const scr of Screen.all()) {
+    let spaces: Space[] = [];
+    try {
+      spaces = scr.spaces() || [];
+    } catch (e) {
+      continue;
+    }
+    const missing = new Set<number>();
+    for (const sp of spaces) {
+      try {
+        if (sp.isFullScreen()) {
+          const sh = Number(sp.hash());
+          if (!STATE.fullScreenSpaces.has(sh)) missing.add(sh);
+        }
+      } catch (e) {}
+    }
+    if (missing.size > 0) {
+      discoverUncachedFullScreenSpaces(scr, missing, true);
+    }
+  }
+}
+
+export function getFullScreenTargetsForScreen(scr: Screen): CycleTargetFullScreen[] {
+  if (!scr) return [];
+  let spaces: Space[] = [];
+  try {
+    spaces = scr.spaces() || [];
+  } catch (e) {
+    return [];
+  }
+
+  const fsSpaces: { space: Space; spaceHash: number }[] = [];
+  const activeFsHashes = new Set<number>();
+  for (const sp of spaces) {
+    try {
+      if (sp.isFullScreen()) {
+        const sh = Number(sp.hash());
+        fsSpaces.push({ space: sp, spaceHash: sh });
+        activeFsHashes.add(sh);
+      }
+    } catch (e) {}
+  }
+
+  pruneFullScreenSpaces(scr, activeFsHashes);
+
+  if (fsSpaces.length === 0) return [];
+
+  const missing = new Set<number>();
+  for (const item of fsSpaces) {
+    if (!STATE.fullScreenSpaces.has(item.spaceHash)) {
+      missing.add(item.spaceHash);
+    }
+  }
+  if (missing.size > 0) {
+    discoverUncachedFullScreenSpaces(scr, missing);
+  }
+
+  const targets: CycleTargetFullScreen[] = [];
+  for (const item of fsSpaces) {
+    const entry = STATE.fullScreenSpaces.get(item.spaceHash);
+    if (entry && (entry.win || entry.app)) {
+      targets.push({
+        type: 'fullscreen',
+        spaceHash: item.spaceHash,
+        space: item.space,
+        entry,
+      });
+    }
+  }
+  targets.sort((a, b) => a.spaceHash - b.spaceHash);
+  return targets;
+}
+
+export function focusFullScreenTarget(target: CycleTargetFullScreen, scr?: Screen): boolean {
+  const entry = target && target.entry;
+  if (!entry) return false;
+  setEventGuard(350);
+  let focused = false;
+  if (entry.win) {
+    try {
+      focused = Boolean(entry.win.focus());
+      if (focused) entry.win.raise();
+    } catch (e) {}
+  }
+  if (!focused && entry.app) {
+    try {
+      focused = Boolean(entry.app.focus()) || Boolean(entry.app.activate());
+      if (focused && entry.win) {
+        entry.win.focus();
+        entry.win.raise();
+      }
+    } catch (e) {}
+  }
+  if (focused && scr) {
+    const ss = getScreenState(scr);
+    if (ss) {
+      ss.scratchpad.focused = false;
+    }
+    renderPersistentHUD(scr);
+    renderFrameTabBars(scr);
+  }
+  return focused;
+}
+
+export function switchToWorkspace(index: number): void {
+  const scr = currentScreen();
+  const ss = getScreenState(scr);
+  if (!scr || !ss) return;
+  if (index < 0 || index >= ss.workspaces.length) return;
+
+  let fromFullScreen = false;
+  try {
+    const curSpace = scr.currentSpace();
+    fromFullScreen = Boolean(curSpace && curSpace.isFullScreen());
+  } catch (e) {}
+
+  // Record currently focused tab of the workspace we are leaving
+  if (!fromFullScreen) {
+    const oldWs = getActiveWorkspace(ss);
+    const oldFrame = oldWs ? findFrameById(oldWs.root, oldWs.activeFrameId) : null;
+    if (oldFrame && oldFrame.tabs.length > 0) {
+      const oldHash = oldFrame.tabs[oldFrame.activeTab];
+      if (oldHash) recordWindowFocus(oldHash);
+    }
+  }
+
+  // Pressing the shortcut for the already-active workspace alternates to the previous workspace
+  let targetIndex = index;
+  if (!fromFullScreen && targetIndex === ss.activeWsIndex) {
+    if (ss.prevWsIndex !== null && ss.prevWsIndex !== ss.activeWsIndex) {
+      targetIndex = ss.prevWsIndex;
+    }
+  }
+
+  const changedWs = ss.activeWsIndex !== targetIndex;
+  if (changedWs) {
+    ss.prevWsIndex = ss.activeWsIndex;
+  }
+  ss.activeWsIndex = targetIndex;
+  ss.scratchpad.focused = false;
+
+  // When returning from a full-screen Space, ensure the active frame has a window to focus
+  // so macOS transitions back to the desktop Space reliably.
+  let hasTargetWindow = false;
+  if (fromFullScreen) {
+    const ws = getActiveWorkspace(ss);
+    const activeFrame = findFrameById(ws.root, ws.activeFrameId);
+    const frameHasWin = (f: FrameNode | null | undefined): boolean =>
+      Boolean(
+        f && f.tabs.some((h) => !STATE.fullScreenWinHashes.has(h) && STATE.windows[h] && STATE.windows[h].win)
+      );
+    if (frameHasWin(activeFrame)) {
+      hasTargetWindow = true;
+    } else {
+      const nonEmptyFrame = getLeafFrames(ws.root).find(frameHasWin);
+      if (nonEmptyFrame) {
+        ws.activeFrameId = nonEmptyFrame.id;
+        hasTargetWindow = true;
+      }
+    }
+  }
+
+  applyLayout(scr, {
+    forceResize: changedWs && !fromFullScreen,
+    raiseActive: true,
+    focusActive: true,
+  });
+
+  if (fromFullScreen && !hasTargetWindow) {
+    setEventGuard(350);
+    let leftFullScreen = false;
+    try {
+      for (const hStr of Object.keys(STATE.windows)) {
+        const h = Number(hStr);
+        if (STATE.fullScreenWinHashes.has(h)) continue;
+        const meta = STATE.windows[h];
+        if (!meta || !meta.win) continue;
+        const wScr = meta.win.screen();
+        if (wScr && wScr.identifier() !== scr.identifier()) continue;
+        if (meta.win.isFullScreen()) continue;
+        let ok = Boolean(meta.win.focus());
+        if (!ok) {
+          const app = meta.win.app();
+          if (app) ok = Boolean(app.focus()) || Boolean(app.activate());
+        }
+        if (ok) {
+          leftFullScreen = true;
+          break;
+        }
+      }
+    } catch (e) {}
+    if (!leftFullScreen) {
+      try {
+        const finder = App.get('Finder');
+        if (finder) finder.activate();
+      } catch (e) {}
+    }
+    renderPersistentHUD(scr);
+    renderFrameTabBars(scr);
+  }
+}
+
+export function cycleWorkspace(delta: number): void {
+  const scr = currentScreen();
+  if (!scr) return;
+  const ss = getScreenState(scr);
+  if (!ss) return;
+  const step = delta >= 0 ? 1 : -1;
+
+  // Build ordered cycle ring: all non-empty workspaces + all full-screen Spaces on this screen
+  const targets: CycleTarget[] = [];
+  for (let i = 0; i < ss.workspaces.length; i++) {
+    if (isWorkspaceNonEmpty(ss.workspaces[i])) {
+      targets.push({ type: 'workspace', wsIndex: i });
+    }
+  }
+  const fsTargets = getFullScreenTargetsForScreen(scr);
+  for (const ft of fsTargets) {
+    targets.push(ft);
+  }
+
+  if (targets.length === 0) return;
+
+  const sid = scr.identifier();
+  let curSpace: Space | undefined;
+  let onFullScreen = false;
+  let curSpaceHash: number | null = null;
+  try {
+    curSpace = scr.currentSpace();
+    onFullScreen = Boolean(curSpace && curSpace.isFullScreen());
+    curSpaceHash = curSpace ? Number(curSpace.hash()) : null;
+  } catch (e) {}
+
+  let curTargetIdx = -1;
+  const pending = STATE.pendingCycleTarget;
+  if (pending && pending.screenId === sid && nowMs() - pending.timestamp < 450) {
+    if (pending.type === 'fullscreen') {
+      curTargetIdx = targets.findIndex((t) => t.type === 'fullscreen' && t.spaceHash === pending.spaceHash);
+    } else if (pending.type === 'workspace') {
+      curTargetIdx = targets.findIndex((t) => t.type === 'workspace' && t.wsIndex === pending.wsIndex);
+    }
+  }
+  if (curTargetIdx === -1) {
+    if (onFullScreen && curSpaceHash !== null) {
+      curTargetIdx = targets.findIndex((t) => t.type === 'fullscreen' && t.spaceHash === curSpaceHash);
+    } else {
+      curTargetIdx = targets.findIndex((t) => t.type === 'workspace' && t.wsIndex === ss.activeWsIndex);
+    }
+  }
+
+  let nextTarget: CycleTarget | null = null;
+  if (curTargetIdx !== -1) {
+    if (targets.length === 1) return;
+    const nextIdx = (curTargetIdx + step + targets.length) % targets.length;
+    nextTarget = targets[nextIdx];
+  } else if (!onFullScreen) {
+    if (step > 0) {
+      nextTarget =
+        targets.find((t) => t.type === 'workspace' && t.wsIndex > ss.activeWsIndex) ||
+        targets.find((t) => t.type === 'fullscreen') ||
+        targets[0];
+    } else {
+      for (let i = targets.length - 1; i >= 0; i--) {
+        const t = targets[i];
+        if (t.type === 'workspace' && t.wsIndex < ss.activeWsIndex) {
+          nextTarget = t;
+          break;
+        }
+      }
+      if (!nextTarget) {
+        nextTarget = targets[targets.length - 1];
+      }
+    }
+  } else {
+    nextTarget = step > 0 ? targets[0] : targets[targets.length - 1];
+  }
+
+  if (!nextTarget) return;
+  STATE.pendingCycleTarget = {
+    screenId: sid,
+    type: nextTarget.type,
+    wsIndex: nextTarget.type === 'workspace' ? nextTarget.wsIndex : undefined,
+    spaceHash: nextTarget.type === 'fullscreen' ? nextTarget.spaceHash : undefined,
+    timestamp: nowMs(),
+  };
+  if (nextTarget.type === 'workspace') {
+    switchToWorkspace(nextTarget.wsIndex);
+  } else {
+    focusFullScreenTarget(nextTarget, scr);
+  }
+}
+
+export function focusScreen(targetScreen: Screen | undefined): void {
+  if (!targetScreen) return;
+  const ctx = getActiveTreeContext(targetScreen);
+  const frame = findFrameById(ctx.root, ctx.activeFrameId);
+  if (frame && frame.tabs.length > 0) {
+    normalizeFrameTabsAndScroll(frame);
+    const meta = STATE.windows[frame.tabs[frame.activeTab]];
+    if (meta && meta.win) {
+      setEventGuard(200);
+      meta.win.focus();
+      meta.win.raise();
+      renderPersistentHUD(targetScreen);
+      return;
+    }
+  }
+  renderPersistentHUD(targetScreen);
+}

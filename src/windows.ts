@@ -1,0 +1,297 @@
+import { CONFIG } from './config';
+import { STATE } from './state';
+import { getLeafFrames, normalizeFrameTabsAndScroll, rectAlmostEqual } from './tree';
+import type { FrameNode, WindowLocation } from './types/wm';
+
+export const IGNORED_BUNDLE_IDS = new Set<string>([
+  'org.khirviko.Phoenix',
+  'com.apple.notificationcenterui',
+  'com.apple.controlcenter',
+  'com.apple.Spotlight',
+  'com.apple.systemuiserver',
+  'com.apple.WindowManager',
+  'com.apple.dock',
+  'com.apple.loginwindow',
+  'com.apple.UserNotificationCenter',
+]);
+
+export function isManageableWindow(win: Window | null | undefined, allowUntitled?: boolean): boolean {
+  if (!win) return false;
+  try {
+    const h = Number(win.hash());
+    if (!h || h === 0) return false;
+    if (!win.isNormal() || win.isFullScreen() || win.isMinimized()) return false;
+    const app = win.app();
+    if (!app || app.isHidden() || app.isTerminated()) return false;
+    const bid = app.bundleIdentifier();
+    if (bid && IGNORED_BUNDLE_IDS.has(bid)) return false;
+    const sz = win.size();
+    if (!sz || sz.width < 100 || sz.height < 60) return false;
+    // Filter out phantom/backdrop untitled AXStandardWindow elements (e.g. Finder desktop / helper layers)
+    if (!allowUntitled) {
+      const t = win.title();
+      if (!t || t.trim().length === 0) {
+        const mw = app.mainWindow();
+        if (!mw || !win.isEqual(mw)) return false;
+      }
+    }
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+export function safeWindowTitle(win: Window): string {
+  try {
+    const t = win.title();
+    if (t && t.trim().length > 0) return t.trim();
+    const app = win.app();
+    return app ? app.name() : 'Window';
+  } catch (e) {
+    return 'Window';
+  }
+}
+
+/**
+ * Finds if `win` is already registered in STATE.windows (by hash, AXUIElement.isEqual, or PID+title+frame)
+ * so the same window is never registered twice under different hashes.
+ */
+export function findExistingRegisteredHash(win: Window | null | undefined): number | null {
+  if (!win) return null;
+  try {
+    const rawHash = Number(win.hash());
+    if (rawHash && STATE.windows[rawHash]) {
+      return rawHash;
+    }
+    const app = win.app();
+    const pid = app ? app.processIdentifier() : null;
+    const title = (win.title() || '').trim();
+    const frame = win.frame();
+
+    for (const hStr of Object.keys(STATE.windows)) {
+      const h = Number(hStr);
+      const meta = STATE.windows[h];
+      if (!meta || !meta.win) continue;
+      try {
+        if (win.isEqual(meta.win)) {
+          return h;
+        }
+        if (
+          pid &&
+          meta.pid === pid &&
+          title.length > 0 &&
+          meta.rawTitle === title &&
+          frame &&
+          meta.win.frame &&
+          rectAlmostEqual(frame, meta.win.frame(), 8)
+        ) {
+          return h;
+        }
+      } catch (e) {}
+    }
+  } catch (e) {}
+  return null;
+}
+
+export function registerWindow(win: Window | null | undefined): number | null {
+  if (!win) return null;
+  try {
+    const existingHash = findExistingRegisteredHash(win);
+    const h = existingHash || Number(win.hash());
+    if (!h || h === 0) return null;
+    const app = win.app();
+    const rawTitle = (win.title() || '').trim();
+    if (!STATE.windows[h]) {
+      STATE.windows[h] = {
+        win,
+        hash: h,
+        pid: app ? app.processIdentifier() : null,
+        rawTitle,
+        title: safeWindowTitle(win),
+        appName: app ? app.name() : 'App',
+        floatRect: null,
+        lastAppliedRect: null,
+        lastPlacement: null,
+      };
+    } else {
+      STATE.windows[h].win = win;
+      STATE.windows[h].rawTitle = rawTitle;
+      STATE.windows[h].title = safeWindowTitle(win);
+      if (app) {
+        STATE.windows[h].appName = app.name();
+        STATE.windows[h].pid = app.processIdentifier();
+      }
+    }
+    return h;
+  } catch (e) {
+    return null;
+  }
+}
+
+export function getWindowShortName(winHash: number): string {
+  const meta = STATE.windows[winHash];
+  if (!meta) return `#${winHash}`;
+  if (meta.win) {
+    meta.title = safeWindowTitle(meta.win);
+  }
+  const appPart = meta.appName || 'App';
+  const titlePart = meta.title && meta.title !== appPart ? `:${meta.title}` : '';
+  return `${appPart}${titlePart}`;
+}
+
+/**
+ * Formats a fixed-width horizontal viewport of tabs with `<` and `>` overflow indicators
+ * and vim-style horizontal scrolling.
+ * Every tab cell has identical character width (CONFIG.TAB_NAME_WIDTH + 2).
+ */
+export function formatFixedWidthTabs(frame: FrameNode, visibleCount?: number): string {
+  const vis = visibleCount || CONFIG.HUD_VISIBLE_TABS;
+  const innerW = CONFIG.TAB_NAME_WIDTH;
+  const cellW = innerW + 2; // '[' + innerW + ']'
+
+  normalizeFrameTabsAndScroll(frame, vis);
+
+  if (frame.tabs.length === 0) {
+    const emptyLabel = 'empty'.padEnd(innerW, ' ');
+    const cells = [` ${emptyLabel} `];
+    for (let i = 1; i < vis; i++) {
+      cells.push(' '.repeat(cellW));
+    }
+    return `  ${cells.join(' ')}  `;
+  }
+
+  const start = frame.tabScrollOffset;
+  const end = Math.min(frame.tabs.length, start + vis);
+  const hasLeft = start > 0;
+  const hasRight = end < frame.tabs.length;
+
+  const cells: string[] = [];
+  for (let idx = start; idx < end; idx++) {
+    const h = frame.tabs[idx];
+    const isActive = idx === frame.activeTab;
+    const isTagged = STATE.tagged.has(h);
+    const isShaded = STATE.shaded.has(h);
+
+    const prefix = `${idx + 1}:${isActive ? '*' : ''}${isTagged ? '+' : ''}${isShaded ? '=' : ''}`;
+    const name = getWindowShortName(h);
+    const combined = `${prefix}${name}`;
+    const fixedInner =
+      combined.length > innerW
+        ? combined.slice(0, innerW - 1) + '…'
+        : combined.padEnd(innerW, ' ');
+
+    if (isActive) {
+      cells.push(`[${fixedInner}]`);
+    } else {
+      cells.push(` ${fixedInner} `);
+    }
+  }
+
+  // Pad remaining visible slots to keep the row strictly fixed-width
+  while (cells.length < vis) {
+    cells.push(' '.repeat(cellW));
+  }
+
+  const leftArrow = hasLeft ? '<' : ' ';
+  const rightArrow = hasRight ? '>' : ' ';
+  return `${leftArrow} ${cells.join(' ')} ${rightArrow}`;
+}
+
+export function findWindowLocation(winHash: number | null | undefined): WindowLocation | null {
+  if (!winHash) return null;
+  const target = Number(winHash);
+  for (const screenId of Object.keys(STATE.screens)) {
+    const ss = STATE.screens[screenId];
+    const spFrames = getLeafFrames(ss.scratchpad.root);
+    for (const frame of spFrames) {
+      const idx = frame.tabs.indexOf(target);
+      if (idx !== -1) {
+        return {
+          type: 'scratchpad',
+          screenState: ss,
+          frame,
+          tabIndex: idx,
+        };
+      }
+    }
+    for (const ws of ss.workspaces) {
+      const frames = getLeafFrames(ws.root);
+      for (const frame of frames) {
+        const idx = frame.tabs.indexOf(target);
+        if (idx !== -1) {
+          return {
+            type: 'workspace',
+            screenState: ss,
+            workspace: ws,
+            frame,
+            tabIndex: idx,
+          };
+        }
+      }
+    }
+  }
+  if (STATE.floating.has(target)) {
+    return { type: 'floating' };
+  }
+  return null;
+}
+
+export function detachWindowEverywhere(winHash: number): void {
+  const h = Number(winHash);
+  // Remove ALL occurrences across every workspace and scratchpad frame so duplicates never linger
+  for (const screenId of Object.keys(STATE.screens)) {
+    const ss = STATE.screens[screenId];
+    for (const frame of getLeafFrames(ss.scratchpad.root)) {
+      let idx = frame.tabs.indexOf(h);
+      while (idx !== -1) {
+        if (STATE.windows[h]) {
+          STATE.windows[h].lastPlacement = {
+            screenId: ss.screenId,
+            isScratchpad: true,
+            wsIndex: ss.activeWsIndex,
+            frameId: frame.id,
+          };
+        }
+        frame.tabs.splice(idx, 1);
+        normalizeFrameTabsAndScroll(frame);
+        idx = frame.tabs.indexOf(h);
+      }
+    }
+    for (const ws of ss.workspaces) {
+      for (const frame of getLeafFrames(ws.root)) {
+        let idx = frame.tabs.indexOf(h);
+        while (idx !== -1) {
+          if (STATE.windows[h]) {
+            STATE.windows[h].lastPlacement = {
+              screenId: ss.screenId,
+              isScratchpad: false,
+              wsIndex: ws.index,
+              frameId: frame.id,
+            };
+          }
+          frame.tabs.splice(idx, 1);
+          normalizeFrameTabsAndScroll(frame);
+          idx = frame.tabs.indexOf(h);
+        }
+      }
+    }
+  }
+  STATE.floating.delete(h);
+}
+
+export function attachWindowToFrame(win: Window | null | undefined, frame: FrameNode | null | undefined): number | null {
+  if (!win || !frame) return null;
+  const h = registerWindow(win);
+  if (!h) return null;
+  detachWindowEverywhere(h);
+  frame.tabs.push(h);
+  frame.activeTab = frame.tabs.length - 1;
+  normalizeFrameTabsAndScroll(frame);
+  if (STATE.windows[h]) {
+    STATE.windows[h].lastAppliedRect = null;
+  }
+  if (STATE.armedEmptyFrame && STATE.armedEmptyFrame.frameId === frame.id) {
+    STATE.armedEmptyFrame = null;
+  }
+  return h;
+}

@@ -1,0 +1,75 @@
+import type { HideStrategy, HudCorner } from './types/wm';
+
+// ============================================================================
+// SINGLE-PLACE META / ALTMETA MODIFIER CONFIGURATION
+// ============================================================================
+// Edit META (Mod4) and ALTMETA (Shift+Mod4) right here in one place.
+//
+// Supported Phoenix modifiers (PHKeyTranslator.m):
+//   'ctrl' (or 'control'), 'alt' (or 'option'), 'cmd' (or 'command'), 'shift'
+//
+// Common presets:
+//   Ctrl+Alt           : META: ['ctrl', 'alt'],        ALTMETA: ['ctrl', 'alt', 'shift']
+//   CapsLock as Hyper  : META: ['ctrl', 'alt', 'cmd'], ALTMETA: ['ctrl', 'alt', 'cmd', 'shift']
+//   Alt only           : META: ['alt'],                ALTMETA: ['alt', 'shift']
+export const KEY_CONFIG: { META: ModifierKey[]; ALTMETA: ModifierKey[] } = {
+  META: ['alt'],
+  ALTMETA: ['alt', 'shift'],
+};
+
+export function formatModName(mods: ModifierKey[]): string {
+  const map: Record<string, string> = {
+    ctrl: 'Ctrl',
+    control: 'Ctrl',
+    alt: 'Alt',
+    option: 'Alt',
+    cmd: 'Cmd',
+    command: 'Cmd',
+    shift: 'Shift',
+  };
+  return (mods || []).map((m) => map[String(m).toLowerCase()] || m).join('+');
+}
+
+export function formatModSymbols(mods: ModifierKey[]): string {
+  const map: Record<string, string> = {
+    ctrl: '⌃',
+    control: '⌃',
+    alt: '⌥',
+    option: '⌥',
+    cmd: '⌘',
+    command: '⌘',
+    shift: '⇧',
+  };
+  return (mods || []).map((m) => map[String(m).toLowerCase()] || m).join('');
+}
+
+export const META_LABEL = formatModName(KEY_CONFIG.META);
+export const ALTMETA_LABEL = formatModName(KEY_CONFIG.ALTMETA);
+export const META_SYM = formatModSymbols(KEY_CONFIG.META);
+export const ALTMETA_SYM = formatModSymbols(KEY_CONFIG.ALTMETA);
+
+export const CONFIG = {
+  META: KEY_CONFIG.META,
+  ALTMETA: KEY_CONFIG.ALTMETA,
+  MOD: KEY_CONFIG.META,
+  ALTMOD: KEY_CONFIG.ALTMETA,
+  NUM_WORKSPACES: 10,
+  GAP: 4, // Pixel gap between splits and screen edges
+  RESIZE_STEP: 0.05, // 5% split ratio increment
+  TERMINAL_APPS: ['Ghostty', 'iTerm', 'Alacritty', 'kitty', 'WezTerm', 'Terminal'],
+  // 'park' moves hidden workspace/scratchpad windows to a 1px bottom-right corner
+  // (instant, no Dock minimize animation). 'minimize' uses macOS minimize().
+  HIDE_STRATEGY: 'park' as HideStrategy,
+  HUD_FONT: 'Menlo',
+  HUD_WEIGHT: 11,
+  HUD_CORNER: 'top-right' as HudCorner,
+  SHOW_FRAME_TAB_BARS: false, // Optional per-split top tab bar overlays (Alt+B)
+  // Fixed-size tab formatting & vim-style horizontal scrolling in HUD
+  TAB_NAME_WIDTH: 11, // Fixed inner character width for each tab label (total cell width = 13 with [ ])
+  HUD_VISIBLE_TABS: 2, // Number of fixed-size tabs shown at once per frame row between < and >
+  BAR_VISIBLE_TABS: 3, // Number of fixed-size tabs shown at once in per-frame top tab bar
+  SHADE_HEIGHT: 36, // Collapsed height when a window is shaded (Alt+Z)
+};
+
+export const OFFSCREEN_ORIGIN: Point = { x: -30000, y: -30000 };
+export const STORAGE_LAYOUT_KEY = 'notionwm_saved_layout_v1';

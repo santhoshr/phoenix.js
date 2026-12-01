@@ -1,0 +1,257 @@
+export type SplitDirection = 'h' | 'v';
+export type HudCorner = 'top-right' | 'bottom-right' | 'top-left' | 'bottom-left';
+export type HideStrategy = 'park' | 'minimize';
+
+export interface FrameNode {
+  id: string;
+  type: 'frame';
+  tabs: number[];
+  activeTab: number;
+  tabScrollOffset: number;
+  maxH: boolean;
+  maxV: boolean;
+}
+
+export interface SplitNode {
+  id: string;
+  type: 'split';
+  dir: SplitDirection;
+  ratio: number;
+  first: LayoutNode;
+  second: LayoutNode;
+}
+
+export type LayoutNode = FrameNode | SplitNode;
+
+export interface WorkspaceState {
+  index: number;
+  name: string;
+  root: LayoutNode;
+  activeFrameId: string;
+}
+
+export interface ScratchpadBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface ScratchpadState {
+  visible: boolean;
+  focused: boolean;
+  root: LayoutNode;
+  activeFrameId: string;
+  box: ScratchpadBox;
+}
+
+export interface ScreenState {
+  screenId: string;
+  workspaces: WorkspaceState[];
+  activeWsIndex: number;
+  prevWsIndex: number | null;
+  scratchpad: ScratchpadState;
+}
+
+export interface WindowPlacement {
+  screenId: string;
+  isScratchpad: boolean;
+  wsIndex: number;
+  frameId: string;
+}
+
+export interface WindowMeta {
+  win: Window;
+  hash: number;
+  title: string;
+  rawTitle: string;
+  appName: string;
+  pid: number | null;
+  floatRect: Rectangle | null;
+  lastAppliedRect: Rectangle | null;
+  lastPlacement: WindowPlacement | null;
+}
+
+export interface FullScreenSpaceEntry {
+  spaceHash: number;
+  screenId: string | null;
+  win: Window | null;
+  winHash: number | null;
+  pid: number | null;
+  app: App | null;
+  appName: string;
+  title: string;
+}
+
+export interface PendingCycleTarget {
+  screenId: string;
+  type: 'workspace' | 'fullscreen';
+  wsIndex?: number;
+  spaceHash?: number;
+  timestamp: number;
+}
+
+export interface ArmedEmptyFrame {
+  frameId: string;
+  originWinHash: number | null;
+  timestamp: number;
+}
+
+export interface PooledFrameBar {
+  modal: Modal;
+  shown: boolean;
+}
+
+export interface TreeContext {
+  isScratchpad: boolean;
+  screen: Screen;
+  screenState: ScreenState;
+  workspace?: WorkspaceState;
+  bounds: Rectangle;
+  root: LayoutNode;
+  activeFrameId: string;
+}
+
+export interface WindowLocationWorkspace {
+  type: 'workspace';
+  screenState: ScreenState;
+  workspace: WorkspaceState;
+  frame: FrameNode;
+  tabIndex: number;
+}
+
+export interface WindowLocationScratchpad {
+  type: 'scratchpad';
+  screenState: ScreenState;
+  frame: FrameNode;
+  tabIndex: number;
+}
+
+export interface WindowLocationFloating {
+  type: 'floating';
+}
+
+export type WindowLocation =
+  | WindowLocationWorkspace
+  | WindowLocationScratchpad
+  | WindowLocationFloating;
+
+export interface ApplyFrameOptions {
+  forceResize?: boolean;
+  raiseActive?: boolean;
+  focusActive?: boolean;
+}
+
+export interface ApplyLayoutOptions {
+  forceResize?: boolean;
+  raiseAll?: boolean;
+  raiseActive?: boolean;
+  focusActive?: boolean;
+  ignorePause?: boolean;
+}
+
+export interface RouteWindowOptions {
+  allowUntitled?: boolean;
+  allowMoveExisting?: boolean;
+}
+
+export interface InputPromptOptions {
+  allowEmptyCommit?: boolean;
+}
+
+export interface CycleTargetWorkspace {
+  type: 'workspace';
+  wsIndex: number;
+}
+
+export interface CycleTargetFullScreen {
+  type: 'fullscreen';
+  spaceHash: number;
+  space: Space;
+  entry: FullScreenSpaceEntry;
+}
+
+export type CycleTarget = CycleTargetWorkspace | CycleTargetFullScreen;
+
+export interface SavedLayoutFrame {
+  id: string;
+  type: 'frame';
+  maxH: boolean;
+  maxV: boolean;
+}
+
+export interface SavedLayoutSplit {
+  id: string;
+  type: 'split';
+  dir: SplitDirection;
+  ratio: number;
+  first: SavedLayoutNode | null;
+  second: SavedLayoutNode | null;
+}
+
+export type SavedLayoutNode = SavedLayoutFrame | SavedLayoutSplit;
+
+export interface SavedWorkspace {
+  index: number;
+  name: string;
+  activeFrameId: string;
+  root: SavedLayoutNode | null;
+}
+
+export interface SavedScratchpad {
+  activeFrameId: string;
+  box: ScratchpadBox;
+  root: SavedLayoutNode | null;
+}
+
+export interface SavedScreen {
+  screenId: string;
+  activeWsIndex: number;
+  workspaces: SavedWorkspace[];
+  scratchpad: SavedScratchpad;
+}
+
+export interface SavedLayoutPayload {
+  version: number;
+  savedAt: number;
+  screens: Record<string, SavedScreen>;
+}
+
+export interface WMState {
+  screens: Record<string, ScreenState>;
+  windows: Record<number, WindowMeta>;
+  floating: Set<number>;
+  tagged: Set<number>;
+  parked: Set<number>;
+  shaded: Set<number>;
+  fullScreenSpaces: Map<number, FullScreenSpaceEntry>;
+  fullScreenWinHashes: Set<number>;
+  fullScreenScanAt: number;
+  pendingCycleTarget: PendingCycleTarget | null;
+  armedEmptyFrame: ArmedEmptyFrame | null;
+  resizeMode: boolean;
+  resizeKeys: number[];
+  wmPaused: boolean;
+  hotkeysPassthrough: boolean;
+  managedKeys: Key[];
+  masterKeys: Key[];
+  hudVisible: boolean;
+  hudModal: Modal | null;
+  hudShown: boolean;
+  frameBarPool: Modal[];
+  toastModal: Modal | null;
+  toastShown: boolean;
+  toastTimer: number | null;
+  promptModal: Modal | null;
+  promptKeys: number[];
+  focusHistory: number[];
+  helpOpen: boolean;
+  helpSearching: boolean;
+  helpFilter: string;
+  helpModal: Modal | null;
+  helpShown: boolean;
+  helpSearchModal: Modal | null;
+  helpKeys: number[];
+  isApplyingLayout: boolean;
+  ignoreEventsUntil: number;
+}
