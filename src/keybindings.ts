@@ -23,6 +23,7 @@ import { restoreSavedLayout, saveCurrentLayout } from './persistence';
 import {
   launchTerminal,
   queryGoToWindow,
+  queryPullWindowToActiveFrame,
   queryShellCommand,
   queryWorkspace,
   showKeybindingsHelp,
@@ -249,6 +250,7 @@ export function registerAllKeybindings(): void {
 
   bindKey('return', MOD, () => launchTerminal());
   bindKey('g', MOD, () => queryGoToWindow());
+  bindKey('g', ALTMOD, () => queryPullWindowToActiveFrame());
   bindKey('j', MOD, () => queryShellCommand());
 
   bindKey('l', MOD, () => {

@@ -2848,6 +2848,62 @@
       { allowEmptyCommit: true, kind: "goto" }
     );
   }
+  function queryPullWindowToActiveFrame() {
+    openInputPrompt(
+      "Pull window to active frame (name/title substring):",
+      (query) => {
+        const q = query.toLowerCase();
+        const ctx = getActiveTreeContext();
+        const targetFrame = findFrameById(ctx.root, ctx.activeFrameId) || getLeafFrames(ctx.root)[0];
+        if (!targetFrame) return;
+        let matchedHash = null;
+        let fallbackHash = null;
+        for (const hStr of Object.keys(STATE.windows)) {
+          const h2 = Number(hStr);
+          if (STATE.fullScreenWinHashes.has(h2)) continue;
+          const meta2 = STATE.windows[h2];
+          if (!meta2 || !meta2.win) continue;
+          const hay = `${meta2.appName} ${safeWindowTitle(meta2.win)}`.toLowerCase();
+          if (!hay.includes(q)) continue;
+          if (!targetFrame.tabs.includes(h2)) {
+            matchedHash = h2;
+            break;
+          }
+          if (fallbackHash === null) {
+            fallbackHash = h2;
+          }
+        }
+        const h = matchedHash !== null ? matchedHash : fallbackHash;
+        if (h === null) {
+          notifyToast(`No window matching "${query}"`, 1.5);
+          return;
+        }
+        const meta = STATE.windows[h];
+        if (!meta || !meta.win) return;
+        const curHash = getCurrentActiveTabHash(ctx);
+        if (curHash && curHash !== h) recordWindowFocus(curHash);
+        const prevLoc = findWindowLocation(h);
+        const sourceFrame = prevLoc && prevLoc.type !== "floating" && prevLoc.frame.id !== targetFrame.id ? prevLoc.frame : null;
+        attachWindowToFrame(meta.win, targetFrame);
+        ctx.activeFrameId = targetFrame.id;
+        recordWindowFocus(h);
+        if (sourceFrame) {
+          normalizeFrameTabsAndScroll(sourceFrame);
+          for (const sh of sourceFrame.tabs) {
+            if (STATE.windows[sh]) STATE.windows[sh].lastAppliedRect = null;
+          }
+        }
+        applyLayout(ctx.screen, {
+          forceResize: true,
+          raiseAll: true,
+          raiseActive: true,
+          focusActive: true
+        });
+        notifyToast(`Moved ${getWindowShortName(h).slice(0, 18)} → ${targetFrame.id}`, 1.2);
+      },
+      { kind: "pull" }
+    );
+  }
   function queryWorkspace() {
     openInputPrompt('Switch to workspace (1-10) or rename (e.g. "2:Code"):', (val) => {
       const parts = val.split(":");
@@ -2904,7 +2960,8 @@
     "META+F5 / ALTMETA+F5   : Save Workspace & Scratchpad layout / Restore saved layout",
     "META+F9 / ALTMETA+F9   : Query/rename workspace / Reset workspace (or Scratchpad when open)",
     "META+U / META+B        : Toggle Desktop Splits HUD / Toggle per-frame top Tab Bars",
-    "META+G / META+J        : Go to window (G:any last, Enter:WS, Tab:other WS) / Run shell cmd",
+    "META+G / ALTMETA+G     : Go to window (G:any, Enter:WS, Tab:other WS) / Pull window to frame",
+    "META+J (or ALTMETA+M)  : Run shell command query",
     "META+Return            : Launch / focus terminal emulator",
     "META+L / ALTMETA+L     : Sleep display (pmset) / Force re-apply layout (nudge)",
     "META+C / ALTMETA+C     : Close current window / Terminate app owning window",
@@ -3340,6 +3397,7 @@
     bindKey("t", ALTMOD, () => clearAllTags());
     bindKey("return", MOD, () => launchTerminal());
     bindKey("g", MOD, () => queryGoToWindow());
+    bindKey("g", ALTMOD, () => queryPullWindowToActiveFrame());
     bindKey("j", MOD, () => queryShellCommand());
     bindKey("l", MOD, () => {
       Task.run("/usr/bin/pmset", ["displaysleepnow"]);
