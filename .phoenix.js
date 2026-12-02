@@ -2910,16 +2910,61 @@
     );
   }
   function queryWorkspace() {
-    openInputPrompt('Switch to workspace (1-10) or rename (e.g. "2:Code"):', (val) => {
-      const parts = val.split(":");
-      const num = parseInt(parts[0], 10);
-      if (!isNaN(num) && num >= 1 && num <= CONFIG.NUM_WORKSPACES) {
-        const ss = getScreenState(currentScreen());
-        if (ss && parts[1]) {
-          ss.workspaces[num - 1].name = parts[1].trim();
+    openInputPrompt('Workspace (1-10, name, FS app, or "2:Name" to rename):', (val) => {
+      const scr = currentScreen();
+      const ss = getScreenState(scr);
+      if (!scr || !ss) return;
+      const renameMatch = val.match(/^(\d+)\s*:\s*(.*)$/);
+      if (renameMatch) {
+        const num = parseInt(renameMatch[1], 10);
+        if (!isNaN(num) && num >= 1 && num <= CONFIG.NUM_WORKSPACES) {
+          const newName = renameMatch[2].trim();
+          if (newName.length > 0) {
+            ss.workspaces[num - 1].name = newName;
+          }
+          switchToWorkspace(num - 1);
+          return;
         }
-        switchToWorkspace(num - 1);
       }
+      if (/^\d+$/.test(val)) {
+        const num = parseInt(val, 10);
+        if (!isNaN(num) && num >= 1 && num <= CONFIG.NUM_WORKSPACES) {
+          switchToWorkspace(num - 1);
+          return;
+        }
+      }
+      const q = val.toLowerCase();
+      const wsExact = ss.workspaces.find((ws) => ws.name.toLowerCase() === q);
+      const wsPrefix = wsExact || ss.workspaces.find((ws) => ws.name.toLowerCase().startsWith(q));
+      const wsSub = wsPrefix || ss.workspaces.find((ws) => ws.name.toLowerCase().includes(q));
+      if (wsSub) {
+        switchToWorkspace(wsSub.index);
+        return;
+      }
+      const screensToSearch = [scr].concat(Screen.all().filter((s) => s.identifier() !== scr.identifier()));
+      let bestFs = null;
+      for (const s of screensToSearch) {
+        const fsTargets = getFullScreenTargetsForScreen(s);
+        for (const ft of fsTargets) {
+          const appLower = (ft.entry.appName || "").toLowerCase();
+          const titleLower = (ft.entry.title || "").toLowerCase();
+          const hay = `${appLower} ${titleLower}`.trim();
+          let rank = 99;
+          if (appLower === q || titleLower === q) rank = 0;
+          else if (appLower.startsWith(q) || titleLower.startsWith(q)) rank = 1;
+          else if (hay.includes(q)) rank = 2;
+          if (rank < 99 && (!bestFs || rank < bestFs.rank)) {
+            bestFs = { target: ft, screen: s, rank };
+            if (rank === 0) break;
+          }
+        }
+        if (bestFs && bestFs.rank === 0) break;
+      }
+      if (bestFs) {
+        focusFullScreenTarget(bestFs.target, bestFs.screen);
+        return;
+      }
+      notifyToast(`No workspace or full-screen app matching "${val}"`, 1.5);
     });
   }
   function queryShellCommand() {
