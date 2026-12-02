@@ -1,4 +1,4 @@
-import { renderFrameTabBars, renderPersistentHUD } from './hud';
+import { notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
 import { applyLayout } from './layout';
 import {
   STATE,
@@ -22,8 +22,29 @@ import type {
   CycleTargetFullScreen,
   FrameNode,
   FullScreenSpaceEntry,
+  PrevSpaceTarget,
+  ScreenState,
   WorkspaceState,
 } from './types/wm';
+
+export function sameSpaceTarget(a: PrevSpaceTarget | null | undefined, b: PrevSpaceTarget | null | undefined): boolean {
+  if (!a || !b || a.type !== b.type) return false;
+  return a.type === 'workspace'
+    ? b.type === 'workspace' && a.wsIndex === b.wsIndex
+    : b.type === 'fullscreen' && a.spaceHash === b.spaceHash;
+}
+
+export function recordSpaceTransition(
+  ss: ScreenState | null | undefined,
+  from: PrevSpaceTarget | null | undefined,
+  to: PrevSpaceTarget
+): void {
+  if (!ss) return;
+  if (from && !sameSpaceTarget(from, to)) {
+    ss.prevSpaceTarget = from;
+  }
+  ss.lastSpaceTarget = to;
+}
 
 export function isWorkspaceNonEmpty(ws: WorkspaceState | null | undefined): boolean {
   if (!ws || !ws.root) return false;
@@ -343,6 +364,24 @@ export function getFullScreenTargetsForScreen(scr: Screen): CycleTargetFullScree
 export function focusFullScreenTarget(target: CycleTargetFullScreen, scr?: Screen): boolean {
   const entry = target && target.entry;
   if (!entry) return false;
+
+  const targetScr = scr || currentScreen();
+  const ss = getScreenState(targetScr);
+  let fromTarget: PrevSpaceTarget | null = null;
+  if (targetScr && ss) {
+    try {
+      const curSpace = targetScr.currentSpace();
+      if (curSpace && curSpace.isFullScreen()) {
+        const curHash = Number(curSpace.hash());
+        if (curHash) fromTarget = { type: 'fullscreen', spaceHash: curHash };
+      } else {
+        fromTarget = { type: 'workspace', wsIndex: ss.activeWsIndex };
+      }
+    } catch (e) {
+      fromTarget = { type: 'workspace', wsIndex: ss.activeWsIndex };
+    }
+  }
+
   setEventGuard(350);
   let focused = false;
   if (entry.win) {
@@ -360,13 +399,13 @@ export function focusFullScreenTarget(target: CycleTargetFullScreen, scr?: Scree
       }
     } catch (e) {}
   }
-  if (focused && scr) {
-    const ss = getScreenState(scr);
+  if (focused && targetScr) {
     if (ss) {
+      recordSpaceTransition(ss, fromTarget, { type: 'fullscreen', spaceHash: target.spaceHash });
       ss.scratchpad.focused = false;
     }
-    renderPersistentHUD(scr);
-    renderFrameTabBars(scr);
+    renderPersistentHUD(targetScr);
+    renderFrameTabBars(targetScr);
   }
   return focused;
 }
@@ -378,9 +417,13 @@ export function switchToWorkspace(index: number): void {
   if (index < 0 || index >= ss.workspaces.length) return;
 
   let fromFullScreen = false;
+  let fromFsSpaceHash: number | null = null;
   try {
     const curSpace = scr.currentSpace();
     fromFullScreen = Boolean(curSpace && curSpace.isFullScreen());
+    if (fromFullScreen && curSpace) {
+      fromFsSpaceHash = Number(curSpace.hash()) || null;
+    }
   } catch (e) {}
 
   // Record currently focused tab of the workspace we are leaving
@@ -401,12 +444,18 @@ export function switchToWorkspace(index: number): void {
     }
   }
 
+  const fromTarget: PrevSpaceTarget =
+    fromFullScreen && fromFsSpaceHash
+      ? { type: 'fullscreen', spaceHash: fromFsSpaceHash }
+      : { type: 'workspace', wsIndex: ss.activeWsIndex };
+
   const changedWs = ss.activeWsIndex !== targetIndex;
   if (changedWs) {
     ss.prevWsIndex = ss.activeWsIndex;
   }
   ss.activeWsIndex = targetIndex;
   ss.scratchpad.focused = false;
+  recordSpaceTransition(ss, fromTarget, { type: 'workspace', wsIndex: targetIndex });
 
   // When returning from a full-screen Space, ensure the active frame has a window to focus
   // so macOS transitions back to the desktop Space reliably.
@@ -557,6 +606,64 @@ export function cycleWorkspace(delta: number): void {
   } else {
     focusFullScreenTarget(nextTarget, scr);
   }
+}
+
+export function switchToPreviousWorkspaceOrFullScreen(): boolean {
+  const scr = currentScreen();
+  const ss = getScreenState(scr);
+  if (!scr || !ss) return false;
+
+  let onFullScreen = false;
+  let curSpaceHash: number | null = null;
+  try {
+    const curSpace = scr.currentSpace();
+    onFullScreen = Boolean(curSpace && curSpace.isFullScreen());
+    curSpaceHash = curSpace ? Number(curSpace.hash()) : null;
+  } catch (e) {}
+
+  const curTarget: PrevSpaceTarget =
+    onFullScreen && curSpaceHash
+      ? { type: 'fullscreen', spaceHash: curSpaceHash }
+      : { type: 'workspace', wsIndex: ss.activeWsIndex };
+
+  // 1. Jump directly to the recorded previous workspace or full-screen Space
+  const prev = ss.prevSpaceTarget;
+  if (prev && !sameSpaceTarget(prev, curTarget)) {
+    if (prev.type === 'fullscreen') {
+      const fsTarget = getFullScreenTargetsForScreen(scr).find((t) => t.spaceHash === prev.spaceHash);
+      if (fsTarget) {
+        return focusFullScreenTarget(fsTarget, scr);
+      }
+    } else {
+      switchToWorkspace(prev.wsIndex);
+      return true;
+    }
+  }
+
+  // 2. Fallback: if on a full-screen Space, return to the active desktop workspace
+  if (onFullScreen) {
+    switchToWorkspace(ss.activeWsIndex);
+    return true;
+  }
+
+  // 3. Fallback: previous workspace index, then any full-screen app or non-empty workspace
+  if (ss.prevWsIndex !== null && ss.prevWsIndex !== ss.activeWsIndex) {
+    switchToWorkspace(ss.prevWsIndex);
+    return true;
+  }
+  const fsTargets = getFullScreenTargetsForScreen(scr);
+  if (fsTargets.length > 0) {
+    return focusFullScreenTarget(fsTargets[0], scr);
+  }
+  for (let i = 0; i < ss.workspaces.length; i++) {
+    if (i !== ss.activeWsIndex && isWorkspaceNonEmpty(ss.workspaces[i])) {
+      switchToWorkspace(i);
+      return true;
+    }
+  }
+
+  notifyToast('No previous workspace or full-screen app', 1.4);
+  return false;
 }
 
 export function focusScreen(targetScreen: Screen | undefined): void {

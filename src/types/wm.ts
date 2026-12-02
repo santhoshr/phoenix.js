@@ -45,11 +45,17 @@ export interface ScratchpadState {
   box: ScratchpadBox;
 }
 
+export type PrevSpaceTarget =
+  | { type: 'workspace'; wsIndex: number }
+  | { type: 'fullscreen'; spaceHash: number };
+
 export interface ScreenState {
   screenId: string;
   workspaces: WorkspaceState[];
   activeWsIndex: number;
   prevWsIndex: number | null;
+  prevSpaceTarget: PrevSpaceTarget | null;
+  lastSpaceTarget: PrevSpaceTarget | null;
   scratchpad: ScratchpadState;
 }
 

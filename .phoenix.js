@@ -190,6 +190,8 @@
         workspaces,
         activeWsIndex: 0,
         prevWsIndex: null,
+        prevSpaceTarget: null,
+        lastSpaceTarget: { type: "workspace", wsIndex: 0 },
         scratchpad: {
           visible: false,
           focused: false,
@@ -1325,6 +1327,17 @@
   }
 
   // src/workspaces.ts
+  function sameSpaceTarget(a, b) {
+    if (!a || !b || a.type !== b.type) return false;
+    return a.type === "workspace" ? b.type === "workspace" && a.wsIndex === b.wsIndex : b.type === "fullscreen" && a.spaceHash === b.spaceHash;
+  }
+  function recordSpaceTransition(ss, from, to) {
+    if (!ss) return;
+    if (from && !sameSpaceTarget(from, to)) {
+      ss.prevSpaceTarget = from;
+    }
+    ss.lastSpaceTarget = to;
+  }
   function isWorkspaceNonEmpty(ws) {
     if (!ws || !ws.root) return false;
     const frames = getLeafFrames(ws.root);
@@ -1572,6 +1585,22 @@
   function focusFullScreenTarget(target, scr) {
     const entry = target && target.entry;
     if (!entry) return false;
+    const targetScr = scr || currentScreen();
+    const ss = getScreenState(targetScr);
+    let fromTarget = null;
+    if (targetScr && ss) {
+      try {
+        const curSpace = targetScr.currentSpace();
+        if (curSpace && curSpace.isFullScreen()) {
+          const curHash = Number(curSpace.hash());
+          if (curHash) fromTarget = { type: "fullscreen", spaceHash: curHash };
+        } else {
+          fromTarget = { type: "workspace", wsIndex: ss.activeWsIndex };
+        }
+      } catch (e) {
+        fromTarget = { type: "workspace", wsIndex: ss.activeWsIndex };
+      }
+    }
     setEventGuard(350);
     let focused = false;
     if (entry.win) {
@@ -1591,13 +1620,13 @@
       } catch (e) {
       }
     }
-    if (focused && scr) {
-      const ss = getScreenState(scr);
+    if (focused && targetScr) {
       if (ss) {
+        recordSpaceTransition(ss, fromTarget, { type: "fullscreen", spaceHash: target.spaceHash });
         ss.scratchpad.focused = false;
       }
-      renderPersistentHUD(scr);
-      renderFrameTabBars(scr);
+      renderPersistentHUD(targetScr);
+      renderFrameTabBars(targetScr);
     }
     return focused;
   }
@@ -1607,9 +1636,13 @@
     if (!scr || !ss) return;
     if (index < 0 || index >= ss.workspaces.length) return;
     let fromFullScreen = false;
+    let fromFsSpaceHash = null;
     try {
       const curSpace = scr.currentSpace();
       fromFullScreen = Boolean(curSpace && curSpace.isFullScreen());
+      if (fromFullScreen && curSpace) {
+        fromFsSpaceHash = Number(curSpace.hash()) || null;
+      }
     } catch (e) {
     }
     if (!fromFullScreen) {
@@ -1626,12 +1659,14 @@
         targetIndex = ss.prevWsIndex;
       }
     }
+    const fromTarget = fromFullScreen && fromFsSpaceHash ? { type: "fullscreen", spaceHash: fromFsSpaceHash } : { type: "workspace", wsIndex: ss.activeWsIndex };
     const changedWs = ss.activeWsIndex !== targetIndex;
     if (changedWs) {
       ss.prevWsIndex = ss.activeWsIndex;
     }
     ss.activeWsIndex = targetIndex;
     ss.scratchpad.focused = false;
+    recordSpaceTransition(ss, fromTarget, { type: "workspace", wsIndex: targetIndex });
     let hasTargetWindow = false;
     if (fromFullScreen) {
       const ws = getActiveWorkspace(ss);
@@ -1768,6 +1803,52 @@
     } else {
       focusFullScreenTarget(nextTarget, scr);
     }
+  }
+  function switchToPreviousWorkspaceOrFullScreen() {
+    const scr = currentScreen();
+    const ss = getScreenState(scr);
+    if (!scr || !ss) return false;
+    let onFullScreen = false;
+    let curSpaceHash = null;
+    try {
+      const curSpace = scr.currentSpace();
+      onFullScreen = Boolean(curSpace && curSpace.isFullScreen());
+      curSpaceHash = curSpace ? Number(curSpace.hash()) : null;
+    } catch (e) {
+    }
+    const curTarget = onFullScreen && curSpaceHash ? { type: "fullscreen", spaceHash: curSpaceHash } : { type: "workspace", wsIndex: ss.activeWsIndex };
+    const prev = ss.prevSpaceTarget;
+    if (prev && !sameSpaceTarget(prev, curTarget)) {
+      if (prev.type === "fullscreen") {
+        const fsTarget = getFullScreenTargetsForScreen(scr).find((t) => t.spaceHash === prev.spaceHash);
+        if (fsTarget) {
+          return focusFullScreenTarget(fsTarget, scr);
+        }
+      } else {
+        switchToWorkspace(prev.wsIndex);
+        return true;
+      }
+    }
+    if (onFullScreen) {
+      switchToWorkspace(ss.activeWsIndex);
+      return true;
+    }
+    if (ss.prevWsIndex !== null && ss.prevWsIndex !== ss.activeWsIndex) {
+      switchToWorkspace(ss.prevWsIndex);
+      return true;
+    }
+    const fsTargets = getFullScreenTargetsForScreen(scr);
+    if (fsTargets.length > 0) {
+      return focusFullScreenTarget(fsTargets[0], scr);
+    }
+    for (let i = 0; i < ss.workspaces.length; i++) {
+      if (i !== ss.activeWsIndex && isWorkspaceNonEmpty(ss.workspaces[i])) {
+        switchToWorkspace(i);
+        return true;
+      }
+    }
+    notifyToast("No previous workspace or full-screen app", 1.4);
+    return false;
   }
   function focusScreen(targetScreen) {
     if (!targetScreen) return;
@@ -2074,6 +2155,11 @@
       }
       if (!curSpace) return;
       if (curSpace.isFullScreen()) {
+        const ssFs = getScreenState(scr);
+        const fsHash = Number(curSpace.hash()) || 0;
+        if (ssFs && fsHash) {
+          recordSpaceTransition(ssFs, ssFs.lastSpaceTarget, { type: "fullscreen", spaceHash: fsHash });
+        }
         const captureFocusedFullScreen = () => {
           try {
             const sNow = scr.currentSpace();
@@ -2137,6 +2223,13 @@
           applyLayout(scr, { forceResize: true, raiseActive: true, focusActive: true });
           return;
         }
+      }
+      const ssDesktop = getScreenState(scr);
+      if (ssDesktop) {
+        recordSpaceTransition(ssDesktop, ssDesktop.lastSpaceTarget, {
+          type: "workspace",
+          wsIndex: ssDesktop.activeWsIndex
+        });
       }
       renderPersistentHUD(scr);
       renderFrameTabBars(scr);
@@ -2697,10 +2790,16 @@
     if (!meta || !meta.win) return false;
     const loc = findWindowLocation(h);
     if (loc && loc.type === "workspace") {
-      if (loc.screenState.activeWsIndex !== loc.workspace.index) {
-        loc.screenState.prevWsIndex = loc.screenState.activeWsIndex;
+      const prevWsIdx = loc.screenState.activeWsIndex;
+      if (prevWsIdx !== loc.workspace.index) {
+        loc.screenState.prevWsIndex = prevWsIdx;
       }
       loc.screenState.activeWsIndex = loc.workspace.index;
+      recordSpaceTransition(
+        loc.screenState,
+        { type: "workspace", wsIndex: prevWsIdx },
+        { type: "workspace", wsIndex: loc.workspace.index }
+      );
       loc.workspace.activeFrameId = loc.frame.id;
       loc.frame.activeTab = loc.tabIndex;
       normalizeFrameTabsAndScroll(loc.frame);
@@ -2910,62 +3009,84 @@
     );
   }
   function queryWorkspace() {
-    openInputPrompt('Workspace (1-10, name, FS app, or "2:Name" to rename):', (val) => {
-      const scr = currentScreen();
-      const ss = getScreenState(scr);
-      if (!scr || !ss) return;
-      const renameMatch = val.match(/^(\d+)\s*:\s*(.*)$/);
-      if (renameMatch) {
-        const num = parseInt(renameMatch[1], 10);
-        if (!isNaN(num) && num >= 1 && num <= CONFIG.NUM_WORKSPACES) {
-          const newName = renameMatch[2].trim();
-          if (newName.length > 0) {
-            ss.workspaces[num - 1].name = newName;
-          }
-          switchToWorkspace(num - 1);
+    if (STATE.promptModal && activePromptKind === "workspace") {
+      closeActiveInputPrompt();
+      switchToPreviousWorkspaceOrFullScreen();
+      return;
+    }
+    openInputPrompt(
+      `Workspace (1-10, name, FS app, "2:Name", or Enter/Tab/${META_LABEL}+F9: prev):`,
+      (val) => {
+        if (!val) {
+          switchToPreviousWorkspaceOrFullScreen();
           return;
         }
-      }
-      if (/^\d+$/.test(val)) {
-        const num = parseInt(val, 10);
-        if (!isNaN(num) && num >= 1 && num <= CONFIG.NUM_WORKSPACES) {
-          switchToWorkspace(num - 1);
-          return;
-        }
-      }
-      const q = val.toLowerCase();
-      const wsExact = ss.workspaces.find((ws) => ws.name.toLowerCase() === q);
-      const wsPrefix = wsExact || ss.workspaces.find((ws) => ws.name.toLowerCase().startsWith(q));
-      const wsSub = wsPrefix || ss.workspaces.find((ws) => ws.name.toLowerCase().includes(q));
-      if (wsSub) {
-        switchToWorkspace(wsSub.index);
-        return;
-      }
-      const screensToSearch = [scr].concat(Screen.all().filter((s) => s.identifier() !== scr.identifier()));
-      let bestFs = null;
-      for (const s of screensToSearch) {
-        const fsTargets = getFullScreenTargetsForScreen(s);
-        for (const ft of fsTargets) {
-          const appLower = (ft.entry.appName || "").toLowerCase();
-          const titleLower = (ft.entry.title || "").toLowerCase();
-          const hay = `${appLower} ${titleLower}`.trim();
-          let rank = 99;
-          if (appLower === q || titleLower === q) rank = 0;
-          else if (appLower.startsWith(q) || titleLower.startsWith(q)) rank = 1;
-          else if (hay.includes(q)) rank = 2;
-          if (rank < 99 && (!bestFs || rank < bestFs.rank)) {
-            bestFs = { target: ft, screen: s, rank };
-            if (rank === 0) break;
+        const scr = currentScreen();
+        const ss = getScreenState(scr);
+        if (!scr || !ss) return;
+        const renameMatch = val.match(/^(\d+)\s*:\s*(.*)$/);
+        if (renameMatch) {
+          const num = parseInt(renameMatch[1], 10);
+          if (!isNaN(num) && num >= 1 && num <= CONFIG.NUM_WORKSPACES) {
+            const newName = renameMatch[2].trim();
+            ss.workspaces[num - 1].name = newName.length > 0 ? newName : `WS ${num}`;
+            let onFullScreen = false;
+            try {
+              const curSpace = scr.currentSpace();
+              onFullScreen = Boolean(curSpace && curSpace.isFullScreen());
+            } catch (e) {
+            }
+            if (!onFullScreen && ss.activeWsIndex === num - 1) {
+              renderPersistentHUD(scr);
+              renderFrameTabBars(scr);
+            } else {
+              switchToWorkspace(num - 1);
+            }
+            return;
           }
         }
-        if (bestFs && bestFs.rank === 0) break;
-      }
-      if (bestFs) {
-        focusFullScreenTarget(bestFs.target, bestFs.screen);
-        return;
-      }
-      notifyToast(`No workspace or full-screen app matching "${val}"`, 1.5);
-    });
+        if (/^\d+$/.test(val)) {
+          const num = parseInt(val, 10);
+          if (!isNaN(num) && num >= 1 && num <= CONFIG.NUM_WORKSPACES) {
+            switchToWorkspace(num - 1);
+            return;
+          }
+        }
+        const q = val.toLowerCase();
+        const wsExact = ss.workspaces.find((ws) => ws.name.toLowerCase() === q);
+        const wsPrefix = wsExact || ss.workspaces.find((ws) => ws.name.toLowerCase().startsWith(q));
+        const wsSub = wsPrefix || ss.workspaces.find((ws) => ws.name.toLowerCase().includes(q));
+        if (wsSub) {
+          switchToWorkspace(wsSub.index);
+          return;
+        }
+        const screensToSearch = [scr].concat(Screen.all().filter((s) => s.identifier() !== scr.identifier()));
+        let bestFs = null;
+        for (const s of screensToSearch) {
+          const fsTargets = getFullScreenTargetsForScreen(s);
+          for (const ft of fsTargets) {
+            const appLower = (ft.entry.appName || "").toLowerCase();
+            const titleLower = (ft.entry.title || "").toLowerCase();
+            const hay = `${appLower} ${titleLower}`.trim();
+            let rank = 99;
+            if (appLower === q || titleLower === q) rank = 0;
+            else if (appLower.startsWith(q) || titleLower.startsWith(q)) rank = 1;
+            else if (hay.includes(q)) rank = 2;
+            if (rank < 99 && (!bestFs || rank < bestFs.rank)) {
+              bestFs = { target: ft, screen: s, rank };
+              if (rank === 0) break;
+            }
+          }
+          if (bestFs && bestFs.rank === 0) break;
+        }
+        if (bestFs) {
+          focusFullScreenTarget(bestFs.target, bestFs.screen);
+          return;
+        }
+        notifyToast(`No workspace or full-screen app matching "${val}"`, 1.5);
+      },
+      { allowEmptyCommit: true, kind: "workspace" }
+    );
   }
   function queryShellCommand() {
     openInputPrompt("Run command (/bin/zsh -c):", (cmd) => {
@@ -3008,7 +3129,7 @@
     "META+` / ALTMETA+`     : Cycle next / previous non-empty workspace & full-screen apps",
     "META+Esc / ALTMETA+Esc : Focus next / previous monitor (also ALTMETA+1..9, META+F1..F3)",
     "META+F5 / ALTMETA+F5   : Save Workspace & Scratchpad layout / Restore saved layout",
-    "META+F9 / ALTMETA+F9   : Query/rename workspace / Reset workspace (or Scratchpad when open)",
+    "META+F9 / ALTMETA+F9   : Switch WS/FS (name, 1-10, N:Name, F9/Enter/Tab:prev) / Reset WS/Scratchpad",
     "META+U / META+B        : Toggle Desktop Splits HUD / Toggle per-frame top Tab Bars",
     "META+G / ALTMETA+G     : Go to window (G:any, Enter:WS, Tab:other WS) / Pull window to frame",
     "META+J (or ALTMETA+M)  : Run shell command query",

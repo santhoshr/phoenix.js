@@ -140,6 +140,8 @@ export function getScreenState(screen?: Screen): ScreenState | null {
       workspaces,
       activeWsIndex: 0,
       prevWsIndex: null,
+      prevSpaceTarget: null,
+      lastSpaceTarget: { type: 'workspace', wsIndex: 0 },
       scratchpad: {
         visible: false,
         focused: false,

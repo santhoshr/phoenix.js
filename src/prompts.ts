@@ -4,7 +4,7 @@ import {
   getCurrentActiveTabHash,
 } from './actions';
 import { ALTMETA_LABEL, CONFIG, META_LABEL, OFFSCREEN_ORIGIN } from './config';
-import { notifyToast } from './hud';
+import { notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
 import { applyLayout } from './layout';
 import {
   STATE,
@@ -24,6 +24,8 @@ import {
 import {
   focusFullScreenTarget,
   getFullScreenTargetsForScreen,
+  recordSpaceTransition,
+  switchToPreviousWorkspaceOrFullScreen,
   switchToWorkspace,
 } from './workspaces';
 import type { InputPromptOptions } from './types/wm';
@@ -129,10 +131,16 @@ function focusWindowByHash(h: number): boolean {
 
   const loc = findWindowLocation(h);
   if (loc && loc.type === 'workspace') {
-    if (loc.screenState.activeWsIndex !== loc.workspace.index) {
-      loc.screenState.prevWsIndex = loc.screenState.activeWsIndex;
+    const prevWsIdx = loc.screenState.activeWsIndex;
+    if (prevWsIdx !== loc.workspace.index) {
+      loc.screenState.prevWsIndex = prevWsIdx;
     }
     loc.screenState.activeWsIndex = loc.workspace.index;
+    recordSpaceTransition(
+      loc.screenState,
+      { type: 'workspace', wsIndex: prevWsIdx },
+      { type: 'workspace', wsIndex: loc.workspace.index }
+    );
     loc.workspace.activeFrameId = loc.frame.id;
     loc.frame.activeTab = loc.tabIndex;
     normalizeFrameTabsAndScroll(loc.frame);
@@ -387,21 +395,42 @@ export function queryPullWindowToActiveFrame(): void {
 }
 
 export function queryWorkspace(): void {
-  openInputPrompt('Workspace (1-10, name, FS app, or "2:Name" to rename):', (val) => {
-    const scr = currentScreen();
+  // Pressing META+F9 again while the workspace prompt is open switches to previous workspace / full-screen app
+  if (STATE.promptModal && activePromptKind === 'workspace') {
+    closeActiveInputPrompt();
+    switchToPreviousWorkspaceOrFullScreen();
+    return;
+  }
+
+  openInputPrompt(
+    `Workspace (1-10, name, FS app, "2:Name", or Enter/Tab/${META_LABEL}+F9: prev):`,
+    (val) => {
+      if (!val) {
+        switchToPreviousWorkspaceOrFullScreen();
+        return;
+      }
+      const scr = currentScreen();
     const ss = getScreenState(scr);
     if (!scr || !ss) return;
 
-    // 1. Rename & switch syntax: "<number>:<new name>"
+    // 1. Rename/clear & switch syntax: "<number>:<new name>" (empty after ':' resets to "WS <number>")
     const renameMatch = val.match(/^(\d+)\s*:\s*(.*)$/);
     if (renameMatch) {
       const num = parseInt(renameMatch[1], 10);
       if (!isNaN(num) && num >= 1 && num <= CONFIG.NUM_WORKSPACES) {
         const newName = renameMatch[2].trim();
-        if (newName.length > 0) {
-          ss.workspaces[num - 1].name = newName;
+        ss.workspaces[num - 1].name = newName.length > 0 ? newName : `WS ${num}`;
+        let onFullScreen = false;
+        try {
+          const curSpace = scr.currentSpace();
+          onFullScreen = Boolean(curSpace && curSpace.isFullScreen());
+        } catch (e) {}
+        if (!onFullScreen && ss.activeWsIndex === num - 1) {
+          renderPersistentHUD(scr);
+          renderFrameTabBars(scr);
+        } else {
+          switchToWorkspace(num - 1);
         }
-        switchToWorkspace(num - 1);
         return;
       }
     }
@@ -453,7 +482,9 @@ export function queryWorkspace(): void {
     }
 
     notifyToast(`No workspace or full-screen app matching "${val}"`, 1.5);
-  });
+    },
+    { allowEmptyCommit: true, kind: 'workspace' }
+  );
 }
 
 export function queryShellCommand(): void {
@@ -499,7 +530,7 @@ export const HELP_KEYBINDING_LINES: string[] = [
   'META+` / ALTMETA+`     : Cycle next / previous non-empty workspace & full-screen apps',
   'META+Esc / ALTMETA+Esc : Focus next / previous monitor (also ALTMETA+1..9, META+F1..F3)',
   'META+F5 / ALTMETA+F5   : Save Workspace & Scratchpad layout / Restore saved layout',
-  'META+F9 / ALTMETA+F9   : Query/rename workspace / Reset workspace (or Scratchpad when open)',
+  'META+F9 / ALTMETA+F9   : Switch WS/FS (name, 1-10, N:Name, F9/Enter/Tab:prev) / Reset WS/Scratchpad',
   'META+U / META+B        : Toggle Desktop Splits HUD / Toggle per-frame top Tab Bars',
   'META+G / ALTMETA+G     : Go to window (G:any, Enter:WS, Tab:other WS) / Pull window to frame',
   'META+J (or ALTMETA+M)  : Run shell command query',

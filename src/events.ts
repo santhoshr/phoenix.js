@@ -20,7 +20,12 @@ import {
   isManageableWindow,
   registerWindow,
 } from './windows';
-import { isLikelyGuiApp, pruneFullScreenSpaces, recordFullScreenSpace } from './workspaces';
+import {
+  isLikelyGuiApp,
+  pruneFullScreenSpaces,
+  recordFullScreenSpace,
+  recordSpaceTransition,
+} from './workspaces';
 import type { FrameNode, RouteWindowOptions, SavedLayoutPayload } from './types/wm';
 
 export function syncExistingWindows(): void {
@@ -356,6 +361,11 @@ export function registerEvents(): void {
     if (!curSpace) return;
 
     if (curSpace.isFullScreen()) {
+      const ssFs = getScreenState(scr);
+      const fsHash = Number(curSpace.hash()) || 0;
+      if (ssFs && fsHash) {
+        recordSpaceTransition(ssFs, ssFs.lastSpaceTarget, { type: 'fullscreen', spaceHash: fsHash });
+      }
       const captureFocusedFullScreen = () => {
         try {
           const sNow = scr.currentSpace();
@@ -418,6 +428,14 @@ export function registerEvents(): void {
         applyLayout(scr, { forceResize: true, raiseActive: true, focusActive: true });
         return;
       }
+    }
+
+    const ssDesktop = getScreenState(scr);
+    if (ssDesktop) {
+      recordSpaceTransition(ssDesktop, ssDesktop.lastSpaceTarget, {
+        type: 'workspace',
+        wsIndex: ssDesktop.activeWsIndex,
+      });
     }
 
     renderPersistentHUD(scr);
