@@ -67,7 +67,11 @@ export function findNearestAncestorSplit(
  * Ensures frame.activeTab is a valid index in [0, frame.tabs.length - 1]
  * and scrolls frame.tabScrollOffset horizontally vim-style so activeTab is inside the visible window.
  */
-export function normalizeFrameTabsAndScroll(frame: FrameNode | null | undefined, visibleCount?: number): void {
+export function normalizeFrameTabsAndScroll(
+  frame: FrameNode | null | undefined,
+  visibleCount?: number,
+  keepActiveVisible = true
+): void {
   if (!frame) return;
   frame.tabs = frame.tabs.filter((h) => Boolean(STATE.windows[h] && STATE.windows[h].win));
   const len = frame.tabs.length;
@@ -84,10 +88,12 @@ export function normalizeFrameTabsAndScroll(frame: FrameNode | null | undefined,
 
   const vis = visibleCount || CONFIG.HUD_VISIBLE_TABS;
   let offset = Number(frame.tabScrollOffset) || 0;
-  if (active < offset) {
-    offset = active;
-  } else if (active >= offset + vis) {
-    offset = active - vis + 1;
+  if (keepActiveVisible) {
+    if (active < offset) {
+      offset = active;
+    } else if (active >= offset + vis) {
+      offset = active - vis + 1;
+    }
   }
   const maxOffset = Math.max(0, len - vis);
   frame.tabScrollOffset = Math.max(0, Math.min(maxOffset, offset));

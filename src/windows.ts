@@ -149,7 +149,7 @@ export function formatFixedWidthTabs(frame: FrameNode, visibleCount?: number): s
   const innerW = CONFIG.TAB_NAME_WIDTH;
   const cellW = innerW + 2; // '[' + innerW + ']'
 
-  normalizeFrameTabsAndScroll(frame, vis);
+  normalizeFrameTabsAndScroll(frame, vis, false);
 
   if (frame.tabs.length === 0) {
     const emptyLabel = 'empty'.padEnd(innerW, ' ');

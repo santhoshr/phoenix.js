@@ -303,7 +303,7 @@
     }
     return lastMatch;
   }
-  function normalizeFrameTabsAndScroll(frame, visibleCount) {
+  function normalizeFrameTabsAndScroll(frame, visibleCount, keepActiveVisible = true) {
     if (!frame) return;
     frame.tabs = frame.tabs.filter((h) => Boolean(STATE.windows[h] && STATE.windows[h].win));
     const len = frame.tabs.length;
@@ -318,10 +318,12 @@
     frame.activeTab = active;
     const vis = visibleCount || CONFIG.HUD_VISIBLE_TABS;
     let offset = Number(frame.tabScrollOffset) || 0;
-    if (active < offset) {
-      offset = active;
-    } else if (active >= offset + vis) {
-      offset = active - vis + 1;
+    if (keepActiveVisible) {
+      if (active < offset) {
+        offset = active;
+      } else if (active >= offset + vis) {
+        offset = active - vis + 1;
+      }
     }
     const maxOffset = Math.max(0, len - vis);
     frame.tabScrollOffset = Math.max(0, Math.min(maxOffset, offset));
@@ -516,7 +518,7 @@
     const vis = visibleCount || CONFIG.HUD_VISIBLE_TABS;
     const innerW = CONFIG.TAB_NAME_WIDTH;
     const cellW = innerW + 2;
-    normalizeFrameTabsAndScroll(frame, vis);
+    normalizeFrameTabsAndScroll(frame, vis, false);
     if (frame.tabs.length === 0) {
       const emptyLabel = "empty".padEnd(innerW, " ");
       const cells2 = [` ${emptyLabel} `];
