@@ -135,6 +135,7 @@
     helpShown: false,
     helpSearchModal: null,
     helpKeys: [],
+    helpReturnFs: null,
     isApplyingLayout: false,
     ignoreEventsUntil: 0
   };
@@ -1668,6 +1669,7 @@
     ss.activeWsIndex = targetIndex;
     ss.scratchpad.focused = false;
     STATE.scratchpadReturnFs = null;
+    STATE.helpReturnFs = null;
     recordSpaceTransition(ss, fromTarget, { type: "workspace", wsIndex: targetIndex });
     let hasTargetWindow = false;
     if (fromFullScreen) {
@@ -3306,8 +3308,36 @@
     closeHelpSearchInputOnly();
     STATE.helpOpen = false;
     STATE.helpFilter = "";
-    if (STATE.helpModal && STATE.helpShown) {
-      STATE.helpModal.origin = OFFSCREEN_ORIGIN;
+    if (STATE.helpModal) {
+      try {
+        STATE.helpModal.origin = OFFSCREEN_ORIGIN;
+        STATE.helpModal.close();
+      } catch (e) {
+      }
+      STATE.helpModal = null;
+      STATE.helpShown = false;
+    }
+    const returnFs = STATE.helpReturnFs;
+    STATE.helpReturnFs = null;
+    if (returnFs) {
+      const targetScr = Screen.all().find((s) => s.identifier() === returnFs.screenId) || currentScreen();
+      if (targetScr) {
+        const fsTarget = getFullScreenTargetsForScreen(targetScr).find(
+          (t) => t.spaceHash === returnFs.spaceHash
+        );
+        if (fsTarget && focusFullScreenTarget(fsTarget, targetScr)) {
+          return;
+        }
+      }
+      return;
+    }
+    try {
+      const scr = currentScreen();
+      const curSpace = scr ? scr.currentSpace() : void 0;
+      if (curSpace && curSpace.isFullScreen()) {
+        return;
+      }
+    } catch (e) {
     }
     const w = getActiveContextWindow();
     if (w) {
@@ -3323,6 +3353,35 @@
       closeHelpOverlay();
       return;
     }
+    const scr = currentScreen();
+    let openedFromFs = null;
+    if (scr) {
+      try {
+        const curSpace = scr.currentSpace();
+        if (curSpace && curSpace.isFullScreen()) {
+          const spaceHash = Number(curSpace.hash()) || 0;
+          if (spaceHash) {
+            if (!STATE.fullScreenSpaces.has(spaceHash)) {
+              const app = App.focused();
+              const fw = Window.focused() || (app ? app.mainWindow() : null);
+              if (fw) recordFullScreenSpace(curSpace, fw, scr);
+            }
+            openedFromFs = { screenId: scr.identifier(), spaceHash };
+          }
+        }
+      } catch (e) {
+      }
+    }
+    if (STATE.helpModal) {
+      try {
+        STATE.helpModal.origin = OFFSCREEN_ORIGIN;
+        STATE.helpModal.close();
+      } catch (e) {
+      }
+      STATE.helpModal = null;
+      STATE.helpShown = false;
+    }
+    STATE.helpReturnFs = openedFromFs;
     STATE.helpOpen = true;
     STATE.helpSearching = false;
     STATE.helpFilter = "";

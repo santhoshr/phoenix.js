@@ -24,6 +24,7 @@ import {
 import {
   focusFullScreenTarget,
   getFullScreenTargetsForScreen,
+  recordFullScreenSpace,
   recordSpaceTransition,
   switchToPreviousWorkspaceOrFullScreen,
   switchToWorkspace,
@@ -698,9 +699,41 @@ export function closeHelpOverlay(): void {
   closeHelpSearchInputOnly();
   STATE.helpOpen = false;
   STATE.helpFilter = '';
-  if (STATE.helpModal && STATE.helpShown) {
-    STATE.helpModal.origin = OFFSCREEN_ORIGIN;
+  if (STATE.helpModal) {
+    try {
+      STATE.helpModal.origin = OFFSCREEN_ORIGIN;
+      STATE.helpModal.close();
+    } catch (e) {}
+    STATE.helpModal = null;
+    STATE.helpShown = false;
   }
+
+  const returnFs = STATE.helpReturnFs;
+  STATE.helpReturnFs = null;
+
+  if (returnFs) {
+    const targetScr =
+      Screen.all().find((s) => s.identifier() === returnFs.screenId) || currentScreen();
+    if (targetScr) {
+      const fsTarget = getFullScreenTargetsForScreen(targetScr).find(
+        (t) => t.spaceHash === returnFs.spaceHash
+      );
+      if (fsTarget && focusFullScreenTarget(fsTarget, targetScr)) {
+        return;
+      }
+    }
+    return;
+  }
+
+  // Only refocus the desktop workspace window if we are not currently on a native full-screen Space
+  try {
+    const scr = currentScreen();
+    const curSpace = scr ? scr.currentSpace() : undefined;
+    if (curSpace && curSpace.isFullScreen()) {
+      return;
+    }
+  } catch (e) {}
+
   const w = getActiveContextWindow();
   if (w) {
     try {
@@ -715,6 +748,37 @@ export function showKeybindingsHelp(): void {
     closeHelpOverlay();
     return;
   }
+
+  const scr = currentScreen();
+  let openedFromFs: { screenId: string; spaceHash: number } | null = null;
+  if (scr) {
+    try {
+      const curSpace = scr.currentSpace();
+      if (curSpace && curSpace.isFullScreen()) {
+        const spaceHash = Number(curSpace.hash()) || 0;
+        if (spaceHash) {
+          if (!STATE.fullScreenSpaces.has(spaceHash)) {
+            const app = App.focused();
+            const fw = Window.focused() || (app ? app.mainWindow() : null);
+            if (fw) recordFullScreenSpace(curSpace, fw, scr);
+          }
+          openedFromFs = { screenId: scr.identifier(), spaceHash };
+        }
+      }
+    } catch (e) {}
+  }
+
+  // Close any stale hidden modal so .show() opens on the currently active Space (desktop or full-screen)
+  if (STATE.helpModal) {
+    try {
+      STATE.helpModal.origin = OFFSCREEN_ORIGIN;
+      STATE.helpModal.close();
+    } catch (e) {}
+    STATE.helpModal = null;
+    STATE.helpShown = false;
+  }
+
+  STATE.helpReturnFs = openedFromFs;
   STATE.helpOpen = true;
   STATE.helpSearching = false;
   STATE.helpFilter = '';

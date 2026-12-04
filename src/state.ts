@@ -80,6 +80,7 @@ export const STATE: WMState = {
   helpShown: false,
   helpSearchModal: null,
   helpKeys: [],
+  helpReturnFs: null,
   isApplyingLayout: false,
   ignoreEventsUntil: 0,
 };

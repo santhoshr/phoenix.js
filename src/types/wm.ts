@@ -260,6 +260,7 @@ export interface WMState {
   helpShown: boolean;
   helpSearchModal: Modal | null;
   helpKeys: number[];
+  helpReturnFs: { screenId: string; spaceHash: number } | null;
   isApplyingLayout: boolean;
   ignoreEventsUntil: number;
 }
