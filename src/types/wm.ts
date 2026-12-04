@@ -224,6 +224,35 @@ export interface SavedLayoutPayload {
   screens: Record<string, SavedScreen>;
 }
 
+export interface SavedWindowEntry {
+  hash: number;
+  bundleId: string | null;
+  appName: string;
+  title: string;
+  rawTitle: string;
+  isActive: boolean;
+}
+
+export interface SavedFrameWindows {
+  isScratchpad: boolean;
+  wsIndex: number;
+  wsName: string;
+  frameId: string;
+  framePath: string;
+  windows: SavedWindowEntry[];
+}
+
+export interface SavedScreenWindows {
+  screenId: string;
+  frames: SavedFrameWindows[];
+}
+
+export interface SavedWindowsPayload {
+  version: number;
+  savedAt: number;
+  screens: Record<string, SavedScreenWindows>;
+}
+
 export interface WMState {
   screens: Record<string, ScreenState>;
   windows: Record<number, WindowMeta>;

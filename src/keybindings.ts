@@ -19,7 +19,12 @@ import { CONFIG } from './config';
 import { notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
 import { applyLayout } from './layout';
 import { enterResizeMode, toggleHotkeysPassthrough, togglePauseWindowManagement } from './modes';
-import { restoreSavedLayout, saveCurrentLayout } from './persistence';
+import {
+  restoreSavedLayout,
+  restoreWindowAssignments,
+  saveCurrentLayout,
+  saveWindowAssignments,
+} from './persistence';
 import {
   launchTerminal,
   queryGoToWindow,
@@ -122,6 +127,10 @@ export function registerAllKeybindings(): void {
   // Save / Restore Workspace & Scratchpad layout
   bindKey('f5', MOD, () => saveCurrentLayout());
   bindKey('f5', ALTMOD, () => restoreSavedLayout(false));
+
+  // Save / Restore window/app-to-frame assignments (restores only when workspace & frame match)
+  bindKey('f6', MOD, () => saveWindowAssignments());
+  bindKey('f6', ALTMOD, () => restoreWindowAssignments(false));
 
   // Query/rename workspace; Reset workspace (or Scratchpad when open)
   bindKey('f9', MOD, () => queryWorkspace());

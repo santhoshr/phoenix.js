@@ -531,6 +531,7 @@ export const HELP_KEYBINDING_LINES: string[] = [
   'META+` / ALTMETA+`     : Cycle next / previous non-empty workspace & full-screen apps',
   'META+Esc / ALTMETA+Esc : Focus next / previous monitor (also ALTMETA+1..9, META+F1..F3)',
   'META+F5 / ALTMETA+F5   : Save Workspace & Scratchpad layout / Restore saved layout',
+  'META+F6 / ALTMETA+F6   : Save window/app-to-frame map / Restore (matching WS/frames only)',
   'META+F9 / ALTMETA+F9   : Switch WS/FS (name, 1-10, N:Name, F9/Enter/Tab:prev) / Reset WS/Scratchpad',
   'META+U / META+B        : Toggle Desktop Splits HUD / Toggle per-frame top Tab Bars',
   'META+G / ALTMETA+G     : Go to window (G:any, Enter:WS, Tab:other WS) / Pull window to frame',

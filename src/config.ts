@@ -73,3 +73,4 @@ export const CONFIG = {
 
 export const OFFSCREEN_ORIGIN: Point = { x: -30000, y: -30000 };
 export const STORAGE_LAYOUT_KEY = 'notionwm_saved_layout_v1';
+export const STORAGE_WINDOWS_KEY = 'notionwm_saved_windows_v1';
