@@ -1,4 +1,4 @@
-import { META_LABEL, STORAGE_LAYOUT_KEY, STORAGE_WINDOWS_KEY } from './config';
+import { ALTMETA_LABEL, STORAGE_LAYOUT_KEY, STORAGE_WINDOWS_KEY } from './config';
 import { notifyToast } from './hud';
 import { applyLayout } from './layout';
 import {
@@ -248,7 +248,7 @@ export function restoreSavedLayout(silent?: boolean): boolean {
     saved = undefined;
   }
   if (!saved || !saved.screens) {
-    if (!silent) notifyToast(`No saved layout found (press ${META_LABEL}+F5 to save)`, 1.5);
+    if (!silent) notifyToast(`No saved layout found (press ${ALTMETA_LABEL}+F5 to save)`, 1.5);
     return false;
   }
 
@@ -428,7 +428,7 @@ export function restoreWindowAssignments(silent?: boolean): boolean {
     saved = undefined;
   }
   if (!saved || !saved.screens) {
-    if (!silent) notifyToast(`No saved window map found (press ${META_LABEL}+F6 to save)`, 1.5);
+    if (!silent) notifyToast(`No saved window map found (press ${ALTMETA_LABEL}+F6 to save)`, 1.5);
     return false;
   }
 

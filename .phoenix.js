@@ -1306,7 +1306,7 @@
       saved = void 0;
     }
     if (!saved || !saved.screens) {
-      if (!silent) notifyToast(`No saved layout found (press ${META_LABEL}+F5 to save)`, 1.5);
+      if (!silent) notifyToast(`No saved layout found (press ${ALTMETA_LABEL}+F5 to save)`, 1.5);
       return false;
     }
     const screens = Screen.all();
@@ -1450,7 +1450,7 @@
       saved = void 0;
     }
     if (!saved || !saved.screens) {
-      if (!silent) notifyToast(`No saved window map found (press ${META_LABEL}+F6 to save)`, 1.5);
+      if (!silent) notifyToast(`No saved window map found (press ${ALTMETA_LABEL}+F6 to save)`, 1.5);
       return false;
     }
     const screens = Screen.all();
@@ -3421,8 +3421,8 @@
     "META+1..0              : Switch to Workspace 1..10 (repeat alternates to previous workspace)",
     "META+` / ALTMETA+`     : Cycle next / previous non-empty workspace & full-screen apps",
     "META+Esc / ALTMETA+Esc : Focus next / previous monitor (also ALTMETA+1..9, META+F1..F3)",
-    "META+F5 / ALTMETA+F5   : Save Workspace & Scratchpad layout / Restore saved layout",
-    "META+F6 / ALTMETA+F6   : Save window/app-to-frame map / Restore (matching WS/frames only)",
+    "META+F5 / ALTMETA+F5   : Restore saved layout / Save Workspace & Scratchpad layout",
+    "META+F6 / ALTMETA+F6   : Restore window-to-frame map (matching WS/frames) / Save map",
     "META+F9 / ALTMETA+F9   : Switch WS/FS (name, 1-10, N:Name, F9/Enter/Tab:prev) / Reset WS/Scratchpad",
     "META+U / META+B        : Toggle Desktop Splits HUD / Toggle per-frame top Tab Bars",
     "META+G / ALTMETA+G     : Go to window (G:any, Enter:WS, Tab:other WS) / Pull window to frame",
@@ -3818,10 +3818,10 @@
     });
     bindKey("space", MOD, () => toggleScratchpad());
     bindKey("space", ALTMOD, () => moveFocusedWindowToOrFromScratchpad());
-    bindKey("f5", MOD, () => saveCurrentLayout());
-    bindKey("f5", ALTMOD, () => restoreSavedLayout(false));
-    bindKey("f6", MOD, () => saveWindowAssignments());
-    bindKey("f6", ALTMOD, () => restoreWindowAssignments(false));
+    bindKey("f5", MOD, () => restoreSavedLayout(false));
+    bindKey("f5", ALTMOD, () => saveCurrentLayout());
+    bindKey("f6", MOD, () => restoreWindowAssignments(false));
+    bindKey("f6", ALTMOD, () => saveWindowAssignments());
     bindKey("f9", MOD, () => queryWorkspace());
     bindKey("f9", ALTMOD, () => {
       const scr = currentScreen();

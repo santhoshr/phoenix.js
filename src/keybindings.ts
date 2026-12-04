@@ -124,13 +124,13 @@ export function registerAllKeybindings(): void {
   bindKey('space', MOD, () => toggleScratchpad());
   bindKey('space', ALTMOD, () => moveFocusedWindowToOrFromScratchpad());
 
-  // Save / Restore Workspace & Scratchpad layout
-  bindKey('f5', MOD, () => saveCurrentLayout());
-  bindKey('f5', ALTMOD, () => restoreSavedLayout(false));
+  // Restore / Save Workspace & Scratchpad layout (ALTMETA = Shift+META saves)
+  bindKey('f5', MOD, () => restoreSavedLayout(false));
+  bindKey('f5', ALTMOD, () => saveCurrentLayout());
 
-  // Save / Restore window/app-to-frame assignments (restores only when workspace & frame match)
-  bindKey('f6', MOD, () => saveWindowAssignments());
-  bindKey('f6', ALTMOD, () => restoreWindowAssignments(false));
+  // Restore / Save window/app-to-frame assignments (ALTMETA = Shift+META saves)
+  bindKey('f6', MOD, () => restoreWindowAssignments(false));
+  bindKey('f6', ALTMOD, () => saveWindowAssignments());
 
   // Query/rename workspace; Reset workspace (or Scratchpad when open)
   bindKey('f9', MOD, () => queryWorkspace());
