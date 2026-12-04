@@ -235,6 +235,7 @@ export interface WMState {
   fullScreenWinHashes: Set<number>;
   fullScreenScanAt: number;
   pendingCycleTarget: PendingCycleTarget | null;
+  scratchpadReturnFs: { screenId: string; spaceHash: number } | null;
   armedEmptyFrame: ArmedEmptyFrame | null;
   resizeMode: boolean;
   resizeKeys: number[];

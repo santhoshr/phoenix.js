@@ -455,6 +455,7 @@ export function switchToWorkspace(index: number): void {
   }
   ss.activeWsIndex = targetIndex;
   ss.scratchpad.focused = false;
+  STATE.scratchpadReturnFs = null;
   recordSpaceTransition(ss, fromTarget, { type: 'workspace', wsIndex: targetIndex });
 
   // When returning from a full-screen Space, ensure the active frame has a window to focus

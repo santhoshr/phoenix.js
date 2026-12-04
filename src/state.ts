@@ -55,6 +55,7 @@ export const STATE: WMState = {
   fullScreenWinHashes: new Set(),
   fullScreenScanAt: 0,
   pendingCycleTarget: null,
+  scratchpadReturnFs: null,
   armedEmptyFrame: null,
   resizeMode: false,
   resizeKeys: [],

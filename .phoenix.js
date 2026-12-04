@@ -110,6 +110,7 @@
     fullScreenWinHashes: /* @__PURE__ */ new Set(),
     fullScreenScanAt: 0,
     pendingCycleTarget: null,
+    scratchpadReturnFs: null,
     armedEmptyFrame: null,
     resizeMode: false,
     resizeKeys: [],
@@ -1666,6 +1667,7 @@
     }
     ss.activeWsIndex = targetIndex;
     ss.scratchpad.focused = false;
+    STATE.scratchpadReturnFs = null;
     recordSpaceTransition(ss, fromTarget, { type: "workspace", wsIndex: targetIndex });
     let hasTargetWindow = false;
     if (fromFullScreen) {
@@ -2624,14 +2626,41 @@
     const ss = getScreenState(scr);
     if (!scr || !ss) return;
     const sp = ss.scratchpad;
-    if (!sp.visible) {
+    if (!sp.visible || !sp.focused) {
+      let openedFromFs = null;
+      try {
+        const curSpace = scr.currentSpace();
+        if (curSpace && curSpace.isFullScreen()) {
+          const spaceHash = Number(curSpace.hash()) || 0;
+          if (spaceHash) {
+            if (!STATE.fullScreenSpaces.has(spaceHash)) {
+              const app = App.focused();
+              const fw = Window.focused() || (app ? app.mainWindow() : null);
+              if (fw) recordFullScreenSpace(curSpace, fw, scr);
+            }
+            openedFromFs = { screenId: scr.identifier(), spaceHash };
+          }
+        }
+      } catch (e) {
+      }
+      STATE.scratchpadReturnFs = openedFromFs;
       sp.visible = true;
       sp.focused = true;
-    } else if (!sp.focused) {
-      sp.focused = true;
-    } else {
-      sp.visible = false;
-      sp.focused = false;
+      applyLayout(scr, { forceResize: true, raiseActive: true, focusActive: true });
+      return;
+    }
+    const returnFs = STATE.scratchpadReturnFs;
+    STATE.scratchpadReturnFs = null;
+    sp.visible = false;
+    sp.focused = false;
+    if (returnFs && returnFs.screenId === scr.identifier()) {
+      const fsTarget = getFullScreenTargetsForScreen(scr).find((t) => t.spaceHash === returnFs.spaceHash);
+      if (fsTarget) {
+        applyLayout(scr, { forceResize: true, raiseActive: false, focusActive: false });
+        if (focusFullScreenTarget(fsTarget, scr)) {
+          return;
+        }
+      }
     }
     applyLayout(scr, { forceResize: true, raiseActive: true, focusActive: true });
   }

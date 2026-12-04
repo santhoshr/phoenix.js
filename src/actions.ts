@@ -30,6 +30,11 @@ import {
   isManageableWindow,
   registerWindow,
 } from './windows';
+import {
+  focusFullScreenTarget,
+  getFullScreenTargetsForScreen,
+  recordFullScreenSpace,
+} from './workspaces';
 import type {
   FrameNode,
   SplitDirection,
@@ -469,15 +474,47 @@ export function toggleScratchpad(): void {
   if (!scr || !ss) return;
   const sp = ss.scratchpad;
 
-  if (!sp.visible) {
+  if (!sp.visible || !sp.focused) {
+    // Remember if Scratchpad was opened from a native full-screen Space
+    let openedFromFs: { screenId: string; spaceHash: number } | null = null;
+    try {
+      const curSpace = scr.currentSpace();
+      if (curSpace && curSpace.isFullScreen()) {
+        const spaceHash = Number(curSpace.hash()) || 0;
+        if (spaceHash) {
+          if (!STATE.fullScreenSpaces.has(spaceHash)) {
+            const app = App.focused();
+            const fw = Window.focused() || (app ? app.mainWindow() : null);
+            if (fw) recordFullScreenSpace(curSpace, fw, scr);
+          }
+          openedFromFs = { screenId: scr.identifier(), spaceHash };
+        }
+      }
+    } catch (e) {}
+
+    STATE.scratchpadReturnFs = openedFromFs;
     sp.visible = true;
     sp.focused = true;
-  } else if (!sp.focused) {
-    sp.focused = true;
-  } else {
-    sp.visible = false;
-    sp.focused = false;
+    applyLayout(scr, { forceResize: true, raiseActive: true, focusActive: true });
+    return;
   }
+
+  // Closing Scratchpad: if it was opened from a native full-screen app that still exists, return to it
+  const returnFs = STATE.scratchpadReturnFs;
+  STATE.scratchpadReturnFs = null;
+  sp.visible = false;
+  sp.focused = false;
+
+  if (returnFs && returnFs.screenId === scr.identifier()) {
+    const fsTarget = getFullScreenTargetsForScreen(scr).find((t) => t.spaceHash === returnFs.spaceHash);
+    if (fsTarget) {
+      applyLayout(scr, { forceResize: true, raiseActive: false, focusActive: false });
+      if (focusFullScreenTarget(fsTarget, scr)) {
+        return;
+      }
+    }
+  }
+
   applyLayout(scr, { forceResize: true, raiseActive: true, focusActive: true });
 }
 
