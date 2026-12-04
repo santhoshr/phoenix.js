@@ -189,7 +189,17 @@ export function renderPersistentHUD(screen?: Screen): void {
     ''
   );
 
-  const lines = [header, asciiMap, '─── Desktop Splits (< >) ───', wsDiagram];
+  const lines = [header];
+  if (STATE.restoreProgress) {
+    const p = STATE.restoreProgress;
+    const verb = p.action === 'opening' ? 'opening…' : 'restoring';
+    lines.push(
+      `⟳ [${p.current}/${p.total}] [${p.wsLabel}:${p.appLabel}] ${verb} (✓${p.restored} ↗${p.opened}${
+        p.skipped ? ` ⊘${p.skipped}` : ''
+      })`
+    );
+  }
+  lines.push(asciiMap, '─── Desktop Splits (< >) ───', wsDiagram);
 
   if (sp.visible) {
     lines.push('─── Scratchpad Splits ───');

@@ -20,6 +20,7 @@ import { notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
 import { applyLayout } from './layout';
 import { enterResizeMode, toggleHotkeysPassthrough, togglePauseWindowManagement } from './modes';
 import {
+  restoreAndLaunchWindowAssignments,
   restoreSavedLayout,
   restoreWindowAssignments,
   saveCurrentLayout,
@@ -131,6 +132,9 @@ export function registerAllKeybindings(): void {
   // Restore / Save window/app-to-frame assignments (ALTMETA = Shift+META saves)
   bindKey('f6', MOD, () => restoreWindowAssignments(false));
   bindKey('f6', ALTMOD, () => saveWindowAssignments());
+
+  // Restore + launch closed/unavailable apps into matching workspaces & frames (live HUD progress)
+  bindKey('f7', MOD, () => restoreAndLaunchWindowAssignments(false));
 
   // Query/rename workspace; Reset workspace (or Scratchpad when open)
   bindKey('f9', MOD, () => queryWorkspace());

@@ -109,6 +109,7 @@ export function registerWindow(win: Window | null | undefined): number | null {
         rawTitle,
         title: safeWindowTitle(win),
         appName: app ? app.name() : 'App',
+        bundleId: app ? app.bundleIdentifier() || null : null,
         floatRect: null,
         lastAppliedRect: null,
         lastPlacement: null,
@@ -119,6 +120,7 @@ export function registerWindow(win: Window | null | undefined): number | null {
       STATE.windows[h].title = safeWindowTitle(win);
       if (app) {
         STATE.windows[h].appName = app.name();
+        STATE.windows[h].bundleId = app.bundleIdentifier() || STATE.windows[h].bundleId;
         STATE.windows[h].pid = app.processIdentifier();
       }
     }

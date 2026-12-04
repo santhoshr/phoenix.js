@@ -138,7 +138,8 @@
     helpKeys: [],
     helpReturnFs: null,
     isApplyingLayout: false,
-    ignoreEventsUntil: 0
+    ignoreEventsUntil: 0,
+    restoreProgress: null
   };
   function nowMs() {
     return Date.now();
@@ -491,6 +492,7 @@
           rawTitle,
           title: safeWindowTitle(win),
           appName: app ? app.name() : "App",
+          bundleId: app ? app.bundleIdentifier() || null : null,
           floatRect: null,
           lastAppliedRect: null,
           lastPlacement: null
@@ -501,6 +503,7 @@
         STATE.windows[h].title = safeWindowTitle(win);
         if (app) {
           STATE.windows[h].appName = app.name();
+          STATE.windows[h].bundleId = app.bundleIdentifier() || STATE.windows[h].bundleId;
           STATE.windows[h].pid = app.processIdentifier();
         }
       }
@@ -797,7 +800,15 @@
       !sp.visible || !sp.focused ? ws.activeFrameId : null,
       ""
     );
-    const lines = [header, asciiMap, "─── Desktop Splits (< >) ───", wsDiagram];
+    const lines = [header];
+    if (STATE.restoreProgress) {
+      const p = STATE.restoreProgress;
+      const verb = p.action === "opening" ? "opening…" : "restoring";
+      lines.push(
+        `⟳ [${p.current}/${p.total}] [${p.wsLabel}:${p.appLabel}] ${verb} (✓${p.restored} ↗${p.opened}${p.skipped ? ` ⊘${p.skipped}` : ""})`
+      );
+    }
+    lines.push(asciiMap, "─── Desktop Splits (< >) ───", wsDiagram);
     if (sp.visible) {
       lines.push("─── Scratchpad Splits ───");
       lines.push(formatTreeDiagram(sp.root, sp.focused ? sp.activeFrameId : null, ""));
@@ -1383,7 +1394,7 @@
           const title = safeWindowTitle(meta.win);
           winEntries.push({
             hash: h,
-            bundleId: getWindowBundleId(meta.win),
+            bundleId: meta.bundleId || getWindowBundleId(meta.win),
             appName: meta.appName || "App",
             title,
             rawTitle: meta.rawTitle || "",
@@ -1588,6 +1599,361 @@
       );
     }
     return totalRestored > 0;
+  }
+  var restoreLaunchRunId = 0;
+  function findRunningAppForEntry(entry) {
+    try {
+      const allApps = App.all();
+      if (entry.bundleId) {
+        const byBid = allApps.find((a) => {
+          try {
+            return !a.isTerminated() && a.bundleIdentifier() === entry.bundleId;
+          } catch (e) {
+            return false;
+          }
+        });
+        if (byBid) return byBid;
+      }
+      if (entry.appName) {
+        const byName = App.get(entry.appName);
+        if (byName && !byName.isTerminated()) return byName;
+        const lower = entry.appName.toLowerCase();
+        return allApps.find((a) => {
+          try {
+            return !a.isTerminated() && (a.name() || "").toLowerCase() === lower;
+          } catch (e) {
+            return false;
+          }
+        });
+      }
+    } catch (e) {
+    }
+    return void 0;
+  }
+  function getAppWindowHashSet(app) {
+    const out = /* @__PURE__ */ new Set();
+    if (!app) return out;
+    try {
+      const wins = app.windows() || [];
+      for (const w of wins) {
+        const h = Number(w.hash()) || 0;
+        if (h) out.add(h);
+      }
+    } catch (e) {
+    }
+    return out;
+  }
+  function launchAppForEntry(entry, onLaunchDone) {
+    const tryOpenByName = () => {
+      if (!entry.appName) {
+        onLaunchDone(false);
+        return;
+      }
+      try {
+        Task.run("/usr/bin/open", ["-a", entry.appName], (task) => {
+          onLaunchDone(task.status === 0);
+        });
+      } catch (e) {
+        onLaunchDone(false);
+      }
+    };
+    if (entry.bundleId) {
+      try {
+        Task.run("/usr/bin/open", ["-b", entry.bundleId], (task) => {
+          if (task.status === 0) {
+            onLaunchDone(true);
+          } else {
+            tryOpenByName();
+          }
+        });
+        return;
+      } catch (e) {
+        tryOpenByName();
+        return;
+      }
+    }
+    tryOpenByName();
+  }
+  function restoreAndLaunchWindowAssignments(silent) {
+    if (typeof Storage === "undefined") return false;
+    let saved;
+    try {
+      saved = Storage.get(STORAGE_WINDOWS_KEY);
+    } catch (e) {
+      saved = void 0;
+    }
+    if (!saved || !saved.screens) {
+      if (!silent) notifyToast(`No saved window map found (press ${ALTMETA_LABEL}+F6 to save)`, 1.5);
+      return false;
+    }
+    const runId = ++restoreLaunchRunId;
+    const screens = Screen.all();
+    const resolvedTargets = [];
+    const usedHashes = /* @__PURE__ */ new Set();
+    const touchedScreens = /* @__PURE__ */ new Set();
+    const allCandidates = [];
+    for (const hStr of Object.keys(STATE.windows)) {
+      const h = Number(hStr);
+      if (STATE.fullScreenWinHashes.has(h)) continue;
+      const meta = STATE.windows[h];
+      if (!meta || !meta.win) continue;
+      let wSid = "";
+      try {
+        if (meta.win.isFullScreen()) continue;
+        const wScr = meta.win.screen() || Screen.main();
+        wSid = wScr ? wScr.identifier() : "";
+      } catch (e) {
+        continue;
+      }
+      allCandidates.push({
+        hash: h,
+        screenId: wSid,
+        bundleId: meta.bundleId || getWindowBundleId(meta.win),
+        appNameLower: (meta.appName || "").toLowerCase(),
+        titleLower: safeWindowTitle(meta.win).toLowerCase(),
+        rawTitleLower: (meta.rawTitle || "").toLowerCase()
+      });
+    }
+    for (let sIdx = 0; sIdx < screens.length; sIdx++) {
+      const scr = screens[sIdx];
+      const ss = getScreenState(scr);
+      if (!ss) continue;
+      const savedScr = findSavedScreenWindowsEntry(saved, scr, sIdx);
+      if (!savedScr || !Array.isArray(savedScr.frames) || savedScr.frames.length === 0) continue;
+      for (const sf of savedScr.frames) {
+        if (!sf || !Array.isArray(sf.windows) || sf.windows.length === 0) continue;
+        let targetFrame = null;
+        let wsLabel = "SP";
+        if (sf.isScratchpad) {
+          targetFrame = findFrameByTreePath(ss.scratchpad.root, sf.framePath);
+        } else {
+          const ws = ss.workspaces[sf.wsIndex];
+          if (ws) {
+            targetFrame = findFrameByTreePath(ws.root, sf.framePath);
+            wsLabel = String(ws.index + 1);
+          }
+        }
+        if (targetFrame) {
+          resolvedTargets.push({
+            screen: scr,
+            savedFrame: sf,
+            targetFrame,
+            wsLabel,
+            matchedBySlot: sf.windows.map(() => null)
+          });
+        }
+      }
+    }
+    const totalCount = resolvedTargets.reduce((sum, rt) => sum + rt.savedFrame.windows.length, 0);
+    if (totalCount === 0) {
+      if (!silent) notifyToast("No matching workspaces/frames to restore", 1.4);
+      return false;
+    }
+    const sameApp = (entry, cand) => {
+      if (entry.bundleId && cand.bundleId) return entry.bundleId === cand.bundleId;
+      return Boolean(entry.appName) && entry.appName.toLowerCase() === cand.appNameLower;
+    };
+    const matchPasses = [
+      (entry, cand) => cand.hash === entry.hash,
+      (entry, cand) => {
+        if (!sameApp(entry, cand)) return false;
+        const et = (entry.title || "").toLowerCase();
+        const er = (entry.rawTitle || "").toLowerCase();
+        return et.length > 0 && cand.titleLower === et || er.length > 0 && cand.rawTitleLower === er;
+      },
+      (entry, cand) => {
+        if (!sameApp(entry, cand)) return false;
+        const et = (entry.title || "").toLowerCase();
+        if (et.length < 3 || cand.titleLower.length < 3) return false;
+        return cand.titleLower.includes(et) || et.includes(cand.titleLower);
+      },
+      (entry, cand) => sameApp(entry, cand)
+    ];
+    for (const predicate of matchPasses) {
+      for (const rt of resolvedTargets) {
+        const sid = rt.screen.identifier();
+        for (let i = 0; i < rt.savedFrame.windows.length; i++) {
+          if (rt.matchedBySlot[i] !== null) continue;
+          const entry = rt.savedFrame.windows[i];
+          const match = allCandidates.find(
+            (c) => !usedHashes.has(c.hash) && (!c.screenId || c.screenId === sid) && predicate(entry, c)
+          );
+          if (match) {
+            rt.matchedBySlot[i] = match.hash;
+            usedHashes.add(match.hash);
+          }
+        }
+      }
+    }
+    let processed = 0;
+    let restored = 0;
+    let opened = 0;
+    let skipped = 0;
+    const updateProgress = (scr, wsLabel, entry, action) => {
+      const rawLabel = entry.appName || entry.title || "App";
+      const appLabel = rawLabel.length > 18 ? rawLabel.slice(0, 17) + "…" : rawLabel;
+      STATE.restoreProgress = {
+        current: processed,
+        total: totalCount,
+        wsLabel,
+        appLabel,
+        action,
+        restored,
+        opened,
+        skipped
+      };
+      renderPersistentHUD(scr);
+      if (!STATE.hudVisible && !silent) {
+        notifyToast(`[${processed}/${totalCount}] [${wsLabel}:${appLabel}] ${action === "opening" ? "opening…" : "restored"}`, 1.2);
+      }
+    };
+    const affectedFrames = /* @__PURE__ */ new Set();
+    const launchQueue = [];
+    for (const rt of resolvedTargets) {
+      let desiredActiveHash = null;
+      for (let i = 0; i < rt.savedFrame.windows.length; i++) {
+        const entry = rt.savedFrame.windows[i];
+        const h = rt.matchedBySlot[i];
+        if (h !== null) {
+          const prevLoc = findWindowLocation(h);
+          if (prevLoc && prevLoc.type !== "floating") {
+            affectedFrames.add(prevLoc.frame);
+          }
+          detachWindowEverywhere(h);
+          if (!rt.targetFrame.tabs.includes(h)) {
+            rt.targetFrame.tabs.push(h);
+          }
+          if (STATE.windows[h]) {
+            STATE.windows[h].lastAppliedRect = null;
+          }
+          if (entry.isActive) {
+            desiredActiveHash = h;
+          }
+          affectedFrames.add(rt.targetFrame);
+          touchedScreens.add(rt.screen);
+          processed++;
+          restored++;
+          updateProgress(rt.screen, rt.wsLabel, entry, "restoring");
+        } else {
+          launchQueue.push({
+            screen: rt.screen,
+            targetFrame: rt.targetFrame,
+            wsLabel: rt.wsLabel,
+            entry
+          });
+        }
+      }
+      if (desiredActiveHash !== null) {
+        const idx = rt.targetFrame.tabs.indexOf(desiredActiveHash);
+        if (idx !== -1) rt.targetFrame.activeTab = idx;
+      }
+    }
+    for (const f of affectedFrames) {
+      normalizeFrameTabsAndScroll(f);
+      for (const h of f.tabs) {
+        if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+      }
+    }
+    for (const scr of touchedScreens) {
+      applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: false });
+    }
+    const finishAll = () => {
+      if (runId !== restoreLaunchRunId) return;
+      STATE.restoreProgress = null;
+      for (const scr of touchedScreens) {
+        applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: !silent });
+      }
+      renderPersistentHUD();
+      renderFrameTabBars();
+      if (!silent) {
+        const parts = [`✓${restored} restored`, `↗${opened} opened`];
+        if (skipped > 0) parts.push(`⊘${skipped} skipped`);
+        notifyToast(`📂 [${totalCount}/${totalCount}] ${parts.join(" · ")}`, 2.2);
+      }
+    };
+    if (launchQueue.length === 0) {
+      finishAll();
+      return restored > 0;
+    }
+    let queueIdx = 0;
+    const processNextLaunch = () => {
+      if (runId !== restoreLaunchRunId) return;
+      if (queueIdx >= launchQueue.length) {
+        finishAll();
+        return;
+      }
+      const item = launchQueue[queueIdx++];
+      processed++;
+      updateProgress(item.screen, item.wsLabel, item.entry, "opening");
+      const beforeApp = findRunningAppForEntry(item.entry);
+      const beforeWinHashes = getAppWindowHashSet(beforeApp);
+      launchAppForEntry(item.entry, (ok) => {
+        if (runId !== restoreLaunchRunId) return;
+        if (!ok) {
+          skipped++;
+          Timer.after(0.05, processNextLaunch);
+          return;
+        }
+        let attempts = 0;
+        const maxAttempts = 16;
+        const pollForWindow = () => {
+          if (runId !== restoreLaunchRunId) return;
+          attempts++;
+          let foundWin = null;
+          try {
+            const app = findRunningAppForEntry(item.entry);
+            if (app) {
+              const wins = app.windows() || [];
+              for (const w of wins) {
+                if (!isManageableWindow(w, true)) continue;
+                const h = registerWindow(w);
+                if (!h || usedHashes.has(h)) continue;
+                if (!beforeWinHashes.has(h)) {
+                  foundWin = w;
+                  break;
+                }
+              }
+              if (!foundWin) {
+                for (const w of wins) {
+                  if (!isManageableWindow(w, true)) continue;
+                  const h = registerWindow(w);
+                  if (h && !usedHashes.has(h)) {
+                    foundWin = w;
+                    break;
+                  }
+                }
+              }
+            }
+          } catch (e) {
+          }
+          if (foundWin) {
+            const h = attachWindowToFrame(foundWin, item.targetFrame);
+            if (h) {
+              usedHashes.add(h);
+              if (!item.entry.isActive && item.targetFrame.tabs.length > 1) {
+                normalizeFrameTabsAndScroll(item.targetFrame);
+              }
+              touchedScreens.add(item.screen);
+              opened++;
+              applyLayout(item.screen, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: false });
+            } else {
+              skipped++;
+            }
+            Timer.after(0.08, processNextLaunch);
+            return;
+          }
+          if (attempts < maxAttempts) {
+            Timer.after(0.25, pollForWindow);
+          } else {
+            skipped++;
+            Timer.after(0.05, processNextLaunch);
+          }
+        };
+        Timer.after(0.25, pollForWindow);
+      });
+    };
+    Timer.after(0.05, processNextLaunch);
+    return true;
   }
 
   // src/workspaces.ts
@@ -3423,6 +3789,7 @@
     "META+Esc / ALTMETA+Esc : Focus next / previous monitor (also ALTMETA+1..9, META+F1..F3)",
     "META+F5 / ALTMETA+F5   : Restore saved layout / Save Workspace & Scratchpad layout",
     "META+F6 / ALTMETA+F6   : Restore window-to-frame map (matching WS/frames) / Save map",
+    "META+F7                : Restore + launch closed apps into matching WS/frames (HUD progress)",
     "META+F9 / ALTMETA+F9   : Switch WS/FS (name, 1-10, N:Name, F9/Enter/Tab:prev) / Reset WS/Scratchpad",
     "META+U / META+B        : Toggle Desktop Splits HUD / Toggle per-frame top Tab Bars",
     "META+G / ALTMETA+G     : Go to window (G:any, Enter:WS, Tab:other WS) / Pull window to frame",
@@ -3822,6 +4189,7 @@
     bindKey("f5", ALTMOD, () => saveCurrentLayout());
     bindKey("f6", MOD, () => restoreWindowAssignments(false));
     bindKey("f6", ALTMOD, () => saveWindowAssignments());
+    bindKey("f7", MOD, () => restoreAndLaunchWindowAssignments(false));
     bindKey("f9", MOD, () => queryWorkspace());
     bindKey("f9", ALTMOD, () => {
       const scr = currentScreen();

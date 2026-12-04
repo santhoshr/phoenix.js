@@ -83,6 +83,7 @@ export const STATE: WMState = {
   helpReturnFs: null,
   isApplyingLayout: false,
   ignoreEventsUntil: 0,
+  restoreProgress: null,
 };
 
 export function nowMs(): number {

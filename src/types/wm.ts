@@ -72,6 +72,7 @@ export interface WindowMeta {
   title: string;
   rawTitle: string;
   appName: string;
+  bundleId: string | null;
   pid: number | null;
   floatRect: Rectangle | null;
   lastAppliedRect: Rectangle | null;
@@ -253,6 +254,17 @@ export interface SavedWindowsPayload {
   screens: Record<string, SavedScreenWindows>;
 }
 
+export interface RestoreProgressState {
+  current: number;
+  total: number;
+  wsLabel: string;
+  appLabel: string;
+  action: 'restoring' | 'opening';
+  restored: number;
+  opened: number;
+  skipped: number;
+}
+
 export interface WMState {
   screens: Record<string, ScreenState>;
   windows: Record<number, WindowMeta>;
@@ -292,4 +304,5 @@ export interface WMState {
   helpReturnFs: { screenId: string; spaceHash: number } | null;
   isApplyingLayout: boolean;
   ignoreEventsUntil: number;
+  restoreProgress: RestoreProgressState | null;
 }
