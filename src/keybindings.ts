@@ -24,6 +24,7 @@ import {
   hlwmResizeDirection,
   hlwmShiftDirection,
   hlwmSplitExplode,
+  hlwmToggleWorkspaceFloating,
 } from './herbstluftwm';
 import { notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
 import { applyLayout } from './layout';
@@ -446,9 +447,10 @@ function registerHerbstluftWMKeybindings(): void {
   // Cycle frame layout algorithm: vertical -> horizontal -> max -> grid
   bindKey('space', MOD, () => hlwmCycleLayout());
 
-  // Scratchpad (META+S / ALTMETA+S)
+  // Scratchpad (META+S toggle, ALTMETA+Space move to/from Scratchpad) & Tag Floating (ALTMETA+S)
   bindKey('s', MOD, () => toggleScratchpad());
-  bindKey('s', ALTMOD, () => moveFocusedWindowToOrFromScratchpad());
+  bindKey('space', ALTMOD, () => moveFocusedWindowToOrFromScratchpad());
+  bindKey('s', ALTMOD, () => hlwmToggleWorkspaceFloating());
 
   // Fullscreen & floating
   bindKey('f', MOD, () => toggleNativeFullScreen());

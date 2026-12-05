@@ -7,6 +7,7 @@ import {
   createFrameNode,
   currentScreen,
   getActiveTreeContext,
+  getActiveWorkspace,
   getScreenState,
   nextNodeId,
   nowMs,
@@ -21,7 +22,7 @@ import {
   getLeafFrames,
   normalizeFrameTabsAndScroll,
 } from './tree';
-import { attachWindowToFrame, getWindowShortName, registerWindow } from './windows';
+import { attachWindowToFrame, findWindowLocation, getWindowShortName, registerWindow } from './windows';
 import type { CardinalDirection, FrameLayoutAlgorithm, FrameNode, SplitNode } from './types/wm';
 
 const HLWM_LAYOUT_CYCLE: FrameLayoutAlgorithm[] = ['vertical', 'horizontal', 'max', 'grid'];
@@ -220,18 +221,93 @@ function findNeighborFrameInDirection(
 // HERBSTLUFTWM FLOATING WINDOW MOVE / RESIZE / FOCUS (from floating.cpp)
 // ============================================================================
 
+/**
+ * herbstluftwm tag/workspace floating toggle (`floating toggle`):
+ * Switches the entire active workspace between tiled layout and an independent floating layout
+ * where every window in the workspace keeps its own floatRect separate from the tiled tree.
+ */
+export function hlwmToggleWorkspaceFloating(): void {
+  const scr = currentScreen();
+  const ss = getScreenState(scr);
+  if (!scr || !ss) return;
+
+  const ws = getActiveWorkspace(ss);
+  const frames = getLeafFrames(ws.root);
+
+  if (ws.floating) {
+    // Save live window frames as floatRects before returning to tiled mode
+    for (const f of frames) {
+      for (const h of f.tabs) {
+        const meta = STATE.windows[h];
+        if (!meta || !meta.win) continue;
+        try {
+          const live = meta.win.frame();
+          if (live && live.width >= 100 && live.height >= 60) {
+            meta.floatRect = { ...live };
+          }
+        } catch (e) {}
+        meta.lastAppliedRect = null;
+      }
+    }
+    ws.floating = false;
+    applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+    notifyToast(`${ws.name}: Tiling mode`, 1.2);
+  } else {
+    ws.floating = true;
+    for (const f of frames) {
+      for (const h of f.tabs) {
+        if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+      }
+    }
+    applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+    notifyToast(`${ws.name}: Floating mode (tag floating)`, 1.2);
+  }
+}
+
 export function getFocusedFloatingWindow(): { win: Window; hash: number; screen: Screen } | null {
   try {
     const fw = Window.focused();
     if (!fw) return null;
     const h = registerWindow(fw);
-    if (!h || !STATE.floating.has(h)) return null;
+    if (!h) return null;
     const scr = fw.screen() || currentScreen();
     if (!scr) return null;
-    return { win: fw, hash: h, screen: scr };
+    if (STATE.floating.has(h)) {
+      return { win: fw, hash: h, screen: scr };
+    }
+    const loc = findWindowLocation(h);
+    if (loc && loc.type === 'workspace' && loc.workspace.floating) {
+      return { win: fw, hash: h, screen: scr };
+    }
+    return null;
   } catch (e) {
     return null;
   }
+}
+
+function getAllFloatingHashesOnScreen(scr: Screen): number[] {
+  const out = new Set<number>();
+  const sid = scr.identifier();
+  for (const h of STATE.floating) {
+    out.add(h);
+  }
+  const ss = getScreenState(scr);
+  if (ss) {
+    const ws = getActiveWorkspace(ss);
+    if (ws && ws.floating) {
+      for (const f of getLeafFrames(ws.root)) {
+        for (const h of f.tabs) {
+          if (STATE.windows[h] && STATE.windows[h].win) {
+            try {
+              const wScr = STATE.windows[h].win.screen();
+              if (!wScr || wScr.identifier() === sid) out.add(h);
+            } catch (e) {}
+          }
+        }
+      }
+    }
+  }
+  return Array.from(out);
 }
 
 function intervalsIntersect(aLow: number, aHigh: number, bLow: number, bHigh: number): boolean {
@@ -261,8 +337,8 @@ function findFloatingCollisionDelta(
     { x: svf.x, y: svf.y + svf.height, width: svf.width, height: 0 }, // bottom
   ];
 
-  // Add other visible floating windows on the same screen as snap obstacles
-  for (const h of STATE.floating) {
+  // Add other visible floating windows (and active floating-workspace windows) on the same screen as snap obstacles
+  for (const h of getAllFloatingHashesOnScreen(scr)) {
     if (h === selfHash) continue;
     const meta = STATE.windows[h];
     if (!meta || !meta.win) continue;
@@ -470,7 +546,7 @@ function hlwmFocusFromFloating(dir: CardinalDirection): boolean {
   const sid = fl.screen.identifier();
 
   let best: { win: Window; hash: number; score: number } | null = null;
-  for (const h of STATE.floating) {
+  for (const h of getAllFloatingHashesOnScreen(fl.screen)) {
     if (h === fl.hash) continue;
     const meta = STATE.windows[h];
     if (!meta || !meta.win) continue;

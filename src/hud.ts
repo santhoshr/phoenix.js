@@ -166,6 +166,7 @@ export function renderPersistentHUD(screen?: Screen): void {
   if (STATE.wmPaused) modeBadges.push(`⏸ PAUSED(${META_SYM}F12)`);
   if (STATE.hotkeysPassthrough) modeBadges.push(`⌨ PASSTHRU(${ALTMETA_SYM}F12)`);
   if (STATE.resizeMode) modeBadges.push('⇄ RESIZE');
+  if (ws.floating) modeBadges.push('☁ FLOAT-WS');
   if (sp.visible) modeBadges.push(sp.focused ? '▣ SCRATCH*' : '▢ SCRATCH');
   if (STATE.tagged.size > 0) modeBadges.push(`🏷 ${STATE.tagged.size}`);
   if (STATE.shaded.size > 0) modeBadges.push(`▬ ${STATE.shaded.size}`);

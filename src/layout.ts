@@ -272,34 +272,110 @@ export function applyLayout(screen?: Screen, options?: ApplyLayoutOptions): void
       }
     }
 
-    // 2. Layout active workspace splits
+    // 2. Layout active workspace splits (or independent floating rects when tag floating is enabled)
     const activeWs = getActiveWorkspace(ss);
     const wsFrames = getLeafFrames(activeWs.root);
     if (!findNodeById(activeWs.root, activeWs.activeFrameId) && wsFrames.length > 0) {
       activeWs.activeFrameId = wsFrames[0].id;
     }
-    const wsRects = computeFrameRects(activeWs.root, svf, CONFIG.GAP);
 
-    for (const f of wsFrames) {
-      if (f.id === activeWs.activeFrameId) continue;
-      const effRect = getEffectiveFrameRect(f, wsRects[f.id], svf, CONFIG.GAP);
-      applyFrameTabsGeometry(f, effRect, {
-        forceResize: opts.forceResize,
-        raiseActive: Boolean(opts.raiseAll),
-        focusActive: false,
-      });
-    }
-
-    const activeWsFrame = findFrameById(activeWs.root, activeWs.activeFrameId);
-    if (activeWsFrame) {
+    if (activeWs.floating) {
       const shouldFocusWs =
         Boolean(opts.focusActive) && !(ss.scratchpad.visible && ss.scratchpad.focused);
-      const effRect = getEffectiveFrameRect(activeWsFrame, wsRects[activeWsFrame.id], svf, CONFIG.GAP);
-      applyFrameTabsGeometry(activeWsFrame, effRect, {
-        forceResize: opts.forceResize,
-        raiseActive: shouldFocusWs || Boolean(opts.raiseActive) || activeWsFrame.maxH || activeWsFrame.maxV,
-        focusActive: shouldFocusWs,
-      });
+      const activeWsFrame = findFrameById(activeWs.root, activeWs.activeFrameId);
+      const activeWinHash =
+        activeWsFrame && activeWsFrame.tabs.length > 0
+          ? activeWsFrame.tabs[activeWsFrame.activeTab]
+          : null;
+
+      let cascadeIdx = 0;
+      const allWsHashes: number[] = [];
+      for (const f of wsFrames) {
+        normalizeFrameTabsAndScroll(f);
+        for (const h of f.tabs) {
+          if (!allWsHashes.includes(h)) allWsHashes.push(h);
+        }
+      }
+
+      const placeFloatingWsWin = (h: number, isActive: boolean) => {
+        const meta = STATE.windows[h];
+        if (!meta || !meta.win) return;
+        const wasParked = unparkWindow(h);
+        if (!meta.floatRect) {
+          const off = (cascadeIdx * 28) % 140;
+          meta.floatRect = {
+            x: Math.round(svf.x + svf.width * 0.14 + off),
+            y: Math.round(svf.y + svf.height * 0.12 + off),
+            width: Math.round(svf.width * 0.62),
+            height: Math.round(svf.height * 0.66),
+          };
+        } else if (!wasParked && !opts.forceResize) {
+          try {
+            const live = meta.win.frame();
+            if (live && live.width >= 100 && live.height >= 60) {
+              meta.floatRect = { ...live };
+            }
+          } catch (e) {}
+        }
+        cascadeIdx++;
+
+        const targetRect = getWindowTargetRect(h, meta.floatRect);
+        const needsMove =
+          opts.forceResize ||
+          wasParked ||
+          !meta.lastAppliedRect ||
+          !rectAlmostEqual(meta.lastAppliedRect, targetRect, 3);
+        if (needsMove) {
+          try {
+            meta.win.setFrame(targetRect);
+            meta.lastAppliedRect = { ...targetRect };
+          } catch (e) {}
+        }
+        if (isActive && shouldFocusWs) {
+          recordWindowFocus(h);
+          try {
+            meta.win.focus();
+            meta.win.raise();
+          } catch (e) {}
+        } else if (wasParked || opts.raiseAll || (isActive && opts.raiseActive)) {
+          try {
+            meta.win.focus();
+            meta.win.raise();
+          } catch (e) {}
+        }
+      };
+
+      for (const h of allWsHashes) {
+        if (h === activeWinHash) continue;
+        placeFloatingWsWin(h, false);
+      }
+      if (activeWinHash !== null) {
+        placeFloatingWsWin(activeWinHash, true);
+      }
+    } else {
+      const wsRects = computeFrameRects(activeWs.root, svf, CONFIG.GAP);
+
+      for (const f of wsFrames) {
+        if (f.id === activeWs.activeFrameId) continue;
+        const effRect = getEffectiveFrameRect(f, wsRects[f.id], svf, CONFIG.GAP);
+        applyFrameTabsGeometry(f, effRect, {
+          forceResize: opts.forceResize,
+          raiseActive: Boolean(opts.raiseAll),
+          focusActive: false,
+        });
+      }
+
+      const activeWsFrame = findFrameById(activeWs.root, activeWs.activeFrameId);
+      if (activeWsFrame) {
+        const shouldFocusWs =
+          Boolean(opts.focusActive) && !(ss.scratchpad.visible && ss.scratchpad.focused);
+        const effRect = getEffectiveFrameRect(activeWsFrame, wsRects[activeWsFrame.id], svf, CONFIG.GAP);
+        applyFrameTabsGeometry(activeWsFrame, effRect, {
+          forceResize: opts.forceResize,
+          raiseActive: shouldFocusWs || Boolean(opts.raiseActive) || activeWsFrame.maxH || activeWsFrame.maxV,
+          focusActive: shouldFocusWs,
+        });
+      }
     }
 
     // 3. Layout or park Scratchpad splits

@@ -32,6 +32,7 @@ export interface WorkspaceState {
   name: string;
   root: LayoutNode;
   activeFrameId: string;
+  floating?: boolean;
 }
 
 export interface ScratchpadBox {

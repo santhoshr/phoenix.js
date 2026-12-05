@@ -787,6 +787,7 @@
     if (STATE.wmPaused) modeBadges.push(`⏸ PAUSED(${META_SYM}F12)`);
     if (STATE.hotkeysPassthrough) modeBadges.push(`⌨ PASSTHRU(${ALTMETA_SYM}F12)`);
     if (STATE.resizeMode) modeBadges.push("⇄ RESIZE");
+    if (ws.floating) modeBadges.push("☁ FLOAT-WS");
     if (sp.visible) modeBadges.push(sp.focused ? "▣ SCRATCH*" : "▢ SCRATCH");
     if (STATE.tagged.size > 0) modeBadges.push(`🏷 ${STATE.tagged.size}`);
     if (STATE.shaded.size > 0) modeBadges.push(`▬ ${STATE.shaded.size}`);
@@ -1146,25 +1147,92 @@
       if (!findNodeById(activeWs.root, activeWs.activeFrameId) && wsFrames.length > 0) {
         activeWs.activeFrameId = wsFrames[0].id;
       }
-      const wsRects = computeFrameRects(activeWs.root, svf, CONFIG.GAP);
-      for (const f of wsFrames) {
-        if (f.id === activeWs.activeFrameId) continue;
-        const effRect = getEffectiveFrameRect(f, wsRects[f.id], svf, CONFIG.GAP);
-        applyFrameTabsGeometry(f, effRect, {
-          forceResize: opts.forceResize,
-          raiseActive: Boolean(opts.raiseAll),
-          focusActive: false
-        });
-      }
-      const activeWsFrame = findFrameById(activeWs.root, activeWs.activeFrameId);
-      if (activeWsFrame) {
+      if (activeWs.floating) {
         const shouldFocusWs = Boolean(opts.focusActive) && !(ss.scratchpad.visible && ss.scratchpad.focused);
-        const effRect = getEffectiveFrameRect(activeWsFrame, wsRects[activeWsFrame.id], svf, CONFIG.GAP);
-        applyFrameTabsGeometry(activeWsFrame, effRect, {
-          forceResize: opts.forceResize,
-          raiseActive: shouldFocusWs || Boolean(opts.raiseActive) || activeWsFrame.maxH || activeWsFrame.maxV,
-          focusActive: shouldFocusWs
-        });
+        const activeWsFrame = findFrameById(activeWs.root, activeWs.activeFrameId);
+        const activeWinHash = activeWsFrame && activeWsFrame.tabs.length > 0 ? activeWsFrame.tabs[activeWsFrame.activeTab] : null;
+        let cascadeIdx = 0;
+        const allWsHashes = [];
+        for (const f of wsFrames) {
+          normalizeFrameTabsAndScroll(f);
+          for (const h of f.tabs) {
+            if (!allWsHashes.includes(h)) allWsHashes.push(h);
+          }
+        }
+        const placeFloatingWsWin = (h, isActive) => {
+          const meta = STATE.windows[h];
+          if (!meta || !meta.win) return;
+          const wasParked = unparkWindow(h);
+          if (!meta.floatRect) {
+            const off = cascadeIdx * 28 % 140;
+            meta.floatRect = {
+              x: Math.round(svf.x + svf.width * 0.14 + off),
+              y: Math.round(svf.y + svf.height * 0.12 + off),
+              width: Math.round(svf.width * 0.62),
+              height: Math.round(svf.height * 0.66)
+            };
+          } else if (!wasParked && !opts.forceResize) {
+            try {
+              const live = meta.win.frame();
+              if (live && live.width >= 100 && live.height >= 60) {
+                meta.floatRect = { ...live };
+              }
+            } catch (e) {
+            }
+          }
+          cascadeIdx++;
+          const targetRect = getWindowTargetRect(h, meta.floatRect);
+          const needsMove = opts.forceResize || wasParked || !meta.lastAppliedRect || !rectAlmostEqual(meta.lastAppliedRect, targetRect, 3);
+          if (needsMove) {
+            try {
+              meta.win.setFrame(targetRect);
+              meta.lastAppliedRect = { ...targetRect };
+            } catch (e) {
+            }
+          }
+          if (isActive && shouldFocusWs) {
+            recordWindowFocus(h);
+            try {
+              meta.win.focus();
+              meta.win.raise();
+            } catch (e) {
+            }
+          } else if (wasParked || opts.raiseAll || isActive && opts.raiseActive) {
+            try {
+              meta.win.focus();
+              meta.win.raise();
+            } catch (e) {
+            }
+          }
+        };
+        for (const h of allWsHashes) {
+          if (h === activeWinHash) continue;
+          placeFloatingWsWin(h, false);
+        }
+        if (activeWinHash !== null) {
+          placeFloatingWsWin(activeWinHash, true);
+        }
+      } else {
+        const wsRects = computeFrameRects(activeWs.root, svf, CONFIG.GAP);
+        for (const f of wsFrames) {
+          if (f.id === activeWs.activeFrameId) continue;
+          const effRect = getEffectiveFrameRect(f, wsRects[f.id], svf, CONFIG.GAP);
+          applyFrameTabsGeometry(f, effRect, {
+            forceResize: opts.forceResize,
+            raiseActive: Boolean(opts.raiseAll),
+            focusActive: false
+          });
+        }
+        const activeWsFrame = findFrameById(activeWs.root, activeWs.activeFrameId);
+        if (activeWsFrame) {
+          const shouldFocusWs = Boolean(opts.focusActive) && !(ss.scratchpad.visible && ss.scratchpad.focused);
+          const effRect = getEffectiveFrameRect(activeWsFrame, wsRects[activeWsFrame.id], svf, CONFIG.GAP);
+          applyFrameTabsGeometry(activeWsFrame, effRect, {
+            forceResize: opts.forceResize,
+            raiseActive: shouldFocusWs || Boolean(opts.raiseActive) || activeWsFrame.maxH || activeWsFrame.maxV,
+            focusActive: shouldFocusWs
+          });
+        }
       }
       const sp = ss.scratchpad;
       const spFrames = getLeafFrames(sp.root);
@@ -3651,18 +3719,85 @@
     }
     return best ? best.frame : null;
   }
+  function hlwmToggleWorkspaceFloating() {
+    const scr = currentScreen();
+    const ss = getScreenState(scr);
+    if (!scr || !ss) return;
+    const ws = getActiveWorkspace(ss);
+    const frames = getLeafFrames(ws.root);
+    if (ws.floating) {
+      for (const f of frames) {
+        for (const h of f.tabs) {
+          const meta = STATE.windows[h];
+          if (!meta || !meta.win) continue;
+          try {
+            const live = meta.win.frame();
+            if (live && live.width >= 100 && live.height >= 60) {
+              meta.floatRect = { ...live };
+            }
+          } catch (e) {
+          }
+          meta.lastAppliedRect = null;
+        }
+      }
+      ws.floating = false;
+      applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+      notifyToast(`${ws.name}: Tiling mode`, 1.2);
+    } else {
+      ws.floating = true;
+      for (const f of frames) {
+        for (const h of f.tabs) {
+          if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+        }
+      }
+      applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+      notifyToast(`${ws.name}: Floating mode (tag floating)`, 1.2);
+    }
+  }
   function getFocusedFloatingWindow() {
     try {
       const fw = Window.focused();
       if (!fw) return null;
       const h = registerWindow(fw);
-      if (!h || !STATE.floating.has(h)) return null;
+      if (!h) return null;
       const scr = fw.screen() || currentScreen();
       if (!scr) return null;
-      return { win: fw, hash: h, screen: scr };
+      if (STATE.floating.has(h)) {
+        return { win: fw, hash: h, screen: scr };
+      }
+      const loc = findWindowLocation(h);
+      if (loc && loc.type === "workspace" && loc.workspace.floating) {
+        return { win: fw, hash: h, screen: scr };
+      }
+      return null;
     } catch (e) {
       return null;
     }
+  }
+  function getAllFloatingHashesOnScreen(scr) {
+    const out = /* @__PURE__ */ new Set();
+    const sid = scr.identifier();
+    for (const h of STATE.floating) {
+      out.add(h);
+    }
+    const ss = getScreenState(scr);
+    if (ss) {
+      const ws = getActiveWorkspace(ss);
+      if (ws && ws.floating) {
+        for (const f of getLeafFrames(ws.root)) {
+          for (const h of f.tabs) {
+            if (STATE.windows[h] && STATE.windows[h].win) {
+              try {
+                const wScr = STATE.windows[h].win.screen();
+                if (!wScr || wScr.identifier() === sid) out.add(h);
+              } catch (e) {
+              }
+            }
+          }
+        }
+      }
+    }
+    return Array.from(out);
   }
   function intervalsIntersect(aLow, aHigh, bLow, bHigh) {
     return aLow < bHigh && bLow < aHigh;
@@ -3682,7 +3817,7 @@
       { x: svf.x, y: svf.y + svf.height, width: svf.width, height: 0 }
       // bottom
     ];
-    for (const h of STATE.floating) {
+    for (const h of getAllFloatingHashesOnScreen(scr)) {
       if (h === selfHash) continue;
       const meta = STATE.windows[h];
       if (!meta || !meta.win) continue;
@@ -3862,7 +3997,7 @@
     const curCy = curRect.y + curRect.height / 2;
     const sid = fl.screen.identifier();
     let best = null;
-    for (const h of STATE.floating) {
+    for (const h of getAllFloatingHashesOnScreen(fl.screen)) {
       if (h === fl.hash) continue;
       const meta = STATE.windows[h];
       if (!meta || !meta.win) continue;
@@ -4498,7 +4633,8 @@
     "META+Tab / ALTMETA+Tab : Cycle all windows forward / backward in current workspace",
     "META+C / ALTMETA+C     : Cycle windows in active frame / Close focused window",
     "META+F / ALTMETA+F     : Toggle native full-screen / Toggle floating window",
-    "META+S / ALTMETA+S     : Toggle Scratchpad / Move focused window into or out of Scratchpad",
+    "META+S / ALTMETA+Space : Toggle Scratchpad / Move focused window into or out of Scratchpad",
+    "ALTMETA+S              : Toggle workspace/tag floating mode (independent floating layout)",
     "META+Z                 : Shade / unshade (roll up) current window",
     "META+T / ALTMETA+T / N : Tag window / Clear all tags / Attach tagged windows to frame",
     "META+1..0 / ALTMETA+1..0: Switch to Workspace 1..10 / Move focused window to Workspace 1..10",
@@ -5170,7 +5306,8 @@
     bindKey("r", ALTMOD, () => enterResizeMode());
     bindKey("space", MOD, () => hlwmCycleLayout());
     bindKey("s", MOD, () => toggleScratchpad());
-    bindKey("s", ALTMOD, () => moveFocusedWindowToOrFromScratchpad());
+    bindKey("space", ALTMOD, () => moveFocusedWindowToOrFromScratchpad());
+    bindKey("s", ALTMOD, () => hlwmToggleWorkspaceFloating());
     bindKey("f", MOD, () => toggleNativeFullScreen());
     bindKey("f", ALTMOD, () => toggleFloatFocusedWindow());
     bindKey("tab", MOD, () => hlwmCycleAllWindows(1));
