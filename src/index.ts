@@ -15,8 +15,8 @@ Phoenix.set({
   openAtLogin: false,
 });
 
-// Restore last active WM mode (notionwm or herbstluftwm) before binding keys & syncing windows
-STATE.wmMode = loadSavedWMMode();
+// Restore last active WM mode (or lock to build-time --mode=hlwm|notionwm target)
+STATE.wmMode = __BUILD_WM_MODE__ === 'both' ? loadSavedWMMode() : __BUILD_WM_MODE__;
 
 registerEvents();
 registerAllKeybindings();

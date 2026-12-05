@@ -145,6 +145,39 @@ export function computeFrameClientRects(frame: FrameNode, rect: Rectangle): Rect
   return out;
 }
 
+function applyWindowFrameIfNeeded(
+  meta: { win: Window; lastAppliedRect: Rectangle | null },
+  targetRect: Rectangle,
+  forceResize: boolean,
+  wasParked: boolean
+): boolean {
+  const needsCheck =
+    forceResize ||
+    wasParked ||
+    !meta.lastAppliedRect ||
+    !rectAlmostEqual(meta.lastAppliedRect, targetRect, 3);
+  if (!needsCheck) return false;
+
+  // Avoid slow macOS Accessibility setFrame IPC when the window is already at targetRect
+  if (!wasParked) {
+    try {
+      const live = meta.win.frame();
+      if (live && rectAlmostEqual(live, targetRect, 3)) {
+        meta.lastAppliedRect = { ...targetRect };
+        return false;
+      }
+    } catch (e) {}
+  }
+
+  try {
+    meta.win.setFrame(targetRect);
+    meta.lastAppliedRect = { ...targetRect };
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
 /**
  * Resizes/positions all windows in a frame (inactive tabs first, active tab LAST),
  * and focuses BEFORE raising so Tab 1 (index 0) and same-app windows always switch reliably.
@@ -176,18 +209,8 @@ export function applyFrameTabsGeometry(
 
     const targetRect = getWindowTargetRect(h, clientRects[i] || rect);
     const wasParked = unparkWindow(h);
-    const needsMove =
-      opts.forceResize ||
-      wasParked ||
-      !meta.lastAppliedRect ||
-      !rectAlmostEqual(meta.lastAppliedRect, targetRect, 3);
-
-    if (needsMove) {
-      try {
-        meta.win.setFrame(targetRect);
-        meta.lastAppliedRect = { ...targetRect };
-        anyMovedOrUnparked = true;
-      } catch (e) {}
+    if (applyWindowFrameIfNeeded(meta, targetRect, Boolean(opts.forceResize), wasParked)) {
+      anyMovedOrUnparked = true;
     }
     if (isMultiTiled && (opts.focusActive || opts.bringToFront)) {
       // On macOS, AXRaise alone does not bring another app's window above the active desktop window,
@@ -209,18 +232,8 @@ export function applyFrameTabsGeometry(
 
   const activeTargetRect = getWindowTargetRect(activeHash, clientRects[frame.activeTab] || rect);
   const activeWasParked = unparkWindow(activeHash);
-  const activeNeedsMove =
-    opts.forceResize ||
-    activeWasParked ||
-    !activeMeta.lastAppliedRect ||
-    !rectAlmostEqual(activeMeta.lastAppliedRect, activeTargetRect, 3);
-
-  if (activeNeedsMove) {
-    try {
-      activeMeta.win.setFrame(activeTargetRect);
-      activeMeta.lastAppliedRect = { ...activeTargetRect };
-      anyMovedOrUnparked = true;
-    } catch (e) {}
+  if (applyWindowFrameIfNeeded(activeMeta, activeTargetRect, Boolean(opts.forceResize), activeWasParked)) {
+    anyMovedOrUnparked = true;
   }
 
   // Focus first (activates app + sets AXMain), then raise second (AXRaise onto top of window stack)
@@ -264,6 +277,7 @@ function layoutWorkspaceInBounds(
   if (!findNodeById(ws.root, ws.activeFrameId) && wsFrames.length > 0) {
     ws.activeFrameId = wsFrames[0].id;
   }
+  if (!workspaceHasAnyWindow(ws)) return;
 
   if (ws.floating) {
     const activeWsFrame = findFrameById(ws.root, ws.activeFrameId);

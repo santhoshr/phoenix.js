@@ -1,4 +1,4 @@
-// Generated from src/ by scripts/build.mjs — edit TypeScript files in src/ and rebuild.
+// Generated from src/ by scripts/build.mjs (mode=herbstluftwm) — edit TypeScript files in src/ and rebuild.
 
 "use strict";
 (() => {
@@ -133,7 +133,7 @@
     monitorLayoutMode: false,
     monitorLayoutKeys: [],
     wmPaused: false,
-    wmMode: "notionwm",
+    wmMode: "herbstluftwm",
     hotkeysPassthrough: false,
     managedKeys: [],
     masterKeys: [],
@@ -1238,6 +1238,27 @@
     }
     return out;
   }
+  function applyWindowFrameIfNeeded(meta, targetRect, forceResize, wasParked) {
+    const needsCheck = forceResize || wasParked || !meta.lastAppliedRect || !rectAlmostEqual(meta.lastAppliedRect, targetRect, 3);
+    if (!needsCheck) return false;
+    if (!wasParked) {
+      try {
+        const live = meta.win.frame();
+        if (live && rectAlmostEqual(live, targetRect, 3)) {
+          meta.lastAppliedRect = { ...targetRect };
+          return false;
+        }
+      } catch (e) {
+      }
+    }
+    try {
+      meta.win.setFrame(targetRect);
+      meta.lastAppliedRect = { ...targetRect };
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
   function applyFrameTabsGeometry(frame, rect, options) {
     if (!frame || !rect) return;
     const opts = options || {};
@@ -1256,14 +1277,8 @@
       if (!meta || !meta.win) continue;
       const targetRect = getWindowTargetRect(h, clientRects[i] || rect);
       const wasParked = unparkWindow(h);
-      const needsMove = opts.forceResize || wasParked || !meta.lastAppliedRect || !rectAlmostEqual(meta.lastAppliedRect, targetRect, 3);
-      if (needsMove) {
-        try {
-          meta.win.setFrame(targetRect);
-          meta.lastAppliedRect = { ...targetRect };
-          anyMovedOrUnparked = true;
-        } catch (e) {
-        }
+      if (applyWindowFrameIfNeeded(meta, targetRect, Boolean(opts.forceResize), wasParked)) {
+        anyMovedOrUnparked = true;
       }
       if (isMultiTiled && (opts.focusActive || opts.bringToFront)) {
         if (!activePidPre || meta.pid !== activePidPre) {
@@ -1280,14 +1295,8 @@
     if (!activeMeta || !activeMeta.win) return;
     const activeTargetRect = getWindowTargetRect(activeHash, clientRects[frame.activeTab] || rect);
     const activeWasParked = unparkWindow(activeHash);
-    const activeNeedsMove = opts.forceResize || activeWasParked || !activeMeta.lastAppliedRect || !rectAlmostEqual(activeMeta.lastAppliedRect, activeTargetRect, 3);
-    if (activeNeedsMove) {
-      try {
-        activeMeta.win.setFrame(activeTargetRect);
-        activeMeta.lastAppliedRect = { ...activeTargetRect };
-        anyMovedOrUnparked = true;
-      } catch (e) {
-      }
+    if (applyWindowFrameIfNeeded(activeMeta, activeTargetRect, Boolean(opts.forceResize), activeWasParked)) {
+      anyMovedOrUnparked = true;
     }
     if (opts.focusActive || opts.bringToFront) {
       if (opts.focusActive) {
@@ -1323,6 +1332,7 @@
     if (!findNodeById(ws.root, ws.activeFrameId) && wsFrames.length > 0) {
       ws.activeFrameId = wsFrames[0].id;
     }
+    if (!workspaceHasAnyWindow(ws)) return;
     if (ws.floating) {
       const activeWsFrame2 = findFrameById(ws.root, ws.activeFrameId);
       const activeWinHash = activeWsFrame2 && activeWsFrame2.tabs.length > 0 ? activeWsFrame2.tabs[activeWsFrame2.activeTab] : null;
@@ -1573,17 +1583,6 @@
   }
 
   // src/persistence.ts
-  function loadSavedWMMode() {
-    if (typeof Storage === "undefined") return "notionwm";
-    try {
-      const val = Storage.get(STORAGE_WM_MODE_KEY);
-      if (val === "herbstluftwm" || val === "notionwm") {
-        return val;
-      }
-    } catch (e) {
-    }
-    return "notionwm";
-  }
   function saveWMMode(mode) {
     if (typeof Storage === "undefined") return;
     try {
@@ -3435,32 +3434,49 @@
           continue;
         }
         if (!h || seenWinHashes.has(h)) continue;
-        let wSpaces = null;
+        let isNormalWin = false;
         try {
-          wSpaces = w.spaces();
+          isNormalWin = w.isNormal() && !w.isMinimized();
         } catch (e) {
+          continue;
         }
-        let isOnFsSpace = false;
-        if (wSpaces && wSpaces.length > 0) {
-          for (const sp of wSpaces) {
-            const sh = Number(sp.hash());
-            if (fsSpaceByHash.has(sh)) {
-              recordFullScreenSpace(fsSpaceByHash.get(sh), w, screenByFsHash.get(sh));
-              isOnFsSpace = true;
+        if (!isNormalWin) continue;
+        let wSpaces = null;
+        if (fsSpaceByHash.size > 0) {
+          try {
+            wSpaces = w.spaces();
+          } catch (e) {
+          }
+          let isOnFsSpace = false;
+          if (wSpaces && wSpaces.length > 0) {
+            for (const sp of wSpaces) {
+              const sh = Number(sp.hash());
+              if (fsSpaceByHash.has(sh)) {
+                recordFullScreenSpace(fsSpaceByHash.get(sh), w, screenByFsHash.get(sh));
+                isOnFsSpace = true;
+              }
             }
           }
-        }
-        if (isOnFsSpace) {
-          seenWinHashes.add(h);
-          continue;
+          if (isOnFsSpace) {
+            seenWinHashes.add(h);
+            continue;
+          }
         }
         if (!isManageableWindow(w, false)) continue;
         const scr = w.screen() || Screen.main();
         if (!scr) continue;
         const sid = scr.identifier();
         const targetDesktopSpace = curSpaceByScreen[sid];
-        if (targetDesktopSpace && wSpaces && wSpaces.length > 0 && !wSpaces.some((s) => s.isEqual(targetDesktopSpace))) {
-          continue;
+        if (targetDesktopSpace) {
+          if (!wSpaces) {
+            try {
+              wSpaces = w.spaces();
+            } catch (e) {
+            }
+          }
+          if (wSpaces && wSpaces.length > 0 && !wSpaces.some((s) => s.isEqual(targetDesktopSpace))) {
+            continue;
+          }
         }
         seenWinHashes.add(h);
         if (!byScreen[sid]) byScreen[sid] = { screen: scr, wins: [] };
@@ -3492,7 +3508,7 @@
       ws.activeFrameId = firstFrame.id;
     }
     for (const scr of allScreens) {
-      applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: false });
+      applyLayout(scr, { forceResize: false, raiseAll: false, raiseActive: true, focusActive: false });
     }
   }
   function routeWindowToActiveSplit(win, options) {
@@ -3972,38 +3988,6 @@
     }
     return Window.focused();
   }
-  function cycleFrameFocus(delta) {
-    const ctx = getActiveTreeContext();
-    const frames = getLeafFrames(ctx.root);
-    if (frames.length === 0) return;
-    const currentWin = Window.focused() || getActiveContextWindow();
-    const originWinHash = currentWin ? registerWindow(currentWin) : null;
-    if (originWinHash) recordWindowFocus(originWinHash);
-    const idx = frames.findIndex((f) => f.id === ctx.activeFrameId);
-    const nextIdx = (idx + delta + frames.length) % frames.length;
-    const nextFrame = frames[nextIdx];
-    ctx.activeFrameId = nextFrame.id;
-    normalizeFrameTabsAndScroll(nextFrame);
-    if (nextFrame.tabs.length === 0) {
-      STATE.armedEmptyFrame = {
-        frameId: nextFrame.id,
-        originWinHash,
-        timestamp: nowMs()
-      };
-      applyLayout(ctx.screen, {
-        forceResize: false,
-        raiseActive: false,
-        focusActive: false
-      });
-    } else {
-      STATE.armedEmptyFrame = null;
-      applyLayout(ctx.screen, {
-        forceResize: false,
-        raiseActive: true,
-        focusActive: true
-      });
-    }
-  }
   function switchTabInActiveFrame(indexOrDelta, isRelative) {
     const ctx = getActiveTreeContext();
     const frame = findFrameById(ctx.root, ctx.activeFrameId);
@@ -4060,28 +4044,6 @@
     renderPersistentHUD(ctx.screen);
     renderFrameTabBars(ctx.screen);
   }
-  function scrollActiveFrameTabs(delta) {
-    const ctx = getActiveTreeContext();
-    const frame = findFrameById(ctx.root, ctx.activeFrameId);
-    if (!frame || frame.tabs.length === 0) return;
-    const maxOffset = Math.max(0, frame.tabs.length - CONFIG.HUD_VISIBLE_TABS);
-    frame.tabScrollOffset = Math.max(0, Math.min(maxOffset, (frame.tabScrollOffset || 0) + delta));
-    renderPersistentHUD(ctx.screen);
-    renderFrameTabBars(ctx.screen);
-  }
-  function moveTabInActiveFrame(delta) {
-    const ctx = getActiveTreeContext();
-    const frame = findFrameById(ctx.root, ctx.activeFrameId);
-    if (!frame || frame.tabs.length < 2) return;
-    const from = frame.activeTab;
-    const to = (from + delta + frame.tabs.length) % frame.tabs.length;
-    const item = frame.tabs.splice(from, 1)[0];
-    frame.tabs.splice(to, 0, item);
-    frame.activeTab = to;
-    normalizeFrameTabsAndScroll(frame);
-    renderPersistentHUD(ctx.screen);
-    renderFrameTabBars(ctx.screen);
-  }
   function toggleShadeFocusedWindow() {
     const win = getActiveContextWindow();
     if (!win) return;
@@ -4096,20 +4058,6 @@
       STATE.windows[h].lastAppliedRect = null;
     }
     applyLayout(currentScreen(), { forceResize: true, raiseActive: true, focusActive: true });
-  }
-  function toggleMaximizeFrameDirection(dir) {
-    const ctx = getActiveTreeContext();
-    const frame = findFrameById(ctx.root, ctx.activeFrameId);
-    if (!frame) return;
-    if (dir === "v") {
-      frame.maxH = !frame.maxH;
-    } else {
-      frame.maxV = !frame.maxV;
-    }
-    for (const h of frame.tabs) {
-      if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
-    }
-    applyLayout(ctx.screen, { forceResize: true, raiseActive: true, focusActive: true });
   }
   function toggleTagFocusedWindow() {
     let win = Window.focused();
@@ -6418,6 +6366,8 @@
     }
   }
   function activeHelpLines() {
+    if (true) return HLWM_HELP_KEYBINDING_LINES;
+    if (false) return HELP_KEYBINDING_LINES;
     return STATE.wmMode === "herbstluftwm" ? HLWM_HELP_KEYBINDING_LINES : HELP_KEYBINDING_LINES;
   }
   function filterHelpLines(query) {
@@ -6729,7 +6679,9 @@
     bindTemp("j", [], () => resizeOrFloat("down", "h", CONFIG.RESIZE_STEP));
     const shiftVmOrFloat = (dir) => {
       if (snapFocusedVirtualMonitorBox(dir)) return;
-      hlwmShiftFloatingWindow(dir);
+      if (true) {
+        hlwmShiftFloatingWindow(dir);
+      }
     };
     bindTemp("left", ["shift"], () => shiftVmOrFloat("left"));
     bindTemp("right", ["shift"], () => shiftVmOrFloat("right"));
@@ -7182,62 +7134,6 @@ ${pct}`;
     bindKey("t", ALTMOD, () => clearAllTags());
     bindKey("n", MOD, () => attachTaggedWindowsToActiveFrame());
   }
-  function registerNotionWMKeybindings() {
-    for (let i = 1; i <= 9; i++) {
-      const idx = i - 1;
-      bindKey(String(i), ALTMOD, () => {
-        const screens = Screen.all();
-        if (screens[idx]) focusScreen(screens[idx]);
-      });
-    }
-    bindKey("tab", MOD, () => cycleFrameFocus(1));
-    bindKey("tab", ALTMOD, () => cycleFrameFocus(-1));
-    bindKey("r", ALTMOD, () => {
-      const w = getActiveContextWindow();
-      if (w) w.raise();
-    });
-    bindKey("space", MOD, () => toggleScratchpad());
-    bindKey("space", ALTMOD, () => moveFocusedWindowToOrFromScratchpad());
-    bindKey(
-      "l",
-      ALTMOD,
-      () => applyLayout(currentScreen(), { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true })
-    );
-    bindKey("c", ALTMOD, () => {
-      const w = getActiveContextWindow();
-      if (w && w.app()) w.app().terminate({ force: false });
-    });
-    bindKey("c", MOD, () => {
-      const w = getActiveContextWindow();
-      if (w) w.close();
-    });
-    bindKey("q", MOD, () => toggleNativeFullScreen());
-    bindKey("z", MOD, () => toggleShadeFocusedWindow());
-    bindKey("s", ALTMOD, () => toggleShadeFocusedWindow());
-    bindKey("r", MOD, () => enterResizeMode());
-    bindKey("h", MOD, () => toggleMaximizeFrameDirection("v"));
-    bindKey("v", MOD, () => toggleMaximizeFrameDirection("h"));
-    bindKey("a", MOD, () => switchTabInActiveFrame(0, false));
-    bindKey("s", MOD, () => switchTabInActiveFrame(1, false));
-    bindKey("d", MOD, () => switchTabInActiveFrame(2, false));
-    bindKey("f", MOD, () => switchTabInActiveFrame(3, false));
-    bindKey(".", MOD, () => switchTabInActiveFrame(1, true));
-    bindKey(",", MOD, () => switchTabInActiveFrame(-1, true));
-    bindKey("]", ALTMOD, () => scrollActiveFrameTabs(1));
-    bindKey("[", ALTMOD, () => scrollActiveFrameTabs(-1));
-    bindKey("]", MOD, () => moveTabInActiveFrame(1));
-    bindKey("[", MOD, () => moveTabInActiveFrame(-1));
-    bindKey("w", MOD, () => cycleFrameFocus(1));
-    bindKey("w", ALTMOD, () => cycleFrameFocus(-1));
-    bindKey("i", MOD, () => splitActiveFrame("h"));
-    bindKey("i", ALTMOD, () => splitActiveFrame("v"));
-    bindKey("x", MOD, () => destroyActiveFrame());
-    bindKey("j", MOD, () => queryShellCommand());
-    bindKey("l", MOD, () => {
-      Task.run("/usr/bin/pmset", ["displaysleepnow"]);
-    });
-    bindKey("d", ALTMOD, () => toggleFloatFocusedWindow());
-  }
   function registerHerbstluftWMKeybindings() {
     for (let i = 1; i <= 9; i++) {
       const wsIdx = i - 1;
@@ -7299,7 +7195,11 @@ ${pct}`;
   function registerModeKeybindings() {
     clearManagedKeys();
     registerSharedKeybindings();
-    if (STATE.wmMode === "herbstluftwm") {
+    if (true) {
+      registerHerbstluftWMKeybindings();
+    } else if (false) {
+      registerNotionWMKeybindings();
+    } else if (STATE.wmMode === "herbstluftwm") {
       registerHerbstluftWMKeybindings();
     } else {
       registerNotionWMKeybindings();
@@ -7309,14 +7209,18 @@ ${pct}`;
   function registerAllKeybindings() {
     bindMasterKey("f12", MOD, () => togglePauseWindowManagement());
     bindMasterKey("f12", ALTMOD, () => toggleHotkeysPassthrough());
-    bindMasterKey("f11", MOD, () => {
-      if (STATE.wmPaused || STATE.hotkeysPassthrough) return;
-      switchWMModeAndReset("notionwm");
-    });
-    bindMasterKey("f11", ALTMOD, () => {
-      if (STATE.wmPaused || STATE.hotkeysPassthrough) return;
-      switchWMModeAndReset("herbstluftwm");
-    });
+    if (false) {
+      bindMasterKey("f11", MOD, () => {
+        if (STATE.wmPaused || STATE.hotkeysPassthrough) return;
+        switchWMModeAndReset("notionwm");
+      });
+    }
+    if (true) {
+      bindMasterKey("f11", ALTMOD, () => {
+        if (STATE.wmPaused || STATE.hotkeysPassthrough) return;
+        switchWMModeAndReset("herbstluftwm");
+      });
+    }
     registerModeKeybindings();
   }
 
@@ -7325,7 +7229,7 @@ ${pct}`;
     daemon: false,
     openAtLogin: false
   });
-  STATE.wmMode = loadSavedWMMode();
+  STATE.wmMode = false ? loadSavedWMMode() : "herbstluftwm";
   registerEvents();
   registerAllKeybindings();
   Timer.after(0.05, () => {

@@ -45,14 +45,14 @@ import type {
 } from './types/wm';
 
 export function loadSavedWMMode(): WMMode {
-  if (typeof Storage === 'undefined') return 'notionwm';
+  if (typeof Storage === 'undefined') return 'herbstluftwm';
   try {
     const val = Storage.get<string>(STORAGE_WM_MODE_KEY);
     if (val === 'herbstluftwm' || val === 'notionwm') {
       return val;
     }
   } catch (e) {}
-  return 'notionwm';
+  return 'herbstluftwm';
 }
 
 export function saveWMMode(mode: WMMode): void {

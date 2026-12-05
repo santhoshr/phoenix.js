@@ -997,6 +997,8 @@ function bindHelpKeys(includeSearchTriggers: boolean): void {
 }
 
 function activeHelpLines(): string[] {
+  if (__BUILD_WM_MODE__ === 'herbstluftwm') return HLWM_HELP_KEYBINDING_LINES;
+  if (__BUILD_WM_MODE__ === 'notionwm') return HELP_KEYBINDING_LINES;
   return STATE.wmMode === 'herbstluftwm' ? HLWM_HELP_KEYBINDING_LINES : HELP_KEYBINDING_LINES;
 }
 

@@ -72,7 +72,7 @@ export const STATE: WMState = {
   monitorLayoutMode: false,
   monitorLayoutKeys: [],
   wmPaused: false,
-  wmMode: 'notionwm',
+  wmMode: 'herbstluftwm',
   hotkeysPassthrough: false,
   managedKeys: [],
   masterKeys: [],

@@ -145,7 +145,7 @@ export function enterResizeMode(): void {
   };
 
   const resizeOrFloat = (dir: CardinalDirection, axis: SplitDirection, delta: number) => {
-    if (getFocusedFloatingWindow()) {
+    if (__BUILD_WM_MODE__ !== 'notionwm' && getFocusedFloatingWindow()) {
       hlwmResizeFloatingWindow(dir);
       return;
     }
@@ -164,7 +164,9 @@ export function enterResizeMode(): void {
   // Shift+Arrows / Shift+HJKL in Resize Mode snaps a Virtual Monitor or floating window to edges/corners
   const shiftVmOrFloat = (dir: CardinalDirection) => {
     if (snapFocusedVirtualMonitorBox(dir)) return;
-    hlwmShiftFloatingWindow(dir);
+    if (__BUILD_WM_MODE__ !== 'notionwm') {
+      hlwmShiftFloatingWindow(dir);
+    }
   };
   bindTemp('left', ['shift'], () => shiftVmOrFloat('left'));
   bindTemp('right', ['shift'], () => shiftVmOrFloat('right'));
@@ -186,7 +188,7 @@ export function enterResizeMode(): void {
   bindTemp('j', ['ctrl'], () => resizeFocusedVirtualMonitorBox('down'));
 
   bindTemp('=', [], () => {
-    if (resetFocusedFloatingWindow()) return;
+    if (__BUILD_WM_MODE__ !== 'notionwm' && resetFocusedFloatingWindow()) return;
     const ctx = getActiveTreeContext();
     let changed = false;
     const match = findNearestAncestorSplit(ctx.root, ctx.activeFrameId, null);

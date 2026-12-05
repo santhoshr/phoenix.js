@@ -102,24 +102,35 @@ export function syncExistingWindows(): void {
       }
       if (!h || seenWinHashes.has(h)) continue;
 
-      let wSpaces: Space[] | null = null;
+      // Skip non-normal/minimized windows before expensive w.spaces() IPC
+      let isNormalWin = false;
       try {
-        wSpaces = w.spaces();
-      } catch (e) {}
+        isNormalWin = w.isNormal() && !w.isMinimized();
+      } catch (e) {
+        continue;
+      }
+      if (!isNormalWin) continue;
 
-      let isOnFsSpace = false;
-      if (wSpaces && wSpaces.length > 0) {
-        for (const sp of wSpaces) {
-          const sh = Number(sp.hash());
-          if (fsSpaceByHash.has(sh)) {
-            recordFullScreenSpace(fsSpaceByHash.get(sh), w, screenByFsHash.get(sh));
-            isOnFsSpace = true;
+      let wSpaces: Space[] | null = null;
+      if (fsSpaceByHash.size > 0) {
+        try {
+          wSpaces = w.spaces();
+        } catch (e) {}
+
+        let isOnFsSpace = false;
+        if (wSpaces && wSpaces.length > 0) {
+          for (const sp of wSpaces) {
+            const sh = Number(sp.hash());
+            if (fsSpaceByHash.has(sh)) {
+              recordFullScreenSpace(fsSpaceByHash.get(sh), w, screenByFsHash.get(sh));
+              isOnFsSpace = true;
+            }
           }
         }
-      }
-      if (isOnFsSpace) {
-        seenWinHashes.add(h);
-        continue;
+        if (isOnFsSpace) {
+          seenWinHashes.add(h);
+          continue;
+        }
       }
 
       if (!isManageableWindow(w, false)) continue;
@@ -128,13 +139,15 @@ export function syncExistingWindows(): void {
       if (!scr) continue;
       const sid = scr.identifier();
       const targetDesktopSpace = curSpaceByScreen[sid];
-      if (
-        targetDesktopSpace &&
-        wSpaces &&
-        wSpaces.length > 0 &&
-        !wSpaces.some((s) => s.isEqual(targetDesktopSpace))
-      ) {
-        continue;
+      if (targetDesktopSpace) {
+        if (!wSpaces) {
+          try {
+            wSpaces = w.spaces();
+          } catch (e) {}
+        }
+        if (wSpaces && wSpaces.length > 0 && !wSpaces.some((s) => s.isEqual(targetDesktopSpace))) {
+          continue;
+        }
       }
 
       seenWinHashes.add(h);
@@ -171,7 +184,7 @@ export function syncExistingWindows(): void {
   }
 
   for (const scr of allScreens) {
-    applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: false });
+    applyLayout(scr, { forceResize: false, raiseAll: false, raiseActive: true, focusActive: false });
   }
 }
 

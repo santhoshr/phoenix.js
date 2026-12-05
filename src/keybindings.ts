@@ -491,7 +491,11 @@ function registerHerbstluftWMKeybindings(): void {
 export function registerModeKeybindings(): void {
   clearManagedKeys();
   registerSharedKeybindings();
-  if (STATE.wmMode === 'herbstluftwm') {
+  if (__BUILD_WM_MODE__ === 'herbstluftwm') {
+    registerHerbstluftWMKeybindings();
+  } else if (__BUILD_WM_MODE__ === 'notionwm') {
+    registerNotionWMKeybindings();
+  } else if (STATE.wmMode === 'herbstluftwm') {
     registerHerbstluftWMKeybindings();
   } else {
     registerNotionWMKeybindings();
@@ -505,14 +509,18 @@ export function registerAllKeybindings(): void {
   bindMasterKey('f12', ALTMOD, () => toggleHotkeysPassthrough());
 
   // --- WM Mode Switch & Reset: META+F11 -> NotionWM, ALTMETA+F11 -> herbstluftwm ---
-  bindMasterKey('f11', MOD, () => {
-    if (STATE.wmPaused || STATE.hotkeysPassthrough) return;
-    switchWMModeAndReset('notionwm');
-  });
-  bindMasterKey('f11', ALTMOD, () => {
-    if (STATE.wmPaused || STATE.hotkeysPassthrough) return;
-    switchWMModeAndReset('herbstluftwm');
-  });
+  if (__BUILD_WM_MODE__ === 'both' || __BUILD_WM_MODE__ === 'notionwm') {
+    bindMasterKey('f11', MOD, () => {
+      if (STATE.wmPaused || STATE.hotkeysPassthrough) return;
+      switchWMModeAndReset('notionwm');
+    });
+  }
+  if (__BUILD_WM_MODE__ === 'both' || __BUILD_WM_MODE__ === 'herbstluftwm') {
+    bindMasterKey('f11', ALTMOD, () => {
+      if (STATE.wmPaused || STATE.hotkeysPassthrough) return;
+      switchWMModeAndReset('herbstluftwm');
+    });
+  }
 
   registerModeKeybindings();
 }
