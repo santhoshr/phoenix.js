@@ -720,17 +720,18 @@
           const app = meta.win.app();
           if (!app) continue;
           const mw = app.mainWindow();
-          if (!mw || mw.isEqual(meta.win)) continue;
+          if (!mw) continue;
           const curRect = meta.win.frame();
           const mwRect = mw.frame();
           if (!curRect || !mwRect || !rectAlmostEqual(curRect, mwRect, 12)) continue;
           const mwHash = findExistingRegisteredHash(mw);
           if (mwHash && frame.tabs.includes(mwHash)) {
-            if (i === frame.activeTab) {
-              frame.activeTab = frame.tabs.indexOf(mwHash);
+            const mwIdx = frame.tabs.indexOf(mwHash);
+            if (frame.activeTab !== mwIdx) {
+              frame.activeTab = mwIdx;
               normalizeFrameTabsAndScroll(frame);
             }
-          } else {
+          } else if (!mw.isEqual(meta.win)) {
             meta.win = mw;
             meta.rawTitle = (mw.title() || "").trim();
             meta.title = safeWindowTitle(mw);
@@ -754,7 +755,7 @@
               loc.frame.activeTab = loc.tabIndex;
               normalizeFrameTabsAndScroll(loc.frame);
             }
-          } else if (loc.workspace.index === loc.screenState.activeWsIndex) {
+          } else if (getVisibleWorkspaceIndices(loc.screenState).has(loc.workspace.index)) {
             loc.workspace.activeFrameId = loc.frame.id;
             loc.frame.activeTab = loc.tabIndex;
             normalizeFrameTabsAndScroll(loc.frame);
@@ -4983,9 +4984,34 @@
       return;
     }
     const meta = STATE.windows[h];
+    const siblingTabHashes = [h];
+    if (meta && meta.pid) {
+      let baseRect = null;
+      try {
+        baseRect = win.frame();
+      } catch (e) {
+      }
+      if (baseRect) {
+        for (const hStr of Object.keys(STATE.windows)) {
+          const oh = Number(hStr);
+          if (oh === h) continue;
+          const ometa = STATE.windows[oh];
+          if (!ometa || !ometa.win || ometa.pid !== meta.pid) continue;
+          try {
+            const or = ometa.win.frame();
+            if (or && rectAlmostEqual(baseRect, or, 12)) {
+              siblingTabHashes.push(oh);
+            }
+          } catch (e) {
+          }
+        }
+      }
+    }
     if (STATE.pseudotiled.has(h)) {
-      STATE.pseudotiled.delete(h);
-      if (meta) meta.lastAppliedRect = null;
+      for (const sh of siblingTabHashes) {
+        STATE.pseudotiled.delete(sh);
+        if (STATE.windows[sh]) STATE.windows[sh].lastAppliedRect = null;
+      }
       applyLayout(ctx.screen, { forceResize: true, raiseActive: true, focusActive: true });
       notifyToast(`Pseudotile OFF: ${getWindowShortName(h).slice(0, 18)}`, 1.1);
       return;
@@ -5011,9 +5037,16 @@
           height: Math.max(140, targetH)
         };
       }
-      meta.lastAppliedRect = null;
+      for (const sh of siblingTabHashes) {
+        STATE.pseudotiled.add(sh);
+        if (STATE.windows[sh]) {
+          STATE.windows[sh].floatRect = { ...meta.floatRect };
+          STATE.windows[sh].lastAppliedRect = null;
+        }
+      }
+    } else {
+      STATE.pseudotiled.add(h);
     }
-    STATE.pseudotiled.add(h);
     applyLayout(ctx.screen, { forceResize: true, raiseActive: true, focusActive: true });
     notifyToast(`◰ Pseudotile ON: ${getWindowShortName(h).slice(0, 18)}`, 1.1);
   }

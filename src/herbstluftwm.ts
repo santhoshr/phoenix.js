@@ -21,6 +21,7 @@ import {
   findParentOfNode,
   getLeafFrames,
   normalizeFrameTabsAndScroll,
+  rectAlmostEqual,
 } from './tree';
 import { attachWindowToFrame, findWindowLocation, getWindowShortName, registerWindow } from './windows';
 import type { CardinalDirection, FrameLayoutAlgorithm, FrameNode, SplitNode } from './types/wm';
@@ -866,9 +867,34 @@ export function hlwmTogglePseudotile(): void {
   }
 
   const meta = STATE.windows[h];
+  // Collect sibling native tabs in the same NSWindowTabGroup (same PID + same live frame)
+  const siblingTabHashes: number[] = [h];
+  if (meta && meta.pid) {
+    let baseRect: Rectangle | null = null;
+    try {
+      baseRect = win.frame();
+    } catch (e) {}
+    if (baseRect) {
+      for (const hStr of Object.keys(STATE.windows)) {
+        const oh = Number(hStr);
+        if (oh === h) continue;
+        const ometa = STATE.windows[oh];
+        if (!ometa || !ometa.win || ometa.pid !== meta.pid) continue;
+        try {
+          const or = ometa.win.frame();
+          if (or && rectAlmostEqual(baseRect, or, 12)) {
+            siblingTabHashes.push(oh);
+          }
+        } catch (e) {}
+      }
+    }
+  }
+
   if (STATE.pseudotiled.has(h)) {
-    STATE.pseudotiled.delete(h);
-    if (meta) meta.lastAppliedRect = null;
+    for (const sh of siblingTabHashes) {
+      STATE.pseudotiled.delete(sh);
+      if (STATE.windows[sh]) STATE.windows[sh].lastAppliedRect = null;
+    }
     applyLayout(ctx.screen, { forceResize: true, raiseActive: true, focusActive: true });
     notifyToast(`Pseudotile OFF: ${getWindowShortName(h).slice(0, 18)}`, 1.1);
     return;
@@ -896,10 +922,17 @@ export function hlwmTogglePseudotile(): void {
         height: Math.max(140, targetH),
       };
     }
-    meta.lastAppliedRect = null;
+    for (const sh of siblingTabHashes) {
+      STATE.pseudotiled.add(sh);
+      if (STATE.windows[sh]) {
+        STATE.windows[sh].floatRect = { ...meta.floatRect };
+        STATE.windows[sh].lastAppliedRect = null;
+      }
+    }
+  } else {
+    STATE.pseudotiled.add(h);
   }
 
-  STATE.pseudotiled.add(h);
   applyLayout(ctx.screen, { forceResize: true, raiseActive: true, focusActive: true });
   notifyToast(`◰ Pseudotile ON: ${getWindowShortName(h).slice(0, 18)}`, 1.1);
 }

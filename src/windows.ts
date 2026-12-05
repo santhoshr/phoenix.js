@@ -1,5 +1,5 @@
 import { CONFIG } from './config';
-import { STATE } from './state';
+import { STATE, getVisibleWorkspaceIndices } from './state';
 import { getLeafFrames, normalizeFrameTabsAndScroll, rectAlmostEqual } from './tree';
 import type { FrameNode, WindowLocation } from './types/wm';
 
@@ -288,7 +288,7 @@ export function syncNativeTabsInFrames(frames: FrameNode[]): void {
         const app = meta.win.app();
         if (!app) continue;
         const mw = app.mainWindow();
-        if (!mw || mw.isEqual(meta.win)) continue;
+        if (!mw) continue;
         const curRect = meta.win.frame();
         const mwRect = mw.frame();
         if (!curRect || !mwRect || !rectAlmostEqual(curRect, mwRect, 12)) continue;
@@ -296,11 +296,12 @@ export function syncNativeTabsInFrames(frames: FrameNode[]): void {
         // `mw` is the currently selected native tab in the same NSWindowTabGroup!
         const mwHash = findExistingRegisteredHash(mw);
         if (mwHash && frame.tabs.includes(mwHash)) {
-          if (i === frame.activeTab) {
-            frame.activeTab = frame.tabs.indexOf(mwHash);
+          const mwIdx = frame.tabs.indexOf(mwHash);
+          if (frame.activeTab !== mwIdx) {
+            frame.activeTab = mwIdx;
             normalizeFrameTabsAndScroll(frame);
           }
-        } else {
+        } else if (!mw.isEqual(meta.win)) {
           // Replace the stale tab AXWindow handle with the currently active native tab
           meta.win = mw;
           meta.rawTitle = (mw.title() || '').trim();
@@ -325,7 +326,7 @@ export function syncActiveTabFromFocusedWindow(): void {
             loc.frame.activeTab = loc.tabIndex;
             normalizeFrameTabsAndScroll(loc.frame);
           }
-        } else if (loc.workspace.index === loc.screenState.activeWsIndex) {
+        } else if (getVisibleWorkspaceIndices(loc.screenState).has(loc.workspace.index)) {
           loc.workspace.activeFrameId = loc.frame.id;
           loc.frame.activeTab = loc.tabIndex;
           normalizeFrameTabsAndScroll(loc.frame);
