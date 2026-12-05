@@ -1,20 +1,46 @@
-import { ALTMETA_LABEL, CONFIG, META_LABEL } from './config';
+import { ALTMETA_LABEL, CONFIG, META_LABEL, OFFSCREEN_ORIGIN } from './config';
 import {
   getFocusedFloatingWindow,
   hlwmResizeFloatingWindow,
   hlwmShiftFloatingWindow,
   resetFocusedFloatingWindow,
 } from './herbstluftwm';
-import { notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
+import { buildAsciiSplitMap, notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
 import { applyLayout } from './layout';
 import { closeHelpOverlay } from './prompts';
-import { STATE, getActiveTreeContext } from './state';
-import { findNearestAncestorSplit } from './tree';
 import {
+  STATE,
+  currentScreen,
+  getActiveTreeContext,
+  getScreenState,
+  getVisibleWorkspaceIndices,
+} from './state';
+import { findNearestAncestorSplit, getLeafFrames } from './tree';
+import {
+  PHYSICAL_MONITOR_NODE_ID,
+  commitMonitorDraft,
+  createMonitorDraft,
+  draftCycleSelection,
+  draftEqualizeAll,
+  draftExplode,
+  draftFloatSelected,
+  draftFocusDirection,
+  draftRemoveSelected,
+  draftResetSplit,
+  draftResetToPhysicalOnly,
+  draftResize,
+  draftSplit,
+  draftSwapDirection,
+  draftTogglePinSelected,
+  isDraftNewId,
   resizeFocusedVirtualMonitorBox,
   snapFocusedVirtualMonitorBox,
 } from './virtualMonitors';
+import type { MonitorLayoutDraft } from './virtualMonitors';
 import type { CardinalDirection, SplitDirection } from './types/wm';
+
+let activeMonitorDraft: MonitorLayoutDraft | null = null;
+let monitorDesignerModal: Modal | null = null;
 
 /**
  * Unregisters (kh.disable()) all managed Alt+ / Alt+Shift+ hotkeys from Carbon whenever
@@ -25,6 +51,9 @@ export function syncManagedHotkeysRegistration(): void {
   const shouldDisable = STATE.wmPaused || STATE.hotkeysPassthrough;
   if (shouldDisable && STATE.resizeMode) {
     exitResizeMode();
+  }
+  if (shouldDisable && STATE.monitorLayoutMode) {
+    exitMonitorLayoutMode();
   }
   if (shouldDisable && STATE.helpOpen) {
     closeHelpOverlay();
@@ -102,6 +131,9 @@ export function adjustSplitOrScratchpad(axis: SplitDirection, delta: number): vo
 }
 
 export function enterResizeMode(): void {
+  if (STATE.monitorLayoutMode) {
+    exitMonitorLayoutMode();
+  }
   if (STATE.resizeMode) {
     exitResizeMode();
     return;
@@ -195,4 +227,203 @@ export function exitResizeMode(): void {
   STATE.resizeKeys = [];
   STATE.resizeMode = false;
   renderPersistentHUD();
+}
+
+function closeMonitorDesignerModal(): void {
+  if (monitorDesignerModal) {
+    try {
+      monitorDesignerModal.origin = OFFSCREEN_ORIGIN;
+      monitorDesignerModal.close();
+    } catch (e) {}
+    monitorDesignerModal = null;
+  }
+}
+
+function renderMonitorDesignerHUD(scr?: Screen, statusNote?: string | null): void {
+  const targetScr = scr || currentScreen();
+  const ss = getScreenState(targetScr);
+  if (!targetScr || !ss || !activeMonitorDraft) return;
+
+  const draft = activeMonitorDraft;
+  const unitBounds: Rectangle = { x: 0, y: 0, width: 1000, height: 1000 };
+  const leaves = getLeafFrames(draft.root);
+  const newCount = leaves.filter((l) => isDraftNewId(l.id)).length;
+  const tiledLeafIds = new Set(leaves.map((l) => l.id));
+  const overlappingVms = ss.virtualMonitors.filter(
+    (v) => v.visible && !tiledLeafIds.has(v.id) && !draft.removedVmIds.has(v.id)
+  );
+  const freeWsCount = Math.max(
+    0,
+    ss.workspaces.length - getVisibleWorkspaceIndices(ss).size + draft.removedVmIds.size - newCount
+  );
+
+  const map = buildAsciiSplitMap(
+    draft.root,
+    draft.selectedId,
+    unitBounds,
+    (f, isFocused, rect) => {
+      const star = isFocused ? '*' : '';
+      const pin = draft.pinnedIds.has(f.id) ? '📌' : '';
+      const pct = `${Math.round(rect.width / 10)}×${Math.round(rect.height / 10)}%`;
+      if (f.id === PHYSICAL_MONITOR_NODE_ID) {
+        const wsName = ss.workspaces[ss.activeWsIndex]?.name || `WS ${ss.activeWsIndex + 1}`;
+        return `${star}Physical\n${wsName}\n${pct}`;
+      }
+      if (isDraftNewId(f.id)) {
+        return `${star}${pin}+${f.id}\n(new VM)\n${pct}`;
+      }
+      const vm = ss.virtualMonitors.find((v) => v.id === f.id);
+      const vmName = vm ? vm.name : f.id;
+      const wsName = vm ? ss.workspaces[vm.wsIndex]?.name || `WS ${vm.wsIndex + 1}` : '';
+      return `${star}${pin}${vmName}\n${wsName}\n${pct}`;
+    },
+    64,
+    18
+  );
+
+  const statusParts = [
+    `Tiles: ${leaves.length}`,
+    newCount > 0 ? `Pending: +${newCount} VM` : 'Pending: none',
+    `Free WS: ${freeWsCount}`,
+  ];
+  if (overlappingVms.length > 0) {
+    statusParts.push(`Overlapping (untouched): ${overlappingVms.map((v) => v.name).join(', ')}`);
+  }
+
+  const lines: string[] = [
+    '─── ◫ Monitor Layout Designer (DRAFT — Enter: Apply │ Esc: Cancel) ───',
+    statusNote ? `⚠ ${statusNote}` : statusParts.join('  │  '),
+    map,
+    '  u : H-Split  │  o : V-Split  │  Ctrl+Space : Explode  │  r : Remove',
+    '  HJKL / Arr : Focus  │  Shift+HJKL : Swap  │  Ctrl+HJKL : Resize  │  = : 50/50',
+    '  p : Pin VM  │  f : Float VM  │  0 : Reset  │  Enter : Apply  │  Esc : Cancel',
+  ];
+
+  const text = lines.join('\n');
+  if (!monitorDesignerModal) {
+    const m = new Modal();
+    m.appearance = 'dark';
+    m.font = CONFIG.HUD_FONT;
+    m.weight = 14;
+    m.duration = 0;
+    m.animationDuration = 0;
+    m.hasShadow = true;
+    m.textAlignment = 'left';
+    m.text = text;
+    const mf = m.frame();
+    const vf = targetScr.visibleFrame();
+    m.origin = {
+      x: Math.round(vf.x + (vf.width - mf.width) / 2),
+      y: Math.round(vf.y + (vf.height - mf.height) / 2),
+    };
+    m.show();
+    monitorDesignerModal = m;
+  } else {
+    monitorDesignerModal.text = text;
+    const mf = monitorDesignerModal.frame();
+    const vf = targetScr.visibleFrame();
+    monitorDesignerModal.origin = {
+      x: Math.round(vf.x + (vf.width - mf.width) / 2),
+      y: Math.round(vf.y + (vf.height - mf.height) / 2),
+    };
+  }
+}
+
+export function enterMonitorLayoutMode(): void {
+  if (STATE.resizeMode) {
+    exitResizeMode();
+  }
+  if (STATE.monitorLayoutMode) {
+    // Pressing CTRL+META+F8 again cancels without applying
+    exitMonitorLayoutMode(false);
+    return;
+  }
+
+  const scr = currentScreen();
+  const ss = getScreenState(scr);
+  if (!scr || !ss) return;
+
+  activeMonitorDraft = createMonitorDraft(ss);
+  STATE.monitorLayoutMode = true;
+
+  const bindTemp = (key: string, mods: ModifierKey[], fn: () => void) => {
+    const id = Key.on(key, mods, fn);
+    if (id) STATE.monitorLayoutKeys.push(id);
+  };
+
+  const runDraft = (fn: (d: MonitorLayoutDraft) => string | boolean | null | void) => {
+    if (!activeMonitorDraft) return;
+    const res = fn(activeMonitorDraft);
+    renderMonitorDesignerHUD(scr, typeof res === 'string' ? res : null);
+  };
+
+  // Focus draft tiles (hlwm: h/j/k/l, Arrows, Tab)
+  bindTemp('h', [], () => runDraft((d) => draftFocusDirection(d, 'left')));
+  bindTemp('j', [], () => runDraft((d) => draftFocusDirection(d, 'down')));
+  bindTemp('k', [], () => runDraft((d) => draftFocusDirection(d, 'up')));
+  bindTemp('l', [], () => runDraft((d) => draftFocusDirection(d, 'right')));
+  bindTemp('left', [], () => runDraft((d) => draftFocusDirection(d, 'left')));
+  bindTemp('down', [], () => runDraft((d) => draftFocusDirection(d, 'down')));
+  bindTemp('up', [], () => runDraft((d) => draftFocusDirection(d, 'up')));
+  bindTemp('right', [], () => runDraft((d) => draftFocusDirection(d, 'right')));
+  bindTemp('tab', [], () => runDraft((d) => draftCycleSelection(d, 1)));
+  bindTemp('tab', ['shift'], () => runDraft((d) => draftCycleSelection(d, -1)));
+
+  // Swap draft tiles (hlwm: Shift+h/j/k/l, Shift+Arrows)
+  bindTemp('h', ['shift'], () => runDraft((d) => draftSwapDirection(d, 'left')));
+  bindTemp('j', ['shift'], () => runDraft((d) => draftSwapDirection(d, 'down')));
+  bindTemp('k', ['shift'], () => runDraft((d) => draftSwapDirection(d, 'up')));
+  bindTemp('l', ['shift'], () => runDraft((d) => draftSwapDirection(d, 'right')));
+  bindTemp('left', ['shift'], () => runDraft((d) => draftSwapDirection(d, 'left')));
+  bindTemp('down', ['shift'], () => runDraft((d) => draftSwapDirection(d, 'down')));
+  bindTemp('up', ['shift'], () => runDraft((d) => draftSwapDirection(d, 'up')));
+  bindTemp('right', ['shift'], () => runDraft((d) => draftSwapDirection(d, 'right')));
+
+  // Resize draft split boundaries (hlwm: Ctrl+h/j/k/l, Ctrl+Arrows, = 50/50)
+  bindTemp('h', ['ctrl'], () => runDraft((d) => draftResize(d, 'left')));
+  bindTemp('j', ['ctrl'], () => runDraft((d) => draftResize(d, 'down')));
+  bindTemp('k', ['ctrl'], () => runDraft((d) => draftResize(d, 'up')));
+  bindTemp('l', ['ctrl'], () => runDraft((d) => draftResize(d, 'right')));
+  bindTemp('left', ['ctrl'], () => runDraft((d) => draftResize(d, 'left')));
+  bindTemp('down', ['ctrl'], () => runDraft((d) => draftResize(d, 'down')));
+  bindTemp('up', ['ctrl'], () => runDraft((d) => draftResize(d, 'up')));
+  bindTemp('right', ['ctrl'], () => runDraft((d) => draftResize(d, 'right')));
+  bindTemp('=', [], () => runDraft((d) => draftResetSplit(d)));
+  bindTemp('=', ['shift'], () => runDraft((d) => draftEqualizeAll(d)));
+
+  // Split, Explode, Remove (hlwm: u=bottom, o=right, Ctrl+Space=explode, r=remove)
+  bindTemp('u', [], () => runDraft((d) => draftSplit(d, 'h')));
+  bindTemp('o', [], () => runDraft((d) => draftSplit(d, 'v')));
+  bindTemp('space', ['ctrl'], () => runDraft((d) => draftExplode(d)));
+  bindTemp('r', [], () => runDraft((d) => draftRemoveSelected(d)));
+  bindTemp('p', [], () => runDraft((d) => draftTogglePinSelected(d)));
+  bindTemp('f', [], () => runDraft((d) => draftFloatSelected(d)));
+  bindTemp('0', [], () => runDraft((d) => draftResetToPhysicalOnly(d)));
+
+  // Cancel vs Commit
+  bindTemp('escape', [], () => exitMonitorLayoutMode(false));
+  bindTemp('return', [], () => exitMonitorLayoutMode(true));
+  bindTemp('keypadEnter', [], () => exitMonitorLayoutMode(true));
+
+  renderPersistentHUD(scr);
+  renderMonitorDesignerHUD(scr);
+}
+
+export function exitMonitorLayoutMode(applyChanges = false): void {
+  const scr = currentScreen();
+  const draftToCommit = applyChanges ? activeMonitorDraft : null;
+
+  for (const id of STATE.monitorLayoutKeys) {
+    Key.off(id);
+  }
+  STATE.monitorLayoutKeys = [];
+  STATE.monitorLayoutMode = false;
+  activeMonitorDraft = null;
+  closeMonitorDesignerModal();
+
+  if (draftToCommit) {
+    commitMonitorDraft(draftToCommit, scr);
+  } else {
+    renderPersistentHUD(scr);
+  }
 }

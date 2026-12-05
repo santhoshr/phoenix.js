@@ -451,7 +451,8 @@ export function switchToWorkspace(index: number): void {
     }
   }
 
-  // If focused inside a Virtual Monitor, switch THAT Virtual Monitor's workspace (swapping if shown elsewhere)
+  // If focused inside a Virtual Monitor, switch THAT Virtual Monitor's workspace
+  // (or move focus instead of swapping whenever a pinned VM is involved)
   const focusedVm = !fromFullScreen ? getFocusedVirtualMonitor(ss) : null;
   if (focusedVm) {
     if (index === focusedVm.wsIndex) return;
@@ -459,6 +460,37 @@ export function switchToWorkspace(index: number): void {
     const otherVm = ss.virtualMonitors.find(
       (v) => v.visible && v.id !== focusedVm.id && v.wsIndex === index
     );
+
+    if (otherVm && otherVm.pinned) {
+      // Target workspace is held by a pinned VM: move focus to it without swapping
+      ss.activeVirtualMonitorId = otherVm.id;
+      ss.lastVirtualMonitorId = otherVm.id;
+      ss.scratchpad.focused = false;
+      STATE.scratchpadReturnFs = null;
+      STATE.helpReturnFs = null;
+      applyLayout(scr, { forceResize: false, raiseAll: true, raiseActive: true, focusActive: true });
+      return;
+    }
+
+    if (focusedVm.pinned) {
+      // Current VM is pinned: never swap/replace its workspace; move focus to target monitor/Physical
+      if (otherVm) {
+        ss.activeVirtualMonitorId = otherVm.id;
+        ss.lastVirtualMonitorId = otherVm.id;
+      } else if (ss.activeWsIndex === index) {
+        ss.activeVirtualMonitorId = null;
+      } else {
+        ss.prevWsIndex = ss.activeWsIndex;
+        ss.activeWsIndex = index;
+        ss.activeVirtualMonitorId = null;
+      }
+      ss.scratchpad.focused = false;
+      STATE.scratchpadReturnFs = null;
+      STATE.helpReturnFs = null;
+      applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+      return;
+    }
+
     if (ss.activeWsIndex === index) {
       // Swap with physical monitor (no mirroring)
       ss.activeWsIndex = oldVmWs;
@@ -485,9 +517,18 @@ export function switchToWorkspace(index: number): void {
     }
   }
 
-  // No mirroring: if targetIndex is currently shown on a visible Virtual Monitor, swap tags with it
+  // No mirroring: if targetIndex is on a visible VM, move focus if pinned; otherwise swap tags
   const conflictVm = ss.virtualMonitors.find((v) => v.visible && v.wsIndex === targetIndex);
   if (conflictVm && targetIndex !== ss.activeWsIndex) {
+    if (conflictVm.pinned) {
+      ss.activeVirtualMonitorId = conflictVm.id;
+      ss.lastVirtualMonitorId = conflictVm.id;
+      ss.scratchpad.focused = false;
+      STATE.scratchpadReturnFs = null;
+      STATE.helpReturnFs = null;
+      applyLayout(scr, { forceResize: false, raiseAll: true, raiseActive: true, focusActive: true });
+      return;
+    }
     conflictVm.wsIndex = ss.activeWsIndex;
   }
 

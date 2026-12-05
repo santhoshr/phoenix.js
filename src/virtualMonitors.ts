@@ -8,8 +8,133 @@ import {
   getVisibleWorkspaceIndices,
   nextNodeId,
 } from './state';
-import { getLeafFrames } from './tree';
-import type { CardinalDirection, ScratchpadBox, ScreenState, VirtualMonitor } from './types/wm';
+import {
+  computeFrameRects,
+  findFrameById,
+  findNearestAncestorSplit,
+  getLeafFrames,
+} from './tree';
+import type {
+  CardinalDirection,
+  FrameNode,
+  LayoutNode,
+  ScratchpadBox,
+  ScreenState,
+  SplitDirection,
+  SplitNode,
+  VirtualMonitor,
+} from './types/wm';
+import { CONFIG } from './config';
+
+export const PHYSICAL_MONITOR_NODE_ID = 'physical';
+
+function createMonitorLeaf(monitorId: string): FrameNode {
+  return {
+    id: monitorId,
+    type: 'frame',
+    tabs: [],
+    activeTab: 0,
+    tabScrollOffset: 0,
+    maxH: false,
+    maxV: false,
+    layout: 'max',
+  };
+}
+
+function replaceNodeInTree(node: LayoutNode, targetId: string, replacement: LayoutNode): LayoutNode {
+  if (node.id === targetId) return replacement;
+  if (node.type === 'frame') return node;
+  return {
+    ...node,
+    first: replaceNodeInTree(node.first, targetId, replacement),
+    second: replaceNodeInTree(node.second, targetId, replacement),
+  };
+}
+
+function removeLeafIdFromTree(node: LayoutNode | null, targetId: string): LayoutNode | null {
+  if (!node) return null;
+  if (node.type === 'frame') {
+    return node.id === targetId ? null : node;
+  }
+  const left = removeLeafIdFromTree(node.first, targetId);
+  const right = removeLeafIdFromTree(node.second, targetId);
+  if (!left && !right) return null;
+  if (!left) return right;
+  if (!right) return left;
+  return { ...node, first: left, second: right };
+}
+
+export function getActiveMonitorNodeId(ss: ScreenState): string {
+  const vm = getFocusedVirtualMonitor(ss);
+  return vm ? vm.id : PHYSICAL_MONITOR_NODE_ID;
+}
+
+export function syncMonitorBoxesFromTree(ss: ScreenState): void {
+  if (!ss.monitorTree) return;
+
+  const visibleVmIds = new Set(ss.virtualMonitors.filter((v) => v.visible).map((v) => v.id));
+  let tree: LayoutNode | null = ss.monitorTree;
+  for (const leaf of getLeafFrames(tree)) {
+    if (leaf.id !== PHYSICAL_MONITOR_NODE_ID && !visibleVmIds.has(leaf.id)) {
+      tree = removeLeafIdFromTree(tree, leaf.id);
+    }
+  }
+
+  if (!tree || (tree.type === 'frame' && tree.id === PHYSICAL_MONITOR_NODE_ID)) {
+    ss.monitorTree = null;
+    ss.physicalBox = null;
+    return;
+  }
+
+  ss.monitorTree = tree;
+  const unitBounds: Rectangle = { x: 0, y: 0, width: 1000, height: 1000 };
+  const rects = computeFrameRects(tree, unitBounds, 0);
+
+  const physRect = rects[PHYSICAL_MONITOR_NODE_ID];
+  if (physRect) {
+    ss.physicalBox = {
+      x: physRect.x / 1000,
+      y: physRect.y / 1000,
+      w: physRect.width / 1000,
+      h: physRect.height / 1000,
+    };
+  }
+
+  for (const vm of ss.virtualMonitors) {
+    const r = rects[vm.id];
+    if (r) {
+      vm.box = {
+        x: r.x / 1000,
+        y: r.y / 1000,
+        w: r.width / 1000,
+        h: r.height / 1000,
+      };
+    }
+  }
+}
+
+export function ensureMonitorTree(ss: ScreenState): LayoutNode {
+  if (ss.monitorTree) {
+    syncMonitorBoxesFromTree(ss);
+    if (ss.monitorTree) return ss.monitorTree;
+  }
+
+  let root: LayoutNode = createMonitorLeaf(PHYSICAL_MONITOR_NODE_ID);
+  const visibleVms = ss.virtualMonitors.filter((v) => v.visible);
+  for (const vm of visibleVms) {
+    root = {
+      id: nextNodeId('MS'),
+      type: 'split',
+      dir: 'v',
+      ratio: 0.5,
+      first: root,
+      second: createMonitorLeaf(vm.id),
+    };
+  }
+  ss.monitorTree = root;
+  syncMonitorBoxesFromTree(ss);
+  return ss.monitorTree || root;
+}
 
 function clampBox(box: ScratchpadBox): ScratchpadBox {
   const w = Math.min(1, Math.max(0.2, box.w));
@@ -56,7 +181,10 @@ function cleanupPhysicalBoxIfNoVisibleVMs(ss: ScreenState): void {
   const hasVisible = ss.virtualMonitors.some((v) => v.visible);
   if (!hasVisible) {
     ss.physicalBox = null;
+    ss.monitorTree = null;
     ss.activeVirtualMonitorId = null;
+  } else if (ss.monitorTree) {
+    syncMonitorBoxesFromTree(ss);
   }
 }
 
@@ -292,113 +420,6 @@ export function renameVirtualMonitor(vm: VirtualMonitor, newName: string, scr?: 
   notifyToast(`Renamed virtual monitor → ${vm.name}`, 1.2);
 }
 
-/**
- * Non-overlapping edge-to-edge tiling across Physical Monitor + all visible Virtual Monitors.
- * Direction specifies where VMs are placed relative to the Physical Monitor:
- * - 'right'  (default 'h'): Physical left,  VMs right  (weights left-to-right: [Physical, VM1, ...])
- * - 'left'                : VMs left,       Physical right (weights left-to-right: [VM1, ..., Physical])
- * - 'bottom' (default 'v'): Physical top,   VMs bottom (weights top-to-bottom: [Physical, VM1, ...])
- * - 'top'                 : VMs top,        Physical bottom (weights top-to-bottom: [VM1, ..., Physical])
- */
-export function tileMonitorsNonOverlapping(
-  direction: 'left' | 'right' | 'top' | 'bottom',
-  customWeights?: number[]
-): void {
-  const scr = currentScreen();
-  const ss = getScreenState(scr);
-  if (!scr || !ss) return;
-
-  const visibleVms = ss.virtualMonitors.filter((v) => v.visible);
-  if (visibleVms.length === 0) {
-    ss.physicalBox = null;
-    notifyToast('No visible Virtual Monitors to tile', 1.3);
-    return;
-  }
-
-  const totalCount = 1 + visibleVms.length;
-  let weights: number[];
-  if (customWeights && customWeights.length === totalCount && customWeights.every((n) => n > 0)) {
-    const sum = customWeights.reduce((a, b) => a + b, 0);
-    weights = customWeights.map((w) => w / sum);
-  } else {
-    weights = Array.from({ length: totalCount }, () => 1 / totalCount);
-  }
-
-  const isHorizontal = direction === 'left' || direction === 'right';
-  const vmsFirst = direction === 'left' || direction === 'top';
-  // Visual order of slots (left->right or top->bottom): either [VMs..., Physical] or [Physical, VMs...]
-  const slots: Array<{ type: 'physical' } | { type: 'vm'; vm: VirtualMonitor }> = vmsFirst
-    ? [...visibleVms.map((vm) => ({ type: 'vm' as const, vm })), { type: 'physical' as const }]
-    : [{ type: 'physical' as const }, ...visibleVms.map((vm) => ({ type: 'vm' as const, vm }))];
-
-  let cursor = 0;
-  for (let i = 0; i < slots.length; i++) {
-    const size = i === slots.length - 1 ? Math.max(0.1, 1 - cursor) : weights[i];
-    const box: ScratchpadBox = isHorizontal
-      ? { x: cursor, y: 0, w: size, h: 1 }
-      : { x: 0, y: cursor, w: 1, h: size };
-    const slot = slots[i];
-    if (slot.type === 'physical') {
-      ss.physicalBox = box;
-    } else {
-      slot.vm.box = box;
-    }
-    cursor += size;
-  }
-
-  invalidateAllWindowRects(ss);
-  applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
-  const pctLabel = weights.map((w) => Math.round(w * 100)).join('|');
-  notifyToast(`Tiled ${totalCount} monitors (VM ${direction}: ${pctLabel}) — zero overlap`, 1.4);
-}
-
-/**
- * Tiles ONLY the visible Virtual Monitors edge-to-edge across 100% of the screen.
- */
-export function tileVirtualMonitorsOnly(axis: 'h' | 'v'): void {
-  const scr = currentScreen();
-  const ss = getScreenState(scr);
-  if (!scr || !ss) return;
-
-  const visibleVms = ss.virtualMonitors.filter((v) => v.visible);
-  if (visibleVms.length === 0) {
-    notifyToast('No visible Virtual Monitors to tile', 1.3);
-    return;
-  }
-
-  ss.physicalBox = null;
-  const n = visibleVms.length;
-  for (let i = 0; i < n; i++) {
-    if (axis === 'h') {
-      visibleVms[i].box = { x: i / n, y: 0, w: 1 / n, h: 1 };
-    } else {
-      visibleVms[i].box = { x: 0, y: i / n, w: 1, h: 1 / n };
-    }
-  }
-  if (!getFocusedVirtualMonitor(ss)) {
-    ss.activeVirtualMonitorId = visibleVms[0].id;
-    ss.lastVirtualMonitorId = visibleVms[0].id;
-  }
-
-  invalidateAllWindowRects(ss);
-  applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
-  notifyToast(`Tiled ${n} Virtual Monitor${n > 1 ? 's' : ''} edge-to-edge`, 1.3);
-}
-
-export function resetMonitorsToOverlap(): void {
-  const scr = currentScreen();
-  const ss = getScreenState(scr);
-  if (!scr || !ss) return;
-
-  ss.physicalBox = null;
-  ss.virtualMonitors.forEach((vm, idx) => {
-    vm.box = nextDefaultVmBox(idx);
-  });
-  invalidateAllWindowRects(ss);
-  applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
-  notifyToast('Reset monitors to overlapping overlay layout', 1.3);
-}
-
 export function setVirtualMonitorSize(vm: VirtualMonitor, wPct: number, hPct?: number): void {
   const scr = currentScreen();
   const ss = getScreenState(scr);
@@ -423,25 +444,6 @@ export function setVirtualMonitorPosition(vm: VirtualMonitor, xPct: number, yPct
   invalidateAllWindowRects(ss);
   applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
   notifyToast(`Moved ${vm.name} → (${Math.round(vm.box.x * 100)}%, ${Math.round(vm.box.y * 100)}%)`, 1.2);
-}
-
-export function snapVirtualMonitorPreset(
-  vm: VirtualMonitor,
-  preset: 'left' | 'right' | 'top' | 'bottom' | 'center'
-): void {
-  const scr = currentScreen();
-  const ss = getScreenState(scr);
-  if (!scr || !ss) return;
-
-  if (preset === 'left') vm.box = { x: 0, y: 0, w: 0.5, h: 1 };
-  else if (preset === 'right') vm.box = { x: 0.5, y: 0, w: 0.5, h: 1 };
-  else if (preset === 'top') vm.box = { x: 0, y: 0, w: 1, h: 0.5 };
-  else if (preset === 'bottom') vm.box = { x: 0, y: 0.5, w: 1, h: 0.5 };
-  else vm.box = { x: 0.14, y: 0.14, w: 0.72, h: 0.72 };
-
-  invalidateAllWindowRects(ss);
-  applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
-  notifyToast(`Snapped ${vm.name} → ${preset}`, 1.1);
 }
 
 export function snapFocusedVirtualMonitorBox(dir: CardinalDirection): boolean {
@@ -514,4 +516,541 @@ export function cycleVirtualMonitorsOnScreen(delta: number): boolean {
     }
   }
   return true;
+}
+
+function findNeighborMonitorLeaf(
+  root: LayoutNode,
+  currentId: string,
+  dir: CardinalDirection
+): FrameNode | null {
+  const unitBounds: Rectangle = { x: 0, y: 0, width: 1000, height: 1000 };
+  const rects = computeFrameRects(root, unitBounds, 0);
+  const curRect = rects[currentId];
+  if (!curRect) return null;
+
+  const curCx = curRect.x + curRect.width / 2;
+  const curCy = curRect.y + curRect.height / 2;
+  const leaves = getLeafFrames(root);
+
+  let best: FrameNode | null = null;
+  let bestScore = Infinity;
+
+  for (const leaf of leaves) {
+    if (leaf.id === currentId) continue;
+    const r = rects[leaf.id];
+    if (!r) continue;
+
+    const rCx = r.x + r.width / 2;
+    const rCy = r.y + r.height / 2;
+    let primaryDist = -1;
+    let overlap = 0;
+
+    if (dir === 'left' && rCx < curCx - 1) {
+      primaryDist = Math.max(0, curRect.x - (r.x + r.width));
+      overlap = Math.min(curRect.y + curRect.height, r.y + r.height) - Math.max(curRect.y, r.y);
+    } else if (dir === 'right' && rCx > curCx + 1) {
+      primaryDist = Math.max(0, r.x - (curRect.x + curRect.width));
+      overlap = Math.min(curRect.y + curRect.height, r.y + r.height) - Math.max(curRect.y, r.y);
+    } else if (dir === 'up' && rCy < curCy - 1) {
+      primaryDist = Math.max(0, curRect.y - (r.y + r.height));
+      overlap = Math.min(curRect.x + curRect.width, r.x + r.width) - Math.max(curRect.x, r.x);
+    } else if (dir === 'down' && rCy > curCy + 1) {
+      primaryDist = Math.max(0, r.y - (curRect.y + curRect.height));
+      overlap = Math.min(curRect.x + curRect.width, r.x + r.width) - Math.max(curRect.x, r.x);
+    }
+
+    if (primaryDist < 0) continue;
+    const perpPenalty = overlap > 0 ? 0 : 10000;
+    const centerDist = Math.hypot(rCx - curCx, rCy - curCy);
+    const score = perpPenalty + primaryDist * 10 + centerDist;
+    if (score < bestScore) {
+      bestScore = score;
+      best = leaf;
+    }
+  }
+
+  return best;
+}
+
+export function monitorTreeFocusDirection(dir: CardinalDirection): void {
+  const scr = currentScreen();
+  const ss = getScreenState(scr);
+  if (!scr || !ss) return;
+
+  const root = ensureMonitorTree(ss);
+  const curId = getActiveMonitorNodeId(ss);
+  const neighbor = findNeighborMonitorLeaf(root, curId, dir);
+  if (!neighbor) return;
+
+  if (neighbor.id === PHYSICAL_MONITOR_NODE_ID) {
+    focusPhysicalMonitor(scr);
+    notifyToast(`Monitor: Physical (${ss.workspaces[ss.activeWsIndex].name})`, 1.0);
+  } else {
+    const vm = ss.virtualMonitors.find((v) => v.id === neighbor.id);
+    if (vm) {
+      focusVirtualMonitor(vm, scr);
+      notifyToast(`Monitor: ${vm.name} (${ss.workspaces[vm.wsIndex].name})`, 1.0);
+    }
+  }
+}
+
+export function monitorTreeSwapDirection(dir: CardinalDirection): void {
+  const scr = currentScreen();
+  const ss = getScreenState(scr);
+  if (!scr || !ss) return;
+
+  const root = ensureMonitorTree(ss);
+  const curId = getActiveMonitorNodeId(ss);
+  const curLeaf = findFrameById(root, curId);
+  const neighbor = findNeighborMonitorLeaf(root, curId, dir);
+  if (!curLeaf || !neighbor) return;
+
+  const tmpId = curLeaf.id;
+  curLeaf.id = neighbor.id;
+  neighbor.id = tmpId;
+
+  syncMonitorBoxesFromTree(ss);
+  invalidateAllWindowRects(ss);
+  applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+}
+
+export function monitorTreeSplit(dir: SplitDirection): void {
+  const scr = currentScreen();
+  const ss = getScreenState(scr);
+  if (!scr || !ss) return;
+
+  const freeWs = findFirstFreeWorkspaceIndex(ss);
+  if (freeWs === null) {
+    notifyToast('All workspaces are already visible (create WS 11+ via META+F9 → cr)', 1.7);
+    return;
+  }
+
+  const root = ensureMonitorTree(ss);
+  const curId = getActiveMonitorNodeId(ss);
+  const targetLeaf = findFrameById(root, curId) || getLeafFrames(root)[0];
+  if (!targetLeaf) return;
+
+  const num = ss.virtualMonitors.length + 1;
+  const vm: VirtualMonitor = {
+    id: nextNodeId('VM'),
+    name: `VM${num}`,
+    wsIndex: freeWs,
+    visible: true,
+    box: nextDefaultVmBox(ss.virtualMonitors.length),
+  };
+  ss.virtualMonitors.push(vm);
+
+  const newSplit: SplitNode = {
+    id: nextNodeId('MS'),
+    type: 'split',
+    dir,
+    ratio: 0.5,
+    first: targetLeaf,
+    second: createMonitorLeaf(vm.id),
+  };
+  ss.monitorTree = replaceNodeInTree(root, targetLeaf.id, newSplit);
+  ss.activeVirtualMonitorId = vm.id;
+  ss.lastVirtualMonitorId = vm.id;
+  ss.scratchpad.focused = false;
+
+  syncMonitorBoxesFromTree(ss);
+  invalidateAllWindowRects(ss);
+  applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+  notifyToast(`Split monitor → ${vm.name} (${ss.workspaces[vm.wsIndex].name})`, 1.2);
+}
+
+export function monitorTreeResize(dir: CardinalDirection): void {
+  const scr = currentScreen();
+  const ss = getScreenState(scr);
+  if (!scr || !ss) return;
+
+  const root = ensureMonitorTree(ss);
+  const curId = getActiveMonitorNodeId(ss);
+  const axis: SplitDirection = dir === 'left' || dir === 'right' ? 'v' : 'h';
+  const delta = dir === 'left' || dir === 'up' ? -CONFIG.RESIZE_STEP : CONFIG.RESIZE_STEP;
+
+  const match = findNearestAncestorSplit(root, curId, axis);
+  if (!match) return;
+
+  match.split.ratio = Math.min(0.85, Math.max(0.15, (match.split.ratio || 0.5) + delta));
+  syncMonitorBoxesFromTree(ss);
+  invalidateAllWindowRects(ss);
+  applyLayout(scr, { forceResize: true, focusActive: false });
+}
+
+export function monitorTreeResetSplitRatio(): void {
+  const scr = currentScreen();
+  const ss = getScreenState(scr);
+  if (!scr || !ss || !ss.monitorTree) return;
+
+  const curId = getActiveMonitorNodeId(ss);
+  const match = findNearestAncestorSplit(ss.monitorTree, curId, null);
+  if (!match) return;
+
+  match.split.ratio = 0.5;
+  syncMonitorBoxesFromTree(ss);
+  invalidateAllWindowRects(ss);
+  applyLayout(scr, { forceResize: true, focusActive: false });
+}
+
+export function monitorTreeRemoveFocused(): void {
+  const scr = currentScreen();
+  const ss = getScreenState(scr);
+  if (!scr || !ss) return;
+
+  const vm = getFocusedVirtualMonitor(ss);
+  if (!vm) {
+    notifyToast('Cannot close Physical Monitor (focus a VM tile first)', 1.4);
+    return;
+  }
+  removeVirtualMonitor(vm, scr);
+}
+
+export function monitorTreeToggleFloatFocused(): void {
+  const scr = currentScreen();
+  const ss = getScreenState(scr);
+  if (!scr || !ss) return;
+
+  const vm = getFocusedVirtualMonitor(ss);
+  if (!vm) {
+    notifyToast('Physical Monitor cannot be floated', 1.3);
+    return;
+  }
+
+  const inTree = Boolean(ss.monitorTree && findFrameById(ss.monitorTree, vm.id));
+  if (inTree && ss.monitorTree) {
+    ss.monitorTree = removeLeafIdFromTree(ss.monitorTree, vm.id);
+    vm.box = { x: 0.14, y: 0.14, w: 0.72, h: 0.72 };
+    syncMonitorBoxesFromTree(ss);
+    invalidateAllWindowRects(ss);
+    applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+    notifyToast(`Floated ${vm.name} (detached from monitor tree)`, 1.2);
+  } else {
+    const root = ss.monitorTree || createMonitorLeaf(PHYSICAL_MONITOR_NODE_ID);
+    const targetLeaf = findFrameById(root, PHYSICAL_MONITOR_NODE_ID) || getLeafFrames(root)[0];
+    if (targetLeaf) {
+      const newSplit: SplitNode = {
+        id: nextNodeId('MS'),
+        type: 'split',
+        dir: 'v',
+        ratio: 0.5,
+        first: targetLeaf,
+        second: createMonitorLeaf(vm.id),
+      };
+      ss.monitorTree = replaceNodeInTree(root, targetLeaf.id, newSplit);
+      syncMonitorBoxesFromTree(ss);
+      invalidateAllWindowRects(ss);
+      applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+      notifyToast(`Tiled ${vm.name} into Monitor Tree`, 1.2);
+    }
+  }
+}
+
+// ============================================================================
+// HUD-ONLY DRAFT MONITOR LAYOUT DESIGNER (applied only on Enter)
+// ============================================================================
+
+export interface MonitorLayoutDraft {
+  root: LayoutNode;
+  selectedId: string;
+  removedVmIds: Set<string>;
+  floatedVmIds: Set<string>;
+  pinnedIds: Set<string>;
+  newCounter: number;
+}
+
+function cloneLayoutNode(node: LayoutNode): LayoutNode {
+  if (node.type === 'frame') {
+    return {
+      ...node,
+      tabs: [...node.tabs],
+    };
+  }
+  return {
+    ...node,
+    first: cloneLayoutNode(node.first),
+    second: cloneLayoutNode(node.second),
+  };
+}
+
+function equalizeSplitsInTree(node: LayoutNode): void {
+  if (node.type === 'frame') return;
+  node.ratio = 0.5;
+  equalizeSplitsInTree(node.first);
+  equalizeSplitsInTree(node.second);
+}
+
+export function isDraftNewId(id: string): boolean {
+  return id.startsWith('NEW');
+}
+
+/**
+ * Builds an isolated draft monitor tree for the oversized centered HUD designer.
+ * Ignores overlapping/floating VMs (leaves them allowed & untouched) and mutates NO real windows.
+ */
+export function createMonitorDraft(ss: ScreenState): MonitorLayoutDraft {
+  let root: LayoutNode;
+  if (ss.monitorTree) {
+    let cloned: LayoutNode | null = cloneLayoutNode(ss.monitorTree);
+    const visibleVmIds = new Set(ss.virtualMonitors.filter((v) => v.visible).map((v) => v.id));
+    for (const leaf of getLeafFrames(cloned)) {
+      if (leaf.id !== PHYSICAL_MONITOR_NODE_ID && !visibleVmIds.has(leaf.id)) {
+        cloned = removeLeafIdFromTree(cloned, leaf.id);
+      }
+    }
+    root = cloned || createMonitorLeaf(PHYSICAL_MONITOR_NODE_ID);
+  } else {
+    root = createMonitorLeaf(PHYSICAL_MONITOR_NODE_ID);
+  }
+
+  const activeId = getActiveMonitorNodeId(ss);
+  const selectedId = findFrameById(root, activeId) ? activeId : PHYSICAL_MONITOR_NODE_ID;
+  const pinnedIds = new Set<string>(
+    ss.virtualMonitors.filter((v) => v.pinned).map((v) => v.id)
+  );
+  return {
+    root,
+    selectedId,
+    removedVmIds: new Set<string>(),
+    floatedVmIds: new Set<string>(),
+    pinnedIds,
+    newCounter: 0,
+  };
+}
+
+export function draftFocusDirection(draft: MonitorLayoutDraft, dir: CardinalDirection): boolean {
+  const neighbor = findNeighborMonitorLeaf(draft.root, draft.selectedId, dir);
+  if (!neighbor) return false;
+  draft.selectedId = neighbor.id;
+  return true;
+}
+
+export function draftCycleSelection(draft: MonitorLayoutDraft, delta: number): boolean {
+  const leaves = getLeafFrames(draft.root);
+  if (leaves.length <= 1) return false;
+  const idx = leaves.findIndex((l) => l.id === draft.selectedId);
+  const nextIdx = (idx + (delta >= 0 ? 1 : -1) + leaves.length) % leaves.length;
+  draft.selectedId = leaves[nextIdx].id;
+  return true;
+}
+
+export function draftSwapDirection(draft: MonitorLayoutDraft, dir: CardinalDirection): boolean {
+  const curLeaf = findFrameById(draft.root, draft.selectedId);
+  const neighbor = findNeighborMonitorLeaf(draft.root, draft.selectedId, dir);
+  if (!curLeaf || !neighbor) return false;
+  const tmp = curLeaf.id;
+  curLeaf.id = neighbor.id;
+  neighbor.id = tmp;
+  return true;
+}
+
+export function draftSplit(draft: MonitorLayoutDraft, dir: SplitDirection): boolean {
+  const targetLeaf = findFrameById(draft.root, draft.selectedId) || getLeafFrames(draft.root)[0];
+  if (!targetLeaf) return false;
+  const newId = `NEW${++draft.newCounter}`;
+  const newSplit: SplitNode = {
+    id: nextNodeId('MS'),
+    type: 'split',
+    dir,
+    ratio: 0.5,
+    first: targetLeaf,
+    second: createMonitorLeaf(newId),
+  };
+  draft.root = replaceNodeInTree(draft.root, targetLeaf.id, newSplit);
+  draft.selectedId = newId;
+  return true;
+}
+
+export function draftExplode(draft: MonitorLayoutDraft): boolean {
+  const unitBounds: Rectangle = { x: 0, y: 0, width: 1000, height: 1000 };
+  const rects = computeFrameRects(draft.root, unitBounds, 0);
+  const curRect = rects[draft.selectedId];
+  const dir: SplitDirection = !curRect || curRect.width >= curRect.height ? 'v' : 'h';
+  return draftSplit(draft, dir);
+}
+
+export function draftResize(draft: MonitorLayoutDraft, dir: CardinalDirection): boolean {
+  const axis: SplitDirection = dir === 'left' || dir === 'right' ? 'v' : 'h';
+  const delta = dir === 'left' || dir === 'up' ? -CONFIG.RESIZE_STEP : CONFIG.RESIZE_STEP;
+  const match = findNearestAncestorSplit(draft.root, draft.selectedId, axis);
+  if (!match) return false;
+  match.split.ratio = Math.min(0.85, Math.max(0.15, (match.split.ratio || 0.5) + delta));
+  return true;
+}
+
+export function draftResetSplit(draft: MonitorLayoutDraft): boolean {
+  const match = findNearestAncestorSplit(draft.root, draft.selectedId, null);
+  if (!match) return false;
+  match.split.ratio = 0.5;
+  return true;
+}
+
+export function draftEqualizeAll(draft: MonitorLayoutDraft): void {
+  equalizeSplitsInTree(draft.root);
+}
+
+export function draftRemoveSelected(draft: MonitorLayoutDraft): string | null {
+  if (draft.selectedId === PHYSICAL_MONITOR_NODE_ID) {
+    return 'Cannot remove Physical Monitor';
+  }
+  const removedId = draft.selectedId;
+  const nextRoot = removeLeafIdFromTree(draft.root, removedId);
+  if (!nextRoot) return 'Cannot remove last tile';
+  draft.root = nextRoot;
+  if (!isDraftNewId(removedId)) {
+    draft.removedVmIds.add(removedId);
+    draft.floatedVmIds.delete(removedId);
+  }
+  const leaves = getLeafFrames(draft.root);
+  draft.selectedId = leaves[0] ? leaves[0].id : PHYSICAL_MONITOR_NODE_ID;
+  return null;
+}
+
+export function draftFloatSelected(draft: MonitorLayoutDraft): string | null {
+  if (draft.selectedId === PHYSICAL_MONITOR_NODE_ID) {
+    return 'Physical Monitor cannot be floated';
+  }
+  if (isDraftNewId(draft.selectedId)) {
+    return 'Press Enter to create VM first, or x to remove draft slot';
+  }
+  const floatedId = draft.selectedId;
+  const nextRoot = removeLeafIdFromTree(draft.root, floatedId);
+  if (!nextRoot) return 'Cannot float last tile';
+  draft.root = nextRoot;
+  draft.floatedVmIds.add(floatedId);
+  draft.removedVmIds.delete(floatedId);
+  const leaves = getLeafFrames(draft.root);
+  draft.selectedId = leaves[0] ? leaves[0].id : PHYSICAL_MONITOR_NODE_ID;
+  return null;
+}
+
+export function draftTogglePinSelected(draft: MonitorLayoutDraft): string | null {
+  if (draft.selectedId === PHYSICAL_MONITOR_NODE_ID) {
+    return 'Physical Monitor cannot be pinned (select a VM tile)';
+  }
+  if (draft.pinnedIds.has(draft.selectedId)) {
+    draft.pinnedIds.delete(draft.selectedId);
+  } else {
+    draft.pinnedIds.add(draft.selectedId);
+  }
+  return null;
+}
+
+export function draftResetToPhysicalOnly(draft: MonitorLayoutDraft): void {
+  for (const leaf of getLeafFrames(draft.root)) {
+    if (leaf.id !== PHYSICAL_MONITOR_NODE_ID && !isDraftNewId(leaf.id)) {
+      draft.floatedVmIds.add(leaf.id);
+    }
+  }
+  draft.root = createMonitorLeaf(PHYSICAL_MONITOR_NODE_ID);
+  draft.selectedId = PHYSICAL_MONITOR_NODE_ID;
+}
+
+/**
+ * Commits the HUD draft monitor tree to real monitors on Enter:
+ * - Creates real VMs ONLY for NEW# slots remaining in the final top-level tree
+ * - Removes VMs marked with x, keeps floated/overlapping VMs untouched
+ * - Applies top-level monitor bounds in one clean layout pass
+ */
+export function commitMonitorDraft(draft: MonitorLayoutDraft, scr?: Screen): void {
+  const targetScr = scr || currentScreen();
+  const ss = getScreenState(targetScr);
+  if (!targetScr || !ss) return;
+
+  // 1. Remove any VMs explicitly removed in draft
+  if (draft.removedVmIds.size > 0) {
+    ss.virtualMonitors = ss.virtualMonitors.filter((v) => !draft.removedVmIds.has(v.id));
+    if (ss.activeVirtualMonitorId && draft.removedVmIds.has(ss.activeVirtualMonitorId)) {
+      ss.activeVirtualMonitorId = null;
+    }
+    if (ss.lastVirtualMonitorId && draft.removedVmIds.has(ss.lastVirtualMonitorId)) {
+      ss.lastVirtualMonitorId = ss.virtualMonitors[0] ? ss.virtualMonitors[0].id : null;
+    }
+  }
+
+  // 2. Float any VMs detached from the tree in draft (leave them overlapping)
+  let floatIdx = 0;
+  for (const fid of draft.floatedVmIds) {
+    const vm = ss.virtualMonitors.find((v) => v.id === fid);
+    if (vm) {
+      vm.box = nextDefaultVmBox(floatIdx++);
+    }
+  }
+
+  // 3. Realize NEW# draft slots into actual Virtual Monitors (1-to-1 unique workspaces)
+  let finalRoot: LayoutNode | null = draft.root;
+  let createdCount = 0;
+  let skippedCount = 0;
+  let resolvedSelectedId = draft.selectedId;
+
+  const draftLeaves = getLeafFrames(finalRoot);
+  for (const leaf of draftLeaves) {
+    if (!isDraftNewId(leaf.id)) continue;
+    const freeWs = findFirstFreeWorkspaceIndex(ss);
+    if (freeWs === null) {
+      finalRoot = removeLeafIdFromTree(finalRoot, leaf.id);
+      skippedCount++;
+      continue;
+    }
+    const oldDraftId = leaf.id;
+    const isPinned = draft.pinnedIds.has(oldDraftId);
+    const num = ss.virtualMonitors.length + 1;
+    const vm: VirtualMonitor = {
+      id: nextNodeId('VM'),
+      name: `VM${num}`,
+      wsIndex: freeWs,
+      visible: true,
+      box: nextDefaultVmBox(ss.virtualMonitors.length),
+      pinned: isPinned,
+    };
+    if (isPinned) {
+      draft.pinnedIds.delete(oldDraftId);
+      draft.pinnedIds.add(vm.id);
+    }
+    ss.virtualMonitors.push(vm);
+    if (resolvedSelectedId === oldDraftId) {
+      resolvedSelectedId = vm.id;
+    }
+    leaf.id = vm.id;
+    createdCount++;
+  }
+
+  // Persist pin state for all existing VMs that were in the draft
+  for (const vm of ss.virtualMonitors) {
+    if (findFrameById(finalRoot, vm.id)) {
+      vm.pinned = draft.pinnedIds.has(vm.id);
+    }
+  }
+
+  // 4. Commit top-level monitorTree and compute final non-overlapping bounds
+  if (!finalRoot || (finalRoot.type === 'frame' && finalRoot.id === PHYSICAL_MONITOR_NODE_ID)) {
+    ss.monitorTree = null;
+    ss.physicalBox = null;
+  } else {
+    ss.monitorTree = finalRoot;
+    syncMonitorBoxesFromTree(ss);
+  }
+
+  // 5. Focus the selected monitor from the draft
+  if (resolvedSelectedId === PHYSICAL_MONITOR_NODE_ID) {
+    ss.activeVirtualMonitorId = null;
+  } else {
+    const selVm = ss.virtualMonitors.find((v) => v.id === resolvedSelectedId && v.visible);
+    if (selVm) {
+      ss.activeVirtualMonitorId = selVm.id;
+      ss.lastVirtualMonitorId = selVm.id;
+    } else {
+      ss.activeVirtualMonitorId = null;
+    }
+  }
+  ss.scratchpad.focused = false;
+
+  invalidateAllWindowRects(ss);
+  applyLayout(targetScr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+
+  const parts: string[] = ['Applied monitor layout'];
+  if (createdCount > 0) parts.push(`+${createdCount} VM`);
+  if (draft.removedVmIds.size > 0) parts.push(`-${draft.removedVmIds.size} VM`);
+  if (skippedCount > 0) parts.push(`${skippedCount} skipped (no free WS)`);
+  notifyToast(parts.join(' │ '), 1.6);
 }

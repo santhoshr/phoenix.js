@@ -6,6 +6,7 @@ import {
 import { ALTMETA_LABEL, CONFIG, META_LABEL, OFFSCREEN_ORIGIN } from './config';
 import { notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
 import { applyLayout } from './layout';
+import { restoreSavedVirtualMonitors } from './persistence';
 import {
   STATE,
   currentScreen,
@@ -24,12 +25,8 @@ import {
   hideVirtualMonitor,
   removeVirtualMonitor,
   renameVirtualMonitor,
-  resetMonitorsToOverlap,
   setVirtualMonitorPosition,
   setVirtualMonitorSize,
-  snapVirtualMonitorPreset,
-  tileMonitorsNonOverlapping,
-  tileVirtualMonitorsOnly,
   toggleFocusBetweenPhysicalAndLastVM,
 } from './virtualMonitors';
 import {
@@ -483,6 +480,7 @@ const WS_MENU_COMMANDS: string[] = [
   '<#>:Name               : Rename workspace (1-10 keeps "WS #:", empty resets)',
   'cr [name]              : Create new workspace (WS 11, WS 12, ... or custom name)',
   'rm [#|name]            : Remove extra workspace (11+ only; 1-10 protected)',
+  'restore                : Restore saved Virtual Monitors & monitor layout',
 ];
 
 function buildWorkspaceMenuPanel(query: string): string {
@@ -584,6 +582,12 @@ export function queryWorkspace(): void {
         return;
       }
 
+      // 0a2. Restore saved Virtual Monitors & monitor layout
+      if (cmd === 'restore') {
+        restoreSavedVirtualMonitors();
+        return;
+      }
+
       // 0b. Remove dynamic workspace (11+ only): "rm" or "rm <# or name>"
       if (cmd === 'rm' || cmd === 'del' || cmd === 'delete') {
         const focusedVm = getFocusedVirtualMonitor(ss);
@@ -672,19 +676,16 @@ export function queryWorkspace(): void {
 }
 
 const VM_MENU_COMMANDS: string[] = [
-  'Enter / Tab                  : Toggle focus Physical ↔ last VM',
-  'cr [name]                    : Create new Virtual Monitor (optional name)',
-  '<name> | <#> | physical      : Focus / show matching VM (or 0/physical/main)',
-  'size <w%> [h%]               : Resize active VM box (min 20, max 100)',
-  'pos <x%> <y%>                : Move active VM box top-left (min 0, max 80)',
-  'tile [left|right|top|bottom] [60 40] : Zero-overlap tile (VM on side; aliases: tile-l/r/t/b/v)',
-  'tile-vm | tile-vm-v                  : Tile only visible VMs edge-to-edge (100% screen)',
-  'reset                        : Restore Physical 100% & VMs to overlapping boxes',
-  'left/right/top/bottom/center : Snap active VM to half-screen or center',
-  'hide [name]                  : Hide active (or named) VM & park its workspace',
-  'show [name]                  : Show & focus hidden VM',
-  'rm [name]                    : Remove active (or named) VM',
-  '<#>:Name | rename <Name>     : Rename VM (empty after ":" resets to VM#)',
+  'Enter / Tab              : Toggle focus Physical ↔ last VM',
+  'cr [name]                : Create overlapping Virtual Monitor (optional name)',
+  '<name> | <#> | physical  : Focus / show matching VM (or 0/physical/main)',
+  'size <w%> [h%]           : Resize overlapping VM box (min 20, max 100)',
+  'pos <x%> <y%>            : Move overlapping VM box top-left (min 0, max 80)',
+  'hide [name]              : Hide active (or named) VM & park its workspace',
+  'show [name]              : Show & focus hidden VM',
+  'rm [name]                : Remove active (or named) VM',
+  '<#>:Name | rename <Name> : Rename VM (empty after ":" resets to VM#)',
+  'restore                  : Restore saved Virtual Monitors & monitor layout',
 ];
 
 function buildVirtualMonitorMenuPanel(query: string): string {
@@ -711,10 +712,11 @@ function buildVirtualMonitorMenuPanel(query: string): string {
         const wsName = vmWs ? vmWs.name : `WS ${vm.wsIndex + 1}`;
         const isFocused = Boolean(focusedVm && focusedVm.id === vm.id);
         const marker = isFocused ? '▶' : ' ';
+        const pinTag = vm.pinned ? '📌 ' : '';
         const status = !vm.visible
           ? 'hidden'
           : `${isFocused ? 'focused' : 'visible'} · ${Math.round(vm.box.w * 100)}×${Math.round(vm.box.h * 100)}% @ ${Math.round(vm.box.x * 100)},${Math.round(vm.box.y * 100)}%`;
-        const entry = `${marker} ${idx + 1} │ ${vm.name.padEnd(10, ' ')} (${wsName})  [${status}]`;
+        const entry = `${marker} ${idx + 1} │ ${(pinTag + vm.name).padEnd(10, ' ')} (${wsName})  [${status}]`;
         if (!q || entry.toLowerCase().includes(q)) {
           lines.push(entry);
         }
@@ -744,7 +746,7 @@ export function queryVirtualMonitor(): void {
   }
 
   openInputPrompt(
-    'VM Menu (cr [name], name/#, size, pos, tile, reset, rm — Enter: toggle):',
+    'VM Menu (cr [name], name/#, size, pos, hide/show, rm, 1:Name — Enter: toggle):',
     (val) => {
       if (!val) {
         toggleFocusBetweenPhysicalAndLastVM();
@@ -761,6 +763,11 @@ export function queryVirtualMonitor(): void {
 
       if (cmd === 'cr' || cmd === 'create') {
         createVirtualMonitor(undefined, rest || undefined);
+        return;
+      }
+
+      if (cmd === 'restore') {
+        restoreSavedVirtualMonitors();
         return;
       }
 
@@ -805,79 +812,6 @@ export function queryVirtualMonitor(): void {
           return;
         }
         setVirtualMonitorPosition(targetVm, nums[0], nums[1]);
-        return;
-      }
-
-      if (
-        cmd === 'tile' ||
-        cmd === 'tile-h' ||
-        cmd === 'tile-r' ||
-        cmd === 'tile-right' ||
-        cmd === 'tile-l' ||
-        cmd === 'tile-left' ||
-        cmd === 'tile-v' ||
-        cmd === 'tile-b' ||
-        cmd === 'tile-bottom' ||
-        cmd === 'tile-t' ||
-        cmd === 'tile-top'
-      ) {
-        let dir: 'left' | 'right' | 'top' | 'bottom' = 'right';
-        let weightStart = 1;
-        if (cmd === 'tile-l' || cmd === 'tile-left') dir = 'left';
-        else if (cmd === 'tile-t' || cmd === 'tile-top') dir = 'top';
-        else if (cmd === 'tile-v' || cmd === 'tile-b' || cmd === 'tile-bottom') dir = 'bottom';
-        else if (cmd === 'tile' && parts[1]) {
-          const d = parts[1].toLowerCase();
-          if (d === 'left' || d === 'l') {
-            dir = 'left';
-            weightStart = 2;
-          } else if (d === 'right' || d === 'r') {
-            dir = 'right';
-            weightStart = 2;
-          } else if (d === 'top' || d === 't') {
-            dir = 'top';
-            weightStart = 2;
-          } else if (d === 'bottom' || d === 'b') {
-            dir = 'bottom';
-            weightStart = 2;
-          }
-        }
-        const weightArgs = parts
-          .slice(weightStart)
-          .map((p) => Number(p))
-          .filter((n) => !isNaN(n) && n > 0);
-        tileMonitorsNonOverlapping(dir, weightArgs.length > 0 ? weightArgs : undefined);
-        return;
-      }
-
-      if (lower === 'tile-vm' || lower === 'tilevm') {
-        tileVirtualMonitorsOnly('h');
-        return;
-      }
-      if (lower === 'tile-vm-v' || lower === 'tilevm-v') {
-        tileVirtualMonitorsOnly('v');
-        return;
-      }
-
-      if (lower === 'reset') {
-        resetMonitorsToOverlap();
-        return;
-      }
-
-      if (
-        lower === 'left' ||
-        lower === 'right' ||
-        lower === 'top' ||
-        lower === 'bottom' ||
-        lower === 'center'
-      ) {
-        const targetVm =
-          getFocusedVirtualMonitor(ss) || ss.virtualMonitors.find((v) => v.visible) || null;
-        if (!targetVm) {
-          notifyToast('No visible Virtual Monitor to snap', 1.3);
-          return;
-        }
-        snapVirtualMonitorPreset(targetVm, lower);
         return;
       }
 
@@ -994,10 +928,10 @@ export const HELP_KEYBINDING_LINES: string[] = [
   'META+1..0              : Switch to Workspace 1..10 (repeat alternates to previous workspace)',
   'META+` / ALTMETA+`     : Cycle next / previous non-empty workspace & full-screen apps',
   'META+Esc / ALTMETA+Esc : Focus next / previous monitor (also ALTMETA+1..9, META+F1..F3)',
-  'META+F5 / ALTMETA+F5   : Restore saved layout / Save Workspace & Scratchpad layout',
-  'META+F6 / ALTMETA+F6   : Restore window-to-frame map (matching WS/frames) / Save map',
-  'META+F7                : Restore + launch closed apps into matching WS/frames (HUD progress)',
-  'META+F8 / ALTMETA+F8   : VM Menu (cr [name], size 20-100, pos 0-80, tile, reset, rm) / Virtualize WS',
+  'META+F5 / ALTMETA+F5   : Restore layouts only / Save ALL (layouts, VMs, floating & window map)',
+  'META+F6 / META+F7      : Place open windows into saved frames / Launch closed apps + place',
+  'META+F8 / ALTMETA+F8   : VM Menu (cr [name], size, pos, hide/show, rm, 1:Name) / Virtualize WS',
+  'CTRL+META+F8           : Monitor Layout Mode (split/swap/resize/float Physical + VMs like tiles)',
   'META+F9 / ALTMETA+F9   : WS Menu (1-N, N:Name, cr [name], rm, prev) / Reset WS or Scratchpad',
   'ALTMETA+U / META+B     : Toggle Desktop Splits HUD / Toggle per-frame top Tab Bars',
   'META+G / ALTMETA+G     : Go to window (G:any, Enter:WS, Tab:other WS) / Pull window to frame',
@@ -1029,10 +963,10 @@ export const HLWM_HELP_KEYBINDING_LINES: string[] = [
   'META+. / META+,        : Cycle next / previous non-empty workspace & full-screen apps',
   'META+` / ALTMETA+`     : Cycle next / previous non-empty workspace & full-screen apps',
   'META+Backspace / Esc   : Focus next / previous monitor (also META+F1..F3)',
-  'META+F5 / ALTMETA+F5   : Restore saved layout / Save Workspace & Scratchpad layout',
-  'META+F6 / ALTMETA+F6   : Restore window-to-frame map / Save window-to-frame map',
-  'META+F7                : Restore + launch closed apps into matching WS/frames',
-  'META+F8 / ALTMETA+F8   : VM Menu (cr [name], size 20-100, pos 0-80, tile, reset, rm) / Virtualize WS',
+  'META+F5 / ALTMETA+F5   : Restore layouts only / Save ALL (layouts, VMs, floating & window map)',
+  'META+F6 / META+F7      : Place open windows into saved frames / Launch closed apps + place',
+  'META+F8 / ALTMETA+F8   : VM Menu (cr [name], size, pos, hide/show, rm, 1:Name) / Virtualize WS',
+  'CTRL+META+F8           : Monitor Layout Mode (split/swap/resize/float Physical + VMs like tiles)',
   'META+F9 / ALTMETA+F9   : WS Menu (1-N, N:Name, cr [name], rm, prev) / Reset WS',
   'ALTMETA+U / META+B     : Toggle Desktop Splits HUD / Toggle per-frame top Tab Bars',
   'META+G / ALTMETA+G     : Go to window (G:any, Enter:WS, Tab:other WS) / Pull window to frame',

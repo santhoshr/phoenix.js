@@ -56,6 +56,7 @@ export interface VirtualMonitor {
   wsIndex: number;
   visible: boolean;
   box: ScratchpadBox;
+  pinned?: boolean;
 }
 
 export type PrevSpaceTarget =
@@ -74,6 +75,7 @@ export interface ScreenState {
   activeVirtualMonitorId: string | null;
   lastVirtualMonitorId: string | null;
   physicalBox: ScratchpadBox | null;
+  monitorTree: LayoutNode | null;
 }
 
 export interface WindowPlacement {
@@ -224,6 +226,7 @@ export interface SavedWorkspace {
   index: number;
   name: string;
   activeFrameId: string;
+  floating?: boolean;
   root: SavedLayoutNode | null;
 }
 
@@ -233,11 +236,24 @@ export interface SavedScratchpad {
   root: SavedLayoutNode | null;
 }
 
+export interface SavedVirtualMonitor {
+  id: string;
+  name: string;
+  wsIndex: number;
+  visible: boolean;
+  box: ScratchpadBox;
+  pinned?: boolean;
+}
+
 export interface SavedScreen {
   screenId: string;
   activeWsIndex: number;
   workspaces: SavedWorkspace[];
   scratchpad: SavedScratchpad;
+  virtualMonitors?: SavedVirtualMonitor[];
+  activeVirtualMonitorId?: string | null;
+  physicalBox?: ScratchpadBox | null;
+  monitorTree?: SavedLayoutNode | null;
 }
 
 export interface SavedLayoutPayload {
@@ -301,6 +317,8 @@ export interface WMState {
   armedEmptyFrame: ArmedEmptyFrame | null;
   resizeMode: boolean;
   resizeKeys: number[];
+  monitorLayoutMode: boolean;
+  monitorLayoutKeys: number[];
   wmPaused: boolean;
   wmMode: WMMode;
   hotkeysPassthrough: boolean;

@@ -69,6 +69,8 @@ export const STATE: WMState = {
   armedEmptyFrame: null,
   resizeMode: false,
   resizeKeys: [],
+  monitorLayoutMode: false,
+  monitorLayoutKeys: [],
   wmPaused: false,
   wmMode: 'notionwm',
   hotkeysPassthrough: false,
@@ -167,6 +169,7 @@ export function getScreenState(screen?: Screen): ScreenState | null {
       activeVirtualMonitorId: null,
       lastVirtualMonitorId: null,
       physicalBox: null,
+      monitorTree: null,
     };
   }
   return STATE.screens[id];

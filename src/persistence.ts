@@ -8,6 +8,7 @@ import { notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
 import { applyLayout } from './layout';
 import {
   STATE,
+  createDefaultWorkspaceTree,
   createFrameNode,
   currentScreen,
   getActiveWorkspace,
@@ -33,9 +34,13 @@ import type {
   SavedLayoutPayload,
   SavedScreen,
   SavedScreenWindows,
+  SavedVirtualMonitor,
   SavedWindowEntry,
   SavedWindowsPayload,
+  ScratchpadBox,
+  ScreenState,
   SplitNode,
+  VirtualMonitor,
   WMMode,
 } from './types/wm';
 
@@ -117,27 +122,146 @@ export function deserializeLayoutNode(
   return null;
 }
 
+function deserializeMonitorTreeNode(savedNode: SavedLayoutNode | null | undefined): LayoutNode | null {
+  if (!savedNode || typeof savedNode !== 'object') return null;
+  if (savedNode.type === 'frame') {
+    return {
+      id: savedNode.id || 'physical',
+      type: 'frame',
+      tabs: [],
+      activeTab: 0,
+      tabScrollOffset: 0,
+      maxH: false,
+      maxV: false,
+      layout: 'max',
+    };
+  }
+  if (savedNode.type === 'split') {
+    const first = deserializeMonitorTreeNode(savedNode.first);
+    const second = deserializeMonitorTreeNode(savedNode.second);
+    if (!first && !second) return null;
+    if (!first) return second;
+    if (!second) return first;
+    return {
+      id: nextNodeId('MS'),
+      type: 'split',
+      dir: savedNode.dir === 'h' ? 'h' : 'v',
+      ratio: Math.min(0.85, Math.max(0.15, Number(savedNode.ratio) || 0.5)),
+      first,
+      second,
+    };
+  }
+  return null;
+}
+
+function clampSavedBox(box: ScratchpadBox | null | undefined): ScratchpadBox | null {
+  if (!box || typeof box !== 'object') return null;
+  const w = Math.min(1, Math.max(0.1, Number(box.w) || 0.72));
+  const h = Math.min(1, Math.max(0.1, Number(box.h) || 0.72));
+  const x = Math.min(1 - w, Math.max(0, Number(box.x) || 0));
+  const y = Math.min(1 - h, Math.max(0, Number(box.y) || 0));
+  return { x, y, w, h };
+}
+
+function applySavedVirtualMonitorsToScreenState(ss: ScreenState, savedScreen: SavedScreen): number {
+  if (!Array.isArray(savedScreen.virtualMonitors)) return 0;
+
+  // Ensure dynamic workspaces exist if saved VMs reference wsIndex >= current workspaces length
+  let maxNeededWsIdx = ss.workspaces.length - 1;
+  for (const svm of savedScreen.virtualMonitors) {
+    if (typeof svm.wsIndex === 'number' && svm.wsIndex > maxNeededWsIdx) {
+      maxNeededWsIdx = svm.wsIndex;
+    }
+  }
+  while (ss.workspaces.length <= maxNeededWsIdx) {
+    const idx = ss.workspaces.length;
+    const root = createDefaultWorkspaceTree();
+    const leaves = getLeafFrames(root);
+    const savedWsMeta = Array.isArray(savedScreen.workspaces) ? savedScreen.workspaces[idx] : undefined;
+    ss.workspaces.push({
+      index: idx,
+      name:
+        savedWsMeta && typeof savedWsMeta.name === 'string' && savedWsMeta.name.trim()
+          ? savedWsMeta.name.trim()
+          : `WS ${idx + 1}`,
+      root,
+      activeFrameId: leaves[0].id,
+      floating: Boolean(savedWsMeta && savedWsMeta.floating),
+    });
+  }
+
+  const restoredVms: VirtualMonitor[] = [];
+  for (let i = 0; i < savedScreen.virtualMonitors.length; i++) {
+    const svm = savedScreen.virtualMonitors[i];
+    if (!svm || typeof svm.wsIndex !== 'number') continue;
+    const wsIdx = Math.max(0, Math.min(ss.workspaces.length - 1, svm.wsIndex));
+    const box = clampSavedBox(svm.box) || { x: 0.14, y: 0.14, w: 0.72, h: 0.72 };
+    restoredVms.push({
+      id: svm.id || nextNodeId('VM'),
+      name: (svm.name && svm.name.trim()) || `VM${i + 1}`,
+      wsIndex: wsIdx,
+      visible: Boolean(svm.visible),
+      box,
+      pinned: Boolean(svm.pinned),
+    });
+  }
+
+  ss.virtualMonitors = restoredVms;
+  ss.physicalBox = clampSavedBox(savedScreen.physicalBox);
+  ss.monitorTree = deserializeMonitorTreeNode(savedScreen.monitorTree);
+  const activeVmExists =
+    savedScreen.activeVirtualMonitorId &&
+    restoredVms.some((v) => v.id === savedScreen.activeVirtualMonitorId && v.visible);
+  ss.activeVirtualMonitorId = activeVmExists ? savedScreen.activeVirtualMonitorId || null : null;
+  ss.lastVirtualMonitorId =
+    ss.activeVirtualMonitorId || (restoredVms[0] ? restoredVms[0].id : null);
+
+  // Invalidate cached rects so all windows snap cleanly into restored monitor bounds
+  for (const ws of ss.workspaces) {
+    for (const f of getLeafFrames(ws.root)) {
+      for (const h of f.tabs) {
+        if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+      }
+    }
+  }
+  return restoredVms.length;
+}
+
 /**
- * Restores ONLY layout geometry (workspace split trees, ratios, names, and scratchpad
- * split tree & bounding box) — without restoring/matching apps or windows.
- * Any currently tracked windows in a workspace or scratchpad are kept in its first split.
+ * Restores ONLY layout geometry (workspace split trees, ratios, names, workspace floating state,
+ * dynamic workspaces 11+, Virtual Monitors, monitorTree, and scratchpad) — without moving/matching windows.
  */
 export function applySavedLayoutToScreen(scr: Screen, savedScreen: SavedScreen): boolean {
   if (!scr || !savedScreen) return false;
   const ss = getScreenState(scr);
   if (!ss) return false;
 
-  // 1. Rebuild workspace split trees (preserving any existing tracked windows in each WS's first split)
+  // 1. Rebuild workspace split trees (including dynamic 11+ workspaces and workspace floating toggles)
   if (Array.isArray(savedScreen.workspaces)) {
-    for (let i = 0; i < ss.workspaces.length; i++) {
+    while (ss.workspaces.length < savedScreen.workspaces.length) {
+      const idx = ss.workspaces.length;
+      const root = createDefaultWorkspaceTree();
+      const leaves = getLeafFrames(root);
+      ss.workspaces.push({
+        index: idx,
+        name: `WS ${idx + 1}`,
+        root,
+        activeFrameId: leaves[0].id,
+        floating: false,
+      });
+    }
+
+    for (let i = 0; i < savedScreen.workspaces.length; i++) {
       const sws = savedScreen.workspaces[i];
       if (!sws || !sws.root) continue;
       const ws = ss.workspaces[i];
+      if (!ws) continue;
       const existingTabs = getLeafFrames(ws.root).reduce<number[]>((acc, f) => acc.concat(f.tabs), []);
       const idMap: Record<string, string> = {};
       const rebuilt = deserializeLayoutNode(sws.root, 'F', idMap);
       if (rebuilt) {
         ws.root = rebuilt;
+        ws.floating = Boolean(sws.floating);
         if (typeof sws.name === 'string' && sws.name.trim().length > 0) {
           ws.name = sws.name.trim();
         }
@@ -206,6 +330,9 @@ export function applySavedLayoutToScreen(scr: Screen, savedScreen: SavedScreen):
     }
   }
 
+  // 3. Restore Virtual Monitors, monitorTree, and physicalBox
+  applySavedVirtualMonitorsToScreenState(ss, savedScreen);
+
   return true;
 }
 
@@ -234,8 +361,18 @@ export function saveCurrentLayout(): boolean {
   if (scr) getScreenState(scr);
 
   const serializedScreens: Record<string, SavedScreen> = {};
+  let totalVms = 0;
   for (const sid of Object.keys(STATE.screens)) {
     const ss = STATE.screens[sid];
+    const savedVms: SavedVirtualMonitor[] = ss.virtualMonitors.map((vm) => ({
+      id: vm.id,
+      name: vm.name,
+      wsIndex: vm.wsIndex,
+      visible: vm.visible,
+      box: { ...vm.box },
+      pinned: Boolean(vm.pinned),
+    }));
+    totalVms += savedVms.length;
     serializedScreens[sid] = {
       screenId: sid,
       activeWsIndex: ss.activeWsIndex,
@@ -243,6 +380,7 @@ export function saveCurrentLayout(): boolean {
         index: ws.index,
         name: ws.name,
         activeFrameId: ws.activeFrameId,
+        floating: Boolean(ws.floating),
         root: serializeLayoutNode(ws.root),
       })),
       scratchpad: {
@@ -250,11 +388,15 @@ export function saveCurrentLayout(): boolean {
         activeFrameId: ss.scratchpad.activeFrameId,
         root: serializeLayoutNode(ss.scratchpad.root),
       },
+      virtualMonitors: savedVms,
+      activeVirtualMonitorId: ss.activeVirtualMonitorId,
+      physicalBox: ss.physicalBox ? { ...ss.physicalBox } : null,
+      monitorTree: serializeLayoutNode(ss.monitorTree),
     };
   }
 
   const payload: SavedLayoutPayload = {
-    version: 1,
+    version: 2,
     savedAt: nowMs(),
     screens: serializedScreens,
   };
@@ -266,16 +408,59 @@ export function saveCurrentLayout(): boolean {
     return false;
   }
 
+  // Unified save: also snapshot window-to-frame assignments for F6/F7 restore
+  saveWindowAssignments(true);
+
   const ss = scr ? getScreenState(scr) : null;
-  const inScratchpad = Boolean(ss && ss.scratchpad.visible && ss.scratchpad.focused);
   const ws = ss ? getActiveWorkspace(ss) : null;
-  const spSplits = ss ? getLeafFrames(ss.scratchpad.root).length : 1;
   const wsSplits = ws ? getLeafFrames(ws.root).length : 1;
   const modeTag = STATE.wmMode === 'herbstluftwm' ? 'hlwm' : 'NotionWM';
-  const label = inScratchpad
-    ? `💾 [${modeTag}] Saved Scratchpad (${spSplits} split${spSplits > 1 ? 's' : ''}) & ${ws ? ws.name : 'Workspaces'} layout`
-    : `💾 [${modeTag}] Saved ${ws ? ws.name : 'Workspace'} (${wsSplits} split${wsSplits > 1 ? 's' : ''}) & Scratchpad layout`;
-  notifyToast(label, 1.5);
+  const vmSuffix = totalVms > 0 ? `, ${totalVms} VM${totalVms > 1 ? 's' : ''}` : '';
+  notifyToast(
+    `💾 [${modeTag}] Saved all layouts (${ws ? ws.name : 'WS'} ${wsSplits} split${wsSplits > 1 ? 's' : ''}${vmSuffix}) & window map`,
+    1.7
+  );
+  return true;
+}
+
+export function restoreSavedVirtualMonitors(): boolean {
+  if (typeof Storage === 'undefined') return false;
+  let saved: SavedLayoutPayload | undefined;
+  try {
+    saved = Storage.get<SavedLayoutPayload>(getLayoutStorageKey(STATE.wmMode));
+  } catch (e) {
+    saved = undefined;
+  }
+  if (!saved || !saved.screens) {
+    const modeTag = STATE.wmMode === 'herbstluftwm' ? 'hlwm' : 'NotionWM';
+    notifyToast(`No saved ${modeTag} Virtual Monitors found (press ${ALTMETA_LABEL}+F5 to save)`, 1.5);
+    return false;
+  }
+
+  const screens = Screen.all();
+  let restoredVmsTotal = 0;
+  let restoredAnyScreen = false;
+  for (let i = 0; i < screens.length; i++) {
+    const scr = screens[i];
+    const savedScr = findSavedScreenEntry(saved, scr, i);
+    if (!savedScr || !Array.isArray(savedScr.virtualMonitors)) continue;
+    const ss = getScreenState(scr);
+    if (!ss) continue;
+    restoredVmsTotal += applySavedVirtualMonitorsToScreenState(ss, savedScr);
+    restoredAnyScreen = true;
+    applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+  }
+
+  if (!restoredAnyScreen) {
+    notifyToast('No Virtual Monitors in saved snapshot', 1.4);
+    return false;
+  }
+  notifyToast(
+    restoredVmsTotal > 0
+      ? `📂 Restored ${restoredVmsTotal} Virtual Monitor${restoredVmsTotal > 1 ? 's' : ''} & monitor layout`
+      : '📂 Restored monitor layout (0 Virtual Monitors)',
+    1.5
+  );
   return true;
 }
 
@@ -360,7 +545,7 @@ function getWindowBundleId(win: Window): string | null {
   }
 }
 
-export function saveWindowAssignments(): boolean {
+export function saveWindowAssignments(silent?: boolean): boolean {
   if (typeof Storage === 'undefined') {
     notifyToast('Storage API unavailable', 1.4);
     return false;
@@ -442,8 +627,10 @@ export function saveWindowAssignments(): boolean {
     return false;
   }
 
-  const modeTag = STATE.wmMode === 'herbstluftwm' ? 'hlwm' : 'NotionWM';
-  notifyToast(`💾 [${modeTag}] Saved ${totalWindows} window-to-frame assignment${totalWindows === 1 ? '' : 's'}`, 1.5);
+  if (!silent) {
+    const modeTag = STATE.wmMode === 'herbstluftwm' ? 'hlwm' : 'NotionWM';
+    notifyToast(`💾 [${modeTag}] Saved ${totalWindows} window-to-frame assignment${totalWindows === 1 ? '' : 's'}`, 1.5);
+  }
   return true;
 }
 
@@ -474,7 +661,7 @@ export function restoreWindowAssignments(silent?: boolean): boolean {
   if (!saved || !saved.screens) {
     if (!silent) {
       const modeTag = STATE.wmMode === 'herbstluftwm' ? 'hlwm' : 'NotionWM';
-      notifyToast(`No saved ${modeTag} window map found (press ${ALTMETA_LABEL}+F6 to save)`, 1.5);
+      notifyToast(`No saved ${modeTag} window map found (press ${ALTMETA_LABEL}+F5 to save)`, 1.5);
     }
     return false;
   }
@@ -738,7 +925,7 @@ export function restoreAndLaunchWindowAssignments(silent?: boolean): boolean {
   if (!saved || !saved.screens) {
     if (!silent) {
       const modeTag = STATE.wmMode === 'herbstluftwm' ? 'hlwm' : 'NotionWM';
-      notifyToast(`No saved ${modeTag} window map found (press ${ALTMETA_LABEL}+F6 to save)`, 1.5);
+      notifyToast(`No saved ${modeTag} window map found (press ${ALTMETA_LABEL}+F5 to save)`, 1.5);
     }
     return false;
   }

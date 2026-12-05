@@ -29,7 +29,9 @@ import {
 import { notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
 import { applyLayout } from './layout';
 import {
+  enterMonitorLayoutMode,
   enterResizeMode,
+  exitMonitorLayoutMode,
   exitResizeMode,
   syncManagedHotkeysRegistration,
   toggleHotkeysPassthrough,
@@ -41,7 +43,6 @@ import {
   restoreWindowAssignments,
   saveCurrentLayout,
   saveWMMode,
-  saveWindowAssignments,
 } from './persistence';
 import {
   closeHelpOverlay,
@@ -236,6 +237,7 @@ function resetAllWorkspacesToModeDefault(targetMode: WMMode): void {
  */
 export function switchWMModeAndReset(targetMode: WMMode): void {
   if (STATE.resizeMode) exitResizeMode();
+  if (STATE.monitorLayoutMode) exitMonitorLayoutMode();
   if (STATE.helpOpen) closeHelpOverlay();
 
   STATE.wmMode = targetMode;
@@ -296,13 +298,12 @@ function registerSharedKeybindings(): void {
   bindKey('`', MOD, () => cycleWorkspace(1));
   bindKey('`', ALTMOD, () => cycleWorkspace(-1));
 
-  // Restore / Save Workspace & Scratchpad layout (ALTMETA = Shift+META saves)
+  // Restore layouts / Unified Save ALL (layouts, VMs, floating, & window map)
   bindKey('f5', MOD, () => restoreSavedLayout(false));
   bindKey('f5', ALTMOD, () => saveCurrentLayout());
 
-  // Restore / Save window/app-to-frame assignments (ALTMETA = Shift+META saves)
+  // Restore/place open windows into saved workspaces & frames
   bindKey('f6', MOD, () => restoreWindowAssignments(false));
-  bindKey('f6', ALTMOD, () => saveWindowAssignments());
 
   // Restore + launch closed/unavailable apps into matching workspaces & frames
   bindKey('f7', MOD, () => restoreAndLaunchWindowAssignments(false));
@@ -310,6 +311,7 @@ function registerSharedKeybindings(): void {
   // Virtual Monitors (no mirroring: 1 unique workspace per monitor)
   bindKey('f8', MOD, () => queryVirtualMonitor());
   bindKey('f8', ALTMOD, () => virtualizeOrDockCurrentWorkspace());
+  bindKey('f8', CTRLMOD, () => enterMonitorLayoutMode());
 
   // Query/rename workspace; Reset workspace (or Scratchpad when open)
   bindKey('f9', MOD, () => queryWorkspace());

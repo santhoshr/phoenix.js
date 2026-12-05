@@ -9,7 +9,7 @@ import {
 } from './state';
 import { computeFrameRects, getEffectiveFrameRect, getLeafFrames } from './tree';
 import { formatFixedWidthTabs } from './windows';
-import type { LayoutNode } from './types/wm';
+import type { FrameNode, LayoutNode } from './types/wm';
 
 export function formatTreeDiagram(
   node: LayoutNode | null | undefined,
@@ -54,9 +54,14 @@ export function formatTreeDiagram(
  * Builds an ASCII 2D spatial split map and SHADES the interior of the current active
  * window/frame with `░` so the active split stands out visually at a glance.
  */
-export function buildAsciiSplitMap(root: LayoutNode, activeFrameId: string | null, bounds: Rectangle): string {
-  const cols = 30;
-  const rows = 7;
+export function buildAsciiSplitMap(
+  root: LayoutNode,
+  activeFrameId: string | null,
+  bounds: Rectangle,
+  labelForFrame?: (frame: FrameNode, isFocused: boolean, rect: Rectangle) => string,
+  cols = 30,
+  rows = 7
+): string {
   const grid: string[][] = Array.from({ length: rows }, () => Array<string>(cols).fill(' '));
   const rects = computeFrameRects(root, bounds, 0);
   const frames = getLeafFrames(root);
@@ -107,11 +112,23 @@ export function buildAsciiSplitMap(root: LayoutNode, activeFrameId: string | nul
     grid[r1][c0] = isFocused ? '╚' : '└';
     grid[r1][c1] = isFocused ? '╝' : '┘';
 
-    const label = `${isFocused ? '*' : ''}${f.id}(${f.tabs.length})`;
-    const midR = Math.floor((r0 + r1) / 2);
-    const startC = Math.max(c0 + 1, Math.floor((c0 + c1 - label.length) / 2) + 1);
-    for (let i = 0; i < label.length && startC + i < c1; i++) {
-      grid[midR][startC + i] = label[i];
+    const rawLabel = labelForFrame
+      ? labelForFrame(f, isFocused, r)
+      : `${isFocused ? '*' : ''}${f.id}(${f.tabs.length})`;
+    const labelLines = rawLabel.split('\n');
+    const boxInnerH = Math.max(1, r1 - r0 - 1);
+    const linesToDraw = labelLines.slice(0, boxInnerH);
+    const startR = Math.max(r0 + 1, Math.floor((r0 + r1 - linesToDraw.length) / 2) + 1);
+    for (let li = 0; li < linesToDraw.length; li++) {
+      const rowIdx = startR + li;
+      if (rowIdx <= r0 || rowIdx >= r1) continue;
+      const lineText = linesToDraw[li];
+      const maxChars = Math.max(0, c1 - c0 - 1);
+      const clipped = lineText.length > maxChars ? lineText.slice(0, maxChars) : lineText;
+      const startC = Math.max(c0 + 1, Math.floor((c0 + c1 - clipped.length) / 2) + 1);
+      for (let i = 0; i < clipped.length && startC + i < c1; i++) {
+        grid[rowIdx][startC + i] = clipped[i];
+      }
     }
   }
 
@@ -169,16 +186,18 @@ export function renderPersistentHUD(screen?: Screen): void {
   if (STATE.wmPaused) modeBadges.push(`⏸ PAUSED(${META_SYM}F12)`);
   if (STATE.hotkeysPassthrough) modeBadges.push(`⌨ PASSTHRU(${ALTMETA_SYM}F12)`);
   if (STATE.resizeMode) modeBadges.push('⇄ RESIZE');
+  if (STATE.monitorLayoutMode) modeBadges.push('◫ MONITOR-MODE');
   if (ws.floating) modeBadges.push('☁ FLOAT-WS');
   if (sp.visible) modeBadges.push(sp.focused ? '▣ SCRATCH*' : '▢ SCRATCH');
   for (const vm of ss.virtualMonitors) {
     const vmWsName = ss.workspaces[vm.wsIndex]?.name || `WS ${vm.wsIndex + 1}`;
+    const pin = vm.pinned ? '📌' : '';
     if (!vm.visible) {
-      modeBadges.push(`▫ ${vm.name}`);
+      modeBadges.push(`▫ ${pin}${vm.name}`);
     } else if (focusedVm && focusedVm.id === vm.id && (!sp.visible || !sp.focused)) {
-      modeBadges.push(`▣ ${vm.name}*(${vmWsName})`);
+      modeBadges.push(`▣ ${pin}${vm.name}*(${vmWsName})`);
     } else {
-      modeBadges.push(`▢ ${vm.name}(${vmWsName})`);
+      modeBadges.push(`▢ ${pin}${vm.name}(${vmWsName})`);
     }
   }
   if (STATE.tagged.size > 0) modeBadges.push(`🏷 ${STATE.tagged.size}`);
@@ -203,7 +222,16 @@ export function renderPersistentHUD(screen?: Screen): void {
 
   const activeTreeRoot = sp.visible && sp.focused ? sp.root : ws.root;
   const activeId = sp.visible && sp.focused ? sp.activeFrameId : ws.activeFrameId;
-  const asciiMap = buildAsciiSplitMap(activeTreeRoot, activeId, svf);
+  const activeMonitorNodeId = focusedVm ? focusedVm.id : 'physical';
+  const asciiMap =
+    STATE.monitorLayoutMode && ss.monitorTree
+      ? buildAsciiSplitMap(ss.monitorTree, activeMonitorNodeId, svf, (f, isFocused) => {
+          const prefix = isFocused ? '*' : '';
+          if (f.id === 'physical') return `${prefix}Phys`;
+          const vm = ss.virtualMonitors.find((v) => v.id === f.id);
+          return `${prefix}${vm ? vm.name.slice(0, 7) : f.id}`;
+        })
+      : buildAsciiSplitMap(activeTreeRoot, activeId, svf);
   const isPhysicalFocused = (!sp.visible || !sp.focused) && !focusedVm;
   const wsDiagram = formatTreeDiagram(
     physWs.root,
@@ -212,6 +240,9 @@ export function renderPersistentHUD(screen?: Screen): void {
   );
 
   const lines = [header];
+  if (STATE.monitorLayoutMode) {
+    lines.push('u:H-split │ o:V-split │ ⌃Space:explode │ r:rm │ HJKL:focus │ ⇧HJKL:swap │ ⌃HJKL:size │ Enter:apply │ Esc:cancel');
+  }
   if (STATE.restoreProgress) {
     const p = STATE.restoreProgress;
     const verb = p.action === 'opening' ? 'opening…' : 'restoring';
@@ -228,11 +259,12 @@ export function renderPersistentHUD(screen?: Screen): void {
     for (const vm of ss.virtualMonitors) {
       const vmWs = ss.workspaces[vm.wsIndex];
       const vmWsLabel = vmWs ? vmWs.name : `WS ${vm.wsIndex + 1}`;
+      const pin = vm.pinned ? '📌' : '';
       const isVmFocused = Boolean(focusedVm && focusedVm.id === vm.id && (!sp.visible || !sp.focused));
       if (!vm.visible) {
-        lines.push(` ▫ ${vm.name} (${vmWsLabel}) [hidden]`);
+        lines.push(` ▫ ${pin}${vm.name} (${vmWsLabel}) [hidden]`);
       } else {
-        lines.push(`${isVmFocused ? '▶' : ' '}▣ ${vm.name} (${vmWsLabel})`);
+        lines.push(`${isVmFocused ? '▶' : ' '}▣ ${pin}${vm.name} (${vmWsLabel})`);
         if (vmWs) {
           lines.push(formatTreeDiagram(vmWs.root, isVmFocused ? vmWs.activeFrameId : null, '  '));
         }
