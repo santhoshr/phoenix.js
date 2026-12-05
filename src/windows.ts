@@ -1,6 +1,6 @@
 import { CONFIG } from './config';
 import { STATE } from './state';
-import { getLeafFrames, normalizeFrameTabsAndScroll, rectAlmostEqual } from './tree';
+import { getLeafFrames, normalizeFrameTabsAndScroll } from './tree';
 import type { FrameNode, WindowLocation } from './types/wm';
 
 export const IGNORED_BUNDLE_IDS = new Set<string>([
@@ -53,8 +53,10 @@ export function safeWindowTitle(win: Window): string {
 }
 
 /**
- * Finds if `win` is already registered in STATE.windows (by hash, AXUIElement.isEqual, or PID+title+frame)
- * so the same window is never registered twice under different hashes.
+ * Finds if `win` is already registered in STATE.windows (by hash or AXUIElement.isEqual)
+ * so the same window is never registered twice, while distinct windows from the same app
+ * with the same initial title & frame (e.g. Safari "Start Page" / Firefox new windows)
+ * are never collapsed into one entry.
  */
 export function findExistingRegisteredHash(win: Window | null | undefined): number | null {
   if (!win) return null;
@@ -63,10 +65,6 @@ export function findExistingRegisteredHash(win: Window | null | undefined): numb
     if (rawHash && STATE.windows[rawHash]) {
       return rawHash;
     }
-    const app = win.app();
-    const pid = app ? app.processIdentifier() : null;
-    const title = (win.title() || '').trim();
-    const frame = win.frame();
 
     for (const hStr of Object.keys(STATE.windows)) {
       const h = Number(hStr);
@@ -74,17 +72,6 @@ export function findExistingRegisteredHash(win: Window | null | undefined): numb
       if (!meta || !meta.win) continue;
       try {
         if (win.isEqual(meta.win)) {
-          return h;
-        }
-        if (
-          pid &&
-          meta.pid === pid &&
-          title.length > 0 &&
-          meta.rawTitle === title &&
-          frame &&
-          meta.win.frame &&
-          rectAlmostEqual(frame, meta.win.frame(), 8)
-        ) {
           return h;
         }
       } catch (e) {}

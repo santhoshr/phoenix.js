@@ -470,19 +470,12 @@
       if (rawHash && STATE.windows[rawHash]) {
         return rawHash;
       }
-      const app = win.app();
-      const pid = app ? app.processIdentifier() : null;
-      const title = (win.title() || "").trim();
-      const frame = win.frame();
       for (const hStr of Object.keys(STATE.windows)) {
         const h = Number(hStr);
         const meta = STATE.windows[h];
         if (!meta || !meta.win) continue;
         try {
           if (win.isEqual(meta.win)) {
-            return h;
-          }
-          if (pid && meta.pid === pid && title.length > 0 && meta.rawTitle === title && frame && meta.win.frame && rectAlmostEqual(frame, meta.win.frame(), 8)) {
             return h;
           }
         } catch (e) {
