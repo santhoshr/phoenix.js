@@ -535,7 +535,7 @@ export const HELP_KEYBINDING_LINES: string[] = [
   'META+F6 / ALTMETA+F6   : Restore window-to-frame map (matching WS/frames) / Save map',
   'META+F7                : Restore + launch closed apps into matching WS/frames (HUD progress)',
   'META+F9 / ALTMETA+F9   : Switch WS/FS (name, 1-10, N:Name, F9/Enter/Tab:prev) / Reset WS/Scratchpad',
-  'META+U / META+B        : Toggle Desktop Splits HUD / Toggle per-frame top Tab Bars',
+  'ALTMETA+U / META+B     : Toggle Desktop Splits HUD / Toggle per-frame top Tab Bars',
   'META+G / ALTMETA+G     : Go to window (G:any, Enter:WS, Tab:other WS) / Pull window to frame',
   'META+J (or ALTMETA+M)  : Run shell command query',
   'META+Return            : Launch / focus terminal emulator',

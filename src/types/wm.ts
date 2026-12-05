@@ -190,6 +190,7 @@ export interface SavedLayoutFrame {
   type: 'frame';
   maxH: boolean;
   maxV: boolean;
+  layout?: FrameLayoutAlgorithm;
 }
 
 export interface SavedLayoutSplit {

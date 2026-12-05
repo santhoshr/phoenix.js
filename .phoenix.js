@@ -65,8 +65,15 @@
     // Collapsed height when a window is shaded (Alt+Z)
   };
   var OFFSCREEN_ORIGIN = { x: -3e4, y: -3e4 };
+  var STORAGE_WM_MODE_KEY = "notionwm_wm_mode_v1";
   var STORAGE_LAYOUT_KEY = "notionwm_saved_layout_v1";
   var STORAGE_WINDOWS_KEY = "notionwm_saved_windows_v1";
+  function getLayoutStorageKey(mode) {
+    return mode === "herbstluftwm" ? "hlwm_saved_layout_v1" : STORAGE_LAYOUT_KEY;
+  }
+  function getWindowsStorageKey(mode) {
+    return mode === "herbstluftwm" ? "hlwm_saved_windows_v1" : STORAGE_WINDOWS_KEY;
+  }
 
   // src/state.ts
   var nodeIdCounter = 1;
@@ -86,13 +93,20 @@
     };
   }
   function createDefaultWorkspaceTree() {
+    if (STATE && STATE.wmMode === "herbstluftwm") {
+      const single = createFrameNode("F");
+      single.layout = "vertical";
+      return single;
+    }
     const left = createFrameNode("F");
     const right = createFrameNode("F");
+    left.layout = "max";
+    right.layout = "max";
     return {
       id: nextNodeId("S"),
       type: "split",
       dir: "v",
-      // Default workspace layout: 1/2 Left | Right split on screen
+      // Default NotionWM workspace layout: 1/2 Left | Right split on screen
       ratio: 0.5,
       first: left,
       second: right
@@ -187,7 +201,7 @@
           index: i,
           name: `WS ${i + 1}`,
           root,
-          activeFrameId: root.first.id
+          activeFrameId: root.type === "frame" ? root.id : root.first.id
         });
       }
       const spRoot = createDefaultScratchpadTree();
@@ -1204,6 +1218,24 @@
   }
 
   // src/persistence.ts
+  function loadSavedWMMode() {
+    if (typeof Storage === "undefined") return "notionwm";
+    try {
+      const val = Storage.get(STORAGE_WM_MODE_KEY);
+      if (val === "herbstluftwm" || val === "notionwm") {
+        return val;
+      }
+    } catch (e) {
+    }
+    return "notionwm";
+  }
+  function saveWMMode(mode) {
+    if (typeof Storage === "undefined") return;
+    try {
+      Storage.set(STORAGE_WM_MODE_KEY, mode);
+    } catch (e) {
+    }
+  }
   function serializeLayoutNode(node) {
     if (!node) return null;
     if (node.type === "frame") {
@@ -1211,7 +1243,8 @@
         type: "frame",
         id: node.id,
         maxH: Boolean(node.maxH),
-        maxV: Boolean(node.maxV)
+        maxV: Boolean(node.maxV),
+        layout: node.layout
       };
     }
     return {
@@ -1229,6 +1262,12 @@
       const frame = createFrameNode(prefix);
       frame.maxH = Boolean(savedNode.maxH);
       frame.maxV = Boolean(savedNode.maxV);
+      const validLayouts = ["max", "vertical", "horizontal", "grid"];
+      if (savedNode.layout && validLayouts.includes(savedNode.layout)) {
+        frame.layout = savedNode.layout;
+      } else {
+        frame.layout = STATE.wmMode === "herbstluftwm" ? "vertical" : "max";
+      }
       if (savedNode.id) idMap[savedNode.id] = frame.id;
       return frame;
     }
@@ -1360,7 +1399,7 @@
       screens: serializedScreens
     };
     try {
-      Storage.set(STORAGE_LAYOUT_KEY, payload);
+      Storage.set(getLayoutStorageKey(STATE.wmMode), payload);
     } catch (e) {
       notifyToast("Failed to save layout", 1.5);
       return false;
@@ -1370,7 +1409,8 @@
     const ws = ss ? getActiveWorkspace(ss) : null;
     const spSplits = ss ? getLeafFrames(ss.scratchpad.root).length : 1;
     const wsSplits = ws ? getLeafFrames(ws.root).length : 1;
-    const label = inScratchpad ? `💾 Saved Scratchpad (${spSplits} split${spSplits > 1 ? "s" : ""}) & ${ws ? ws.name : "Workspaces"} layout` : `💾 Saved ${ws ? ws.name : "Workspace"} (${wsSplits} split${wsSplits > 1 ? "s" : ""}) & Scratchpad layout`;
+    const modeTag = STATE.wmMode === "herbstluftwm" ? "hlwm" : "NotionWM";
+    const label = inScratchpad ? `💾 [${modeTag}] Saved Scratchpad (${spSplits} split${spSplits > 1 ? "s" : ""}) & ${ws ? ws.name : "Workspaces"} layout` : `💾 [${modeTag}] Saved ${ws ? ws.name : "Workspace"} (${wsSplits} split${wsSplits > 1 ? "s" : ""}) & Scratchpad layout`;
     notifyToast(label, 1.5);
     return true;
   }
@@ -1378,12 +1418,15 @@
     if (typeof Storage === "undefined") return false;
     let saved;
     try {
-      saved = Storage.get(STORAGE_LAYOUT_KEY);
+      saved = Storage.get(getLayoutStorageKey(STATE.wmMode));
     } catch (e) {
       saved = void 0;
     }
     if (!saved || !saved.screens) {
-      if (!silent) notifyToast(`No saved layout found (press ${ALTMETA_LABEL}+F5 to save)`, 1.5);
+      if (!silent) {
+        const modeTag = STATE.wmMode === "herbstluftwm" ? "hlwm" : "NotionWM";
+        notifyToast(`No saved ${modeTag} layout found (press ${ALTMETA_LABEL}+F5 to save)`, 1.5);
+      }
       return false;
     }
     const screens = Screen.all();
@@ -1499,12 +1542,13 @@
       screens: screensPayload
     };
     try {
-      Storage.set(STORAGE_WINDOWS_KEY, payload);
+      Storage.set(getWindowsStorageKey(STATE.wmMode), payload);
     } catch (e) {
       notifyToast("Failed to save window assignments", 1.5);
       return false;
     }
-    notifyToast(`💾 Saved ${totalWindows} window-to-frame assignment${totalWindows === 1 ? "" : "s"}`, 1.5);
+    const modeTag = STATE.wmMode === "herbstluftwm" ? "hlwm" : "NotionWM";
+    notifyToast(`💾 [${modeTag}] Saved ${totalWindows} window-to-frame assignment${totalWindows === 1 ? "" : "s"}`, 1.5);
     return true;
   }
   function findSavedScreenWindowsEntry(savedPayload, scr, screenIdx) {
@@ -1522,12 +1566,15 @@
     if (typeof Storage === "undefined") return false;
     let saved;
     try {
-      saved = Storage.get(STORAGE_WINDOWS_KEY);
+      saved = Storage.get(getWindowsStorageKey(STATE.wmMode));
     } catch (e) {
       saved = void 0;
     }
     if (!saved || !saved.screens) {
-      if (!silent) notifyToast(`No saved window map found (press ${ALTMETA_LABEL}+F6 to save)`, 1.5);
+      if (!silent) {
+        const modeTag = STATE.wmMode === "herbstluftwm" ? "hlwm" : "NotionWM";
+        notifyToast(`No saved ${modeTag} window map found (press ${ALTMETA_LABEL}+F6 to save)`, 1.5);
+      }
       return false;
     }
     const screens = Screen.all();
@@ -1744,12 +1791,15 @@
     if (typeof Storage === "undefined") return false;
     let saved;
     try {
-      saved = Storage.get(STORAGE_WINDOWS_KEY);
+      saved = Storage.get(getWindowsStorageKey(STATE.wmMode));
     } catch (e) {
       saved = void 0;
     }
     if (!saved || !saved.screens) {
-      if (!silent) notifyToast(`No saved window map found (press ${ALTMETA_LABEL}+F6 to save)`, 1.5);
+      if (!silent) {
+        const modeTag = STATE.wmMode === "herbstluftwm" ? "hlwm" : "NotionWM";
+        notifyToast(`No saved ${modeTag} window map found (press ${ALTMETA_LABEL}+F6 to save)`, 1.5);
+      }
       return false;
     }
     const runId = ++restoreLaunchRunId;
@@ -2575,7 +2625,7 @@
     let savedLayout;
     if (typeof Storage !== "undefined") {
       try {
-        savedLayout = Storage.get(STORAGE_LAYOUT_KEY);
+        savedLayout = Storage.get(getLayoutStorageKey(STATE.wmMode));
       } catch (e) {
       }
     }
@@ -4111,7 +4161,7 @@
     "META+F6 / ALTMETA+F6   : Restore window-to-frame map (matching WS/frames) / Save map",
     "META+F7                : Restore + launch closed apps into matching WS/frames (HUD progress)",
     "META+F9 / ALTMETA+F9   : Switch WS/FS (name, 1-10, N:Name, F9/Enter/Tab:prev) / Reset WS/Scratchpad",
-    "META+U / META+B        : Toggle Desktop Splits HUD / Toggle per-frame top Tab Bars",
+    "ALTMETA+U / META+B     : Toggle Desktop Splits HUD / Toggle per-frame top Tab Bars",
     "META+G / ALTMETA+G     : Go to window (G:any, Enter:WS, Tab:other WS) / Pull window to frame",
     "META+J (or ALTMETA+M)  : Run shell command query",
     "META+Return            : Launch / focus terminal emulator",
@@ -4559,9 +4609,10 @@
     }
     const newWsRoot = createDefaultWorkspaceTree();
     ws.root = newWsRoot;
-    ws.activeFrameId = newWsRoot.first.id;
-    const firstFrame = newWsRoot.first.type === "frame" ? newWsRoot.first : getLeafFrames(newWsRoot)[0];
-    const secondFrame = newWsRoot.second.type === "frame" ? newWsRoot.second : getLeafFrames(newWsRoot)[1] || firstFrame;
+    const leaves = getLeafFrames(newWsRoot);
+    const firstFrame = leaves[0];
+    const secondFrame = leaves[1] || firstFrame;
+    ws.activeFrameId = firstFrame.id;
     firstFrame.layout = "max";
     secondFrame.layout = "max";
     allHashes.forEach((h, i) => {
@@ -4570,62 +4621,73 @@
       if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
     });
     normalizeFrameTabsAndScroll(firstFrame);
-    normalizeFrameTabsAndScroll(secondFrame);
+    if (secondFrame !== firstFrame) normalizeFrameTabsAndScroll(secondFrame);
     applyLayout(scr, { forceResize: true, raiseAll: true, focusActive: false });
     notifyToast(`Reset ${ws.name} to default 1/2 split`, 1.2);
+  }
+  function resetAllWorkspacesToModeDefault(targetMode) {
+    const defaultLayout = targetMode === "herbstluftwm" ? "vertical" : "max";
+    for (const scr of Screen.all()) {
+      const ss = getScreenState(scr);
+      if (!ss) continue;
+      for (const ws of ss.workspaces) {
+        const allHashes = getLeafFrames(ws.root).reduce((acc, f) => acc.concat(f.tabs), []);
+        const newRoot = createDefaultWorkspaceTree();
+        ws.root = newRoot;
+        const leaves = getLeafFrames(newRoot);
+        for (const f of leaves) f.layout = defaultLayout;
+        const firstFrame = leaves[0];
+        const secondFrame = leaves[1] || firstFrame;
+        ws.activeFrameId = firstFrame.id;
+        if (targetMode === "herbstluftwm" || secondFrame === firstFrame) {
+          allHashes.forEach((h) => {
+            if (!firstFrame.tabs.includes(h)) firstFrame.tabs.push(h);
+            if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+          });
+          normalizeFrameTabsAndScroll(firstFrame);
+        } else {
+          allHashes.forEach((h, i) => {
+            const target = i % 2 === 0 ? firstFrame : secondFrame;
+            if (!target.tabs.includes(h)) target.tabs.push(h);
+            if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+          });
+          normalizeFrameTabsAndScroll(firstFrame);
+          normalizeFrameTabsAndScroll(secondFrame);
+        }
+      }
+      const sp = ss.scratchpad;
+      const allSpHashes = getLeafFrames(sp.root).reduce((acc, f) => acc.concat(f.tabs), []);
+      const newSpRoot = createDefaultScratchpadTree();
+      newSpRoot.layout = defaultLayout;
+      sp.root = newSpRoot;
+      sp.activeFrameId = newSpRoot.id;
+      sp.box = { x: 0.14, y: 0.14, w: 0.72, h: 0.72 };
+      allSpHashes.forEach((h) => {
+        if (!newSpRoot.tabs.includes(h)) newSpRoot.tabs.push(h);
+        if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+      });
+      normalizeFrameTabsAndScroll(newSpRoot);
+      applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+    }
   }
   function switchWMModeAndReset(targetMode) {
     if (STATE.resizeMode) exitResizeMode();
     if (STATE.helpOpen) closeHelpOverlay();
     STATE.wmMode = targetMode;
+    saveWMMode(targetMode);
     registerModeKeybindings();
-    const scr = currentScreen();
-    const ss = getScreenState(scr);
-    if (scr && ss) {
-      const defaultLayout = targetMode === "herbstluftwm" ? "vertical" : "max";
-      for (const ws2 of ss.workspaces) {
-        for (const f of getLeafFrames(ws2.root)) {
-          f.layout = defaultLayout;
-          for (const h of f.tabs) {
-            if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
-          }
-        }
+    const restored = restoreSavedLayout(true);
+    if (!restored) {
+      resetAllWorkspacesToModeDefault(targetMode);
+    } else {
+      const scr = currentScreen();
+      if (scr) {
+        applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
       }
-      for (const f of getLeafFrames(ss.scratchpad.root)) {
-        f.layout = targetMode === "herbstluftwm" ? "vertical" : "max";
-      }
-      const ws = getActiveWorkspace(ss);
-      const allHashes = getLeafFrames(ws.root).reduce((acc, f) => acc.concat(f.tabs), []);
-      if (targetMode === "herbstluftwm") {
-        const rootFrame = createFrameNode("F");
-        rootFrame.layout = "vertical";
-        ws.root = rootFrame;
-        ws.activeFrameId = rootFrame.id;
-        allHashes.forEach((h) => {
-          if (!rootFrame.tabs.includes(h)) rootFrame.tabs.push(h);
-          if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
-        });
-        normalizeFrameTabsAndScroll(rootFrame);
-      } else {
-        const newWsRoot = createDefaultWorkspaceTree();
-        ws.root = newWsRoot;
-        ws.activeFrameId = newWsRoot.first.id;
-        const firstFrame = newWsRoot.first.type === "frame" ? newWsRoot.first : getLeafFrames(newWsRoot)[0];
-        const secondFrame = newWsRoot.second.type === "frame" ? newWsRoot.second : getLeafFrames(newWsRoot)[1] || firstFrame;
-        firstFrame.layout = "max";
-        secondFrame.layout = "max";
-        allHashes.forEach((h, i) => {
-          const target = i % 2 === 0 ? firstFrame : secondFrame;
-          target.tabs.push(h);
-          if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
-        });
-        normalizeFrameTabsAndScroll(firstFrame);
-        normalizeFrameTabsAndScroll(secondFrame);
-      }
-      applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
     }
+    const wmLabel = targetMode === "herbstluftwm" ? "herbstluftwm" : "NotionWM";
     notifyToast(
-      targetMode === "herbstluftwm" ? "WM Mode: herbstluftwm (vertical tiling, HJKL focus/shift, Space cycle layout)" : "WM Mode: NotionWM (1/2 tabbed split, A/S/D/F tabs, Space scratchpad)",
+      restored ? `WM Mode: ${wmLabel} (restored saved layout)` : `WM Mode: ${wmLabel} (defaulted all workspaces)`,
       2
     );
   }
@@ -4669,6 +4731,10 @@
     bindKey("g", ALTMOD, () => queryPullWindowToActiveFrame());
     bindKey("m", ALTMOD, () => queryShellCommand());
     bindKey("/", MOD, () => showKeybindingsHelp());
+    bindKey("u", ALTMOD, () => {
+      STATE.hudVisible = !STATE.hudVisible;
+      renderPersistentHUD();
+    });
     bindKey("b", MOD, () => {
       CONFIG.SHOW_FRAME_TAB_BARS = !CONFIG.SHOW_FRAME_TAB_BARS;
       renderFrameTabBars();
@@ -4717,10 +4783,6 @@
     bindKey("s", MOD, () => switchTabInActiveFrame(1, false));
     bindKey("d", MOD, () => switchTabInActiveFrame(2, false));
     bindKey("f", MOD, () => switchTabInActiveFrame(3, false));
-    bindKey("u", MOD, () => {
-      STATE.hudVisible = !STATE.hudVisible;
-      renderPersistentHUD();
-    });
     bindKey(".", MOD, () => switchTabInActiveFrame(1, true));
     bindKey(",", MOD, () => switchTabInActiveFrame(-1, true));
     bindKey("]", ALTMOD, () => scrollActiveFrameTabs(1));
@@ -4792,10 +4854,6 @@
       const scr = currentScreen();
       if (scr) focusScreen(scr.next());
     });
-    bindKey("u", ALTMOD, () => {
-      STATE.hudVisible = !STATE.hudVisible;
-      renderPersistentHUD();
-    });
     bindKey("z", MOD, () => toggleShadeFocusedWindow());
   }
   function registerModeKeybindings() {
@@ -4827,10 +4885,12 @@
     daemon: false,
     openAtLogin: false
   });
+  STATE.wmMode = loadSavedWMMode();
   registerEvents();
   registerAllKeybindings();
   Timer.after(0.05, () => {
     syncExistingWindows();
-    notifyToast(`NotionWM loaded (META = ${META_LABEL}, ${META_LABEL}+U: HUD, ${META_LABEL}+/: Help)`, 2);
+    const wmName = STATE.wmMode === "herbstluftwm" ? "herbstluftwm" : "NotionWM";
+    notifyToast(`${wmName} loaded (META = ${META_LABEL}, ${ALTMETA_LABEL}+U: HUD, ${META_LABEL}+/: Help)`, 2);
   });
 })();

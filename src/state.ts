@@ -28,13 +28,20 @@ export function createFrameNode(prefix?: string): FrameNode {
   };
 }
 
-export function createDefaultWorkspaceTree(): SplitNode {
+export function createDefaultWorkspaceTree(): LayoutNode {
+  if (STATE && STATE.wmMode === 'herbstluftwm') {
+    const single = createFrameNode('F');
+    single.layout = 'vertical';
+    return single;
+  }
   const left = createFrameNode('F');
   const right = createFrameNode('F');
+  left.layout = 'max';
+  right.layout = 'max';
   return {
     id: nextNodeId('S'),
     type: 'split',
-    dir: 'v', // Default workspace layout: 1/2 Left | Right split on screen
+    dir: 'v', // Default NotionWM workspace layout: 1/2 Left | Right split on screen
     ratio: 0.5,
     first: left,
     second: right,
@@ -136,7 +143,7 @@ export function getScreenState(screen?: Screen): ScreenState | null {
         index: i,
         name: `WS ${i + 1}`,
         root,
-        activeFrameId: root.first.id,
+        activeFrameId: root.type === 'frame' ? root.id : root.first.id,
       });
     }
     const spRoot = createDefaultScratchpadTree();

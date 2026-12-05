@@ -1,4 +1,4 @@
-import { STORAGE_LAYOUT_KEY } from './config';
+import { getLayoutStorageKey } from './config';
 import { renderFrameTabBars, renderPersistentHUD } from './hud';
 import { applyLayout } from './layout';
 import { applySavedLayoutToScreen, findSavedScreenEntry } from './persistence';
@@ -37,7 +37,7 @@ export function syncExistingWindows(): void {
   let savedLayout: SavedLayoutPayload | undefined;
   if (typeof Storage !== 'undefined') {
     try {
-      savedLayout = Storage.get<SavedLayoutPayload>(STORAGE_LAYOUT_KEY);
+      savedLayout = Storage.get<SavedLayoutPayload>(getLayoutStorageKey(STATE.wmMode));
     } catch (e) {}
   }
 

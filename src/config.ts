@@ -1,4 +1,4 @@
-import type { HideStrategy, HudCorner } from './types/wm';
+import type { HideStrategy, HudCorner, WMMode } from './types/wm';
 
 // ============================================================================
 // SINGLE-PLACE META / ALTMETA MODIFIER CONFIGURATION
@@ -72,5 +72,14 @@ export const CONFIG = {
 };
 
 export const OFFSCREEN_ORIGIN: Point = { x: -30000, y: -30000 };
+export const STORAGE_WM_MODE_KEY = 'notionwm_wm_mode_v1';
 export const STORAGE_LAYOUT_KEY = 'notionwm_saved_layout_v1';
 export const STORAGE_WINDOWS_KEY = 'notionwm_saved_windows_v1';
+
+export function getLayoutStorageKey(mode: WMMode): string {
+  return mode === 'herbstluftwm' ? 'hlwm_saved_layout_v1' : STORAGE_LAYOUT_KEY;
+}
+
+export function getWindowsStorageKey(mode: WMMode): string {
+  return mode === 'herbstluftwm' ? 'hlwm_saved_windows_v1' : STORAGE_WINDOWS_KEY;
+}

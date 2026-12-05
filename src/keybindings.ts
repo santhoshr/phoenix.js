@@ -39,6 +39,7 @@ import {
   restoreSavedLayout,
   restoreWindowAssignments,
   saveCurrentLayout,
+  saveWMMode,
   saveWindowAssignments,
 } from './persistence';
 import {
@@ -152,10 +153,10 @@ function resetCurrentWorkspaceOrScratchpad(): void {
 
   const newWsRoot = createDefaultWorkspaceTree();
   ws.root = newWsRoot;
-  ws.activeFrameId = newWsRoot.first.id;
-  const firstFrame = newWsRoot.first.type === 'frame' ? newWsRoot.first : getLeafFrames(newWsRoot)[0];
-  const secondFrame =
-    newWsRoot.second.type === 'frame' ? newWsRoot.second : getLeafFrames(newWsRoot)[1] || firstFrame;
+  const leaves = getLeafFrames(newWsRoot);
+  const firstFrame = leaves[0];
+  const secondFrame = leaves[1] || firstFrame;
+  ws.activeFrameId = firstFrame.id;
   firstFrame.layout = 'max';
   secondFrame.layout = 'max';
   allHashes.forEach((h, i) => {
@@ -164,77 +165,92 @@ function resetCurrentWorkspaceOrScratchpad(): void {
     if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
   });
   normalizeFrameTabsAndScroll(firstFrame);
-  normalizeFrameTabsAndScroll(secondFrame);
+  if (secondFrame !== firstFrame) normalizeFrameTabsAndScroll(secondFrame);
   applyLayout(scr, { forceResize: true, raiseAll: true, focusActive: false });
   notifyToast(`Reset ${ws.name} to default 1/2 split`, 1.2);
 }
 
+function resetAllWorkspacesToModeDefault(targetMode: WMMode): void {
+  const defaultLayout = targetMode === 'herbstluftwm' ? 'vertical' : 'max';
+
+  for (const scr of Screen.all()) {
+    const ss = getScreenState(scr);
+    if (!ss) continue;
+
+    // Reset EVERY workspace on this screen to the target mode's default (preserving each WS's windows)
+    for (const ws of ss.workspaces) {
+      const allHashes = getLeafFrames(ws.root).reduce<number[]>((acc, f) => acc.concat(f.tabs), []);
+      const newRoot = createDefaultWorkspaceTree();
+      ws.root = newRoot;
+      const leaves = getLeafFrames(newRoot);
+      for (const f of leaves) f.layout = defaultLayout;
+      const firstFrame = leaves[0];
+      const secondFrame = leaves[1] || firstFrame;
+      ws.activeFrameId = firstFrame.id;
+
+      if (targetMode === 'herbstluftwm' || secondFrame === firstFrame) {
+        allHashes.forEach((h) => {
+          if (!firstFrame.tabs.includes(h)) firstFrame.tabs.push(h);
+          if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+        });
+        normalizeFrameTabsAndScroll(firstFrame);
+      } else {
+        allHashes.forEach((h, i) => {
+          const target = i % 2 === 0 ? firstFrame : secondFrame;
+          if (!target.tabs.includes(h)) target.tabs.push(h);
+          if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+        });
+        normalizeFrameTabsAndScroll(firstFrame);
+        normalizeFrameTabsAndScroll(secondFrame);
+      }
+    }
+
+    // Reset Scratchpad to the target mode's default (preserving Scratchpad windows)
+    const sp = ss.scratchpad;
+    const allSpHashes = getLeafFrames(sp.root).reduce<number[]>((acc, f) => acc.concat(f.tabs), []);
+    const newSpRoot = createDefaultScratchpadTree();
+    newSpRoot.layout = defaultLayout;
+    sp.root = newSpRoot;
+    sp.activeFrameId = newSpRoot.id;
+    sp.box = { x: 0.14, y: 0.14, w: 0.72, h: 0.72 };
+    allSpHashes.forEach((h) => {
+      if (!newSpRoot.tabs.includes(h)) newSpRoot.tabs.push(h);
+      if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+    });
+    normalizeFrameTabsAndScroll(newSpRoot);
+
+    applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+  }
+}
+
 /**
  * Switches window management mode to 'notionwm' (META+F11) or 'herbstluftwm' (ALTMETA+F11),
- * rebinds the active keymap, and resets the current workspace layout to that WM's default.
+ * persists the mode, rebinds the active keymap, and restores that mode's saved layout
+ * (or resets ALL workspaces/frames to that mode's default if no saved layout exists).
  */
 export function switchWMModeAndReset(targetMode: WMMode): void {
   if (STATE.resizeMode) exitResizeMode();
   if (STATE.helpOpen) closeHelpOverlay();
 
   STATE.wmMode = targetMode;
+  saveWMMode(targetMode);
   registerModeKeybindings();
 
-  const scr = currentScreen();
-  const ss = getScreenState(scr);
-  if (scr && ss) {
-    // Update frame layout defaults on this screen
-    const defaultLayout = targetMode === 'herbstluftwm' ? 'vertical' : 'max';
-    for (const ws of ss.workspaces) {
-      for (const f of getLeafFrames(ws.root)) {
-        f.layout = defaultLayout;
-        for (const h of f.tabs) {
-          if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
-        }
-      }
+  const restored = restoreSavedLayout(true);
+  if (!restored) {
+    resetAllWorkspacesToModeDefault(targetMode);
+  } else {
+    const scr = currentScreen();
+    if (scr) {
+      applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
     }
-    for (const f of getLeafFrames(ss.scratchpad.root)) {
-      f.layout = targetMode === 'herbstluftwm' ? 'vertical' : 'max';
-    }
-
-    // Reset current workspace to the target WM's default layout (preserving all windows)
-    const ws = getActiveWorkspace(ss);
-    const allHashes = getLeafFrames(ws.root).reduce<number[]>((acc, f) => acc.concat(f.tabs), []);
-    if (targetMode === 'herbstluftwm') {
-      const rootFrame = createFrameNode('F');
-      rootFrame.layout = 'vertical';
-      ws.root = rootFrame;
-      ws.activeFrameId = rootFrame.id;
-      allHashes.forEach((h) => {
-        if (!rootFrame.tabs.includes(h)) rootFrame.tabs.push(h);
-        if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
-      });
-      normalizeFrameTabsAndScroll(rootFrame);
-    } else {
-      const newWsRoot = createDefaultWorkspaceTree();
-      ws.root = newWsRoot;
-      ws.activeFrameId = newWsRoot.first.id;
-      const firstFrame = newWsRoot.first.type === 'frame' ? newWsRoot.first : getLeafFrames(newWsRoot)[0];
-      const secondFrame =
-        newWsRoot.second.type === 'frame' ? newWsRoot.second : getLeafFrames(newWsRoot)[1] || firstFrame;
-      firstFrame.layout = 'max';
-      secondFrame.layout = 'max';
-      allHashes.forEach((h, i) => {
-        const target = i % 2 === 0 ? firstFrame : secondFrame;
-        target.tabs.push(h);
-        if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
-      });
-      normalizeFrameTabsAndScroll(firstFrame);
-      normalizeFrameTabsAndScroll(secondFrame);
-    }
-
-    applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
   }
 
+  const wmLabel = targetMode === 'herbstluftwm' ? 'herbstluftwm' : 'NotionWM';
   notifyToast(
-    targetMode === 'herbstluftwm'
-      ? 'WM Mode: herbstluftwm (vertical tiling, HJKL focus/shift, Space cycle layout)'
-      : 'WM Mode: NotionWM (1/2 tabbed split, A/S/D/F tabs, Space scratchpad)',
+    restored
+      ? `WM Mode: ${wmLabel} (restored saved layout)`
+      : `WM Mode: ${wmLabel} (defaulted all workspaces)`,
     2.0
   );
 }
@@ -293,6 +309,10 @@ function registerSharedKeybindings(): void {
   bindKey('g', ALTMOD, () => queryPullWindowToActiveFrame());
   bindKey('m', ALTMOD, () => queryShellCommand());
   bindKey('/', MOD, () => showKeybindingsHelp());
+  bindKey('u', ALTMOD, () => {
+    STATE.hudVisible = !STATE.hudVisible;
+    renderPersistentHUD();
+  });
   bindKey('b', MOD, () => {
     CONFIG.SHOW_FRAME_TAB_BARS = !CONFIG.SHOW_FRAME_TAB_BARS;
     renderFrameTabBars();
@@ -353,11 +373,6 @@ function registerNotionWMKeybindings(): void {
   bindKey('s', MOD, () => switchTabInActiveFrame(1, false));
   bindKey('d', MOD, () => switchTabInActiveFrame(2, false));
   bindKey('f', MOD, () => switchTabInActiveFrame(3, false));
-
-  bindKey('u', MOD, () => {
-    STATE.hudVisible = !STATE.hudVisible;
-    renderPersistentHUD();
-  });
 
   bindKey('.', MOD, () => switchTabInActiveFrame(1, true));
   bindKey(',', MOD, () => switchTabInActiveFrame(-1, true));
@@ -454,11 +469,6 @@ function registerHerbstluftWMKeybindings(): void {
     if (scr) focusScreen(scr.next());
   });
 
-  // HUD toggle (ALTMETA+U since META+U is split bottom in hlwm)
-  bindKey('u', ALTMOD, () => {
-    STATE.hudVisible = !STATE.hudVisible;
-    renderPersistentHUD();
-  });
   bindKey('z', MOD, () => toggleShadeFocusedWindow());
 }
 
