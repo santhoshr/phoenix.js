@@ -49,6 +49,7 @@ import {
   queryGoToWindow,
   queryPullWindowToActiveFrame,
   queryShellCommand,
+  queryVirtualMonitor,
   queryWorkspace,
   showKeybindingsHelp,
 } from './prompts';
@@ -62,6 +63,10 @@ import {
   getScreenState,
 } from './state';
 import { getLeafFrames, normalizeFrameTabsAndScroll } from './tree';
+import {
+  cycleVirtualMonitorsOnScreen,
+  virtualizeOrDockCurrentWorkspace,
+} from './virtualMonitors';
 import { cycleWorkspace, focusScreen, switchToWorkspace } from './workspaces';
 import type { WMMode } from './types/wm';
 
@@ -257,12 +262,14 @@ export function switchWMModeAndReset(targetMode: WMMode): void {
 }
 
 function registerSharedKeybindings(): void {
-  // --- Screen & Workspaces ---
+  // --- Screen, Virtual Monitors & Workspaces ---
   bindKey('escape', MOD, () => {
+    if (cycleVirtualMonitorsOnScreen(1)) return;
     const scr = currentScreen();
     if (scr) focusScreen(scr.next());
   });
   bindKey('escape', ALTMOD, () => {
+    if (cycleVirtualMonitorsOnScreen(-1)) return;
     const scr = currentScreen();
     if (scr) focusScreen(scr.previous());
   });
@@ -299,6 +306,10 @@ function registerSharedKeybindings(): void {
 
   // Restore + launch closed/unavailable apps into matching workspaces & frames
   bindKey('f7', MOD, () => restoreAndLaunchWindowAssignments(false));
+
+  // Virtual Monitors (no mirroring: 1 unique workspace per monitor)
+  bindKey('f8', MOD, () => queryVirtualMonitor());
+  bindKey('f8', ALTMOD, () => virtualizeOrDockCurrentWorkspace());
 
   // Query/rename workspace; Reset workspace (or Scratchpad when open)
   bindKey('f9', MOD, () => queryWorkspace());
@@ -467,6 +478,7 @@ function registerHerbstluftWMKeybindings(): void {
   bindKey('.', MOD, () => cycleWorkspace(1));
   bindKey(',', MOD, () => cycleWorkspace(-1));
   bindKey('delete', MOD, () => {
+    if (cycleVirtualMonitorsOnScreen(1)) return;
     const scr = currentScreen();
     if (scr) focusScreen(scr.next());
   });

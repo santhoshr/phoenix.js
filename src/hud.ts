@@ -4,6 +4,7 @@ import {
   currentScreen,
   getActiveTreeContext,
   getActiveWorkspace,
+  getFocusedVirtualMonitor,
   getScreenState,
 } from './state';
 import { computeFrameRects, getEffectiveFrameRect, getLeafFrames } from './tree';
@@ -158,6 +159,8 @@ export function renderPersistentHUD(screen?: Screen): void {
 
   const ss = getScreenState(scr);
   if (!ss) return;
+  const physWs = ss.workspaces[ss.activeWsIndex] || ss.workspaces[0];
+  const focusedVm = getFocusedVirtualMonitor(ss);
   const ws = getActiveWorkspace(ss);
   const sp = ss.scratchpad;
   const svf = scr.flippedVisibleFrame();
@@ -168,6 +171,16 @@ export function renderPersistentHUD(screen?: Screen): void {
   if (STATE.resizeMode) modeBadges.push('⇄ RESIZE');
   if (ws.floating) modeBadges.push('☁ FLOAT-WS');
   if (sp.visible) modeBadges.push(sp.focused ? '▣ SCRATCH*' : '▢ SCRATCH');
+  for (const vm of ss.virtualMonitors) {
+    const vmWsName = ss.workspaces[vm.wsIndex]?.name || `WS ${vm.wsIndex + 1}`;
+    if (!vm.visible) {
+      modeBadges.push(`▫ ${vm.name}`);
+    } else if (focusedVm && focusedVm.id === vm.id && (!sp.visible || !sp.focused)) {
+      modeBadges.push(`▣ ${vm.name}*(${vmWsName})`);
+    } else {
+      modeBadges.push(`▢ ${vm.name}(${vmWsName})`);
+    }
+  }
   if (STATE.tagged.size > 0) modeBadges.push(`🏷 ${STATE.tagged.size}`);
   if (STATE.shaded.size > 0) modeBadges.push(`▬ ${STATE.shaded.size}`);
   if (STATE.floating.size > 0) modeBadges.push(`⧉ ${STATE.floating.size}`);
@@ -182,16 +195,19 @@ export function renderPersistentHUD(screen?: Screen): void {
   }
 
   const wmTitle = STATE.wmMode === 'herbstluftwm' ? 'herbstluftwm' : 'NotionWM';
-  const header = `${wmTitle} │ ${ws.name}/${CONFIG.NUM_WORKSPACES}${
+  const activeWsLabel =
+    focusedVm && (!sp.visible || !sp.focused) ? `${focusedVm.name}:${ws.name}` : physWs.name;
+  const header = `${wmTitle} │ ${activeWsLabel}/${ss.workspaces.length}${
     modeBadges.length ? ' │ ' + modeBadges.join(' ') : ''
   }`;
 
   const activeTreeRoot = sp.visible && sp.focused ? sp.root : ws.root;
   const activeId = sp.visible && sp.focused ? sp.activeFrameId : ws.activeFrameId;
   const asciiMap = buildAsciiSplitMap(activeTreeRoot, activeId, svf);
+  const isPhysicalFocused = (!sp.visible || !sp.focused) && !focusedVm;
   const wsDiagram = formatTreeDiagram(
-    ws.root,
-    !sp.visible || !sp.focused ? ws.activeFrameId : null,
+    physWs.root,
+    isPhysicalFocused ? physWs.activeFrameId : null,
     ''
   );
 
@@ -206,6 +222,23 @@ export function renderPersistentHUD(screen?: Screen): void {
     );
   }
   lines.push(asciiMap, '─── Desktop Splits (< >) ───', wsDiagram);
+
+  if (ss.virtualMonitors.length > 0) {
+    lines.push('─── Virtual Monitors ───');
+    for (const vm of ss.virtualMonitors) {
+      const vmWs = ss.workspaces[vm.wsIndex];
+      const vmWsLabel = vmWs ? vmWs.name : `WS ${vm.wsIndex + 1}`;
+      const isVmFocused = Boolean(focusedVm && focusedVm.id === vm.id && (!sp.visible || !sp.focused));
+      if (!vm.visible) {
+        lines.push(` ▫ ${vm.name} (${vmWsLabel}) [hidden]`);
+      } else {
+        lines.push(`${isVmFocused ? '▶' : ' '}▣ ${vm.name} (${vmWsLabel})`);
+        if (vmWs) {
+          lines.push(formatTreeDiagram(vmWs.root, isVmFocused ? vmWs.activeFrameId : null, '  '));
+        }
+      }
+    }
+  }
 
   if (sp.visible) {
     lines.push('─── Scratchpad Splits ───');

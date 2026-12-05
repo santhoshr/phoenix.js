@@ -10,11 +10,28 @@ import {
   STATE,
   currentScreen,
   getActiveTreeContext,
+  getFocusedVirtualMonitor,
   getScreenState,
   recordWindowFocus,
   setEventGuard,
 } from './state';
 import { findFrameById, getLeafFrames, normalizeFrameTabsAndScroll } from './tree';
+import {
+  createVirtualMonitor,
+  findVirtualMonitorByQuery,
+  focusPhysicalMonitor,
+  focusVirtualMonitor,
+  hideVirtualMonitor,
+  removeVirtualMonitor,
+  renameVirtualMonitor,
+  resetMonitorsToOverlap,
+  setVirtualMonitorPosition,
+  setVirtualMonitorSize,
+  snapVirtualMonitorPreset,
+  tileMonitorsNonOverlapping,
+  tileVirtualMonitorsOnly,
+  toggleFocusBetweenPhysicalAndLastVM,
+} from './virtualMonitors';
 import {
   attachWindowToFrame,
   findWindowLocation,
@@ -22,16 +39,20 @@ import {
   safeWindowTitle,
 } from './windows';
 import {
+  createDynamicWorkspace,
   focusFullScreenTarget,
+  formatWorkspaceDisplayName,
   getFullScreenTargetsForScreen,
   recordFullScreenSpace,
   recordSpaceTransition,
+  removeDynamicWorkspace,
   switchToPreviousWorkspaceOrFullScreen,
   switchToWorkspace,
 } from './workspaces';
 import type { InputPromptOptions } from './types/wm';
 
 let activePromptKind: string | null = null;
+let promptSubModal: Modal | null = null;
 
 export function clearPromptKeys(): void {
   for (const id of STATE.promptKeys) {
@@ -42,9 +63,20 @@ export function clearPromptKeys(): void {
   STATE.promptKeys = [];
 }
 
+function closePromptSubModal(): void {
+  if (promptSubModal) {
+    try {
+      promptSubModal.origin = OFFSCREEN_ORIGIN;
+      promptSubModal.close();
+    } catch (e) {}
+    promptSubModal = null;
+  }
+}
+
 export function closeActiveInputPrompt(): void {
   clearPromptKeys();
   activePromptKind = null;
+  closePromptSubModal();
   if (STATE.promptModal) {
     try {
       STATE.promptModal.origin = OFFSCREEN_ORIGIN;
@@ -72,12 +104,52 @@ export function openInputPrompt(
   m.isInput = true;
   m.inputPlaceholder = placeholder;
 
+  const mf = m.frame();
+  const promptY = opts.renderSubPanel
+    ? Math.round(vf.y + vf.height * 0.8 - mf.height)
+    : Math.round(vf.y + vf.height * 0.65);
+
+  const updateSubPanel = (query: string) => {
+    if (!opts.renderSubPanel) return;
+    const text = opts.renderSubPanel(query);
+    if (!text) {
+      closePromptSubModal();
+      return;
+    }
+    if (!promptSubModal) {
+      const sm = new Modal();
+      sm.appearance = 'dark';
+      sm.font = CONFIG.HUD_FONT;
+      sm.weight = 12;
+      sm.duration = 0;
+      sm.animationDuration = 0;
+      sm.hasShadow = true;
+      sm.textAlignment = 'left';
+      sm.text = text;
+      const sf = sm.frame();
+      sm.origin = {
+        x: Math.round(vf.x + (vf.width - sf.width) / 2),
+        y: Math.max(Math.round(vf.y + 16), Math.round(promptY - sf.height - 10)),
+      };
+      sm.show();
+      promptSubModal = sm;
+    } else {
+      promptSubModal.text = text;
+      const sf = promptSubModal.frame();
+      promptSubModal.origin = {
+        x: Math.round(vf.x + (vf.width - sf.width) / 2),
+        y: Math.max(Math.round(vf.y + 16), Math.round(promptY - sf.height - 10)),
+      };
+    }
+  };
+
   let currentValue = '';
   let settled = false;
   const finish = (shouldCommit: boolean, value: string, action?: string) => {
     if (settled) return;
     settled = true;
     clearPromptKeys();
+    closePromptSubModal();
     try {
       m.origin = OFFSCREEN_ORIGIN;
       m.close();
@@ -97,6 +169,7 @@ export function openInputPrompt(
 
   m.textDidChange = (value: string) => {
     currentValue = String(value || '');
+    updateSubPanel(currentValue);
   };
   m.textDidCommit = (value: string, action?: string) => {
     const val = value !== undefined && value !== null ? String(value) : currentValue;
@@ -115,12 +188,12 @@ export function openInputPrompt(
     bindPromptTemp('keypadEnter', [], () => finish(true, currentValue, 'return'));
   }
 
-  const mf = m.frame();
   m.origin = {
     x: Math.round(vf.x + (vf.width - mf.width) / 2),
-    y: Math.round(vf.y + vf.height * 0.65),
+    y: promptY,
   };
   m.show();
+  updateSubPanel('');
   m.focus();
   STATE.promptModal = m;
   activePromptKind = opts.kind || null;
@@ -132,16 +205,25 @@ function focusWindowByHash(h: number): boolean {
 
   const loc = findWindowLocation(h);
   if (loc && loc.type === 'workspace') {
-    const prevWsIdx = loc.screenState.activeWsIndex;
-    if (prevWsIdx !== loc.workspace.index) {
-      loc.screenState.prevWsIndex = prevWsIdx;
-    }
-    loc.screenState.activeWsIndex = loc.workspace.index;
-    recordSpaceTransition(
-      loc.screenState,
-      { type: 'workspace', wsIndex: prevWsIdx },
-      { type: 'workspace', wsIndex: loc.workspace.index }
+    const matchingVm = loc.screenState.virtualMonitors.find(
+      (v) => v.visible && v.wsIndex === loc.workspace.index
     );
+    if (matchingVm) {
+      loc.screenState.activeVirtualMonitorId = matchingVm.id;
+      loc.screenState.lastVirtualMonitorId = matchingVm.id;
+    } else {
+      const prevWsIdx = loc.screenState.activeWsIndex;
+      if (prevWsIdx !== loc.workspace.index) {
+        loc.screenState.prevWsIndex = prevWsIdx;
+      }
+      loc.screenState.activeWsIndex = loc.workspace.index;
+      loc.screenState.activeVirtualMonitorId = null;
+      recordSpaceTransition(
+        loc.screenState,
+        { type: 'workspace', wsIndex: prevWsIdx },
+        { type: 'workspace', wsIndex: loc.workspace.index }
+      );
+    }
     loc.workspace.activeFrameId = loc.frame.id;
     loc.frame.activeTab = loc.tabIndex;
     normalizeFrameTabsAndScroll(loc.frame);
@@ -395,6 +477,84 @@ export function queryPullWindowToActiveFrame(): void {
   );
 }
 
+const WS_MENU_COMMANDS: string[] = [
+  `Enter / Tab / ${META_LABEL}+F9 : Switch to previous workspace / full-screen app`,
+  '1..N | <name>          : Switch to workspace by number, name, or FS app',
+  '<#>:Name               : Rename workspace (1-10 keeps "WS #:", empty resets)',
+  'cr [name]              : Create new workspace (WS 11, WS 12, ... or custom name)',
+  'rm [#|name]            : Remove extra workspace (11+ only; 1-10 protected)',
+];
+
+function buildWorkspaceMenuPanel(query: string): string {
+  const scr = currentScreen();
+  const ss = getScreenState(scr);
+  const q = (query || '').trim().toLowerCase();
+  const lines: string[] = ['─── Renamed & Extra Workspaces ───'];
+
+  if (ss) {
+    const focusedVm = getFocusedVirtualMonitor(ss);
+    const activeWsIdx = focusedVm ? focusedVm.wsIndex : ss.activeWsIndex;
+    const interesting = ss.workspaces.filter(
+      (ws) => ws.index >= CONFIG.NUM_WORKSPACES || ws.name !== `WS ${ws.index + 1}`
+    );
+
+    if (interesting.length === 0) {
+      lines.push('  (None yet — use "2:Code" to rename or "cr [name]" to create WS 11+)');
+    } else {
+      for (const ws of interesting) {
+        const num = ws.index + 1;
+        const winCount = getLeafFrames(ws.root).reduce((sum, f) => sum + f.tabs.length, 0);
+        const vmOwner = ss.virtualMonitors.find((v) => v.visible && v.wsIndex === ws.index);
+        const isActive = ws.index === activeWsIdx;
+        const marker = isActive ? '▶' : ' ';
+        const tag = vmOwner
+          ? ` [${vmOwner.name}]`
+          : ws.index === ss.activeWsIndex
+          ? ' [Physical]'
+          : '';
+        const entry = `${marker} ${String(num).padStart(2, ' ')} │ ${ws.name} (${winCount} win)${tag}`;
+        if (!q || entry.toLowerCase().includes(q)) {
+          lines.push(entry);
+        }
+      }
+    }
+  }
+
+  lines.push('─── Commands ───');
+  const filteredCmds = q
+    ? WS_MENU_COMMANDS.filter((c) => c.toLowerCase().includes(q))
+    : WS_MENU_COMMANDS;
+  if (filteredCmds.length > 0) {
+    lines.push(...filteredCmds.map((c) => `  ${c}`));
+  } else {
+    lines.push('  (Press Enter to match workspace / FS app or run command)');
+  }
+
+  return lines.join('\n');
+}
+
+function findWorkspaceByQuery(
+  workspaces: { index: number; name: string }[],
+  query: string
+): { index: number; name: string } | null {
+  const trimmed = query.trim();
+  if (!trimmed) return null;
+  if (/^\d+$/.test(trimmed)) {
+    const num = parseInt(trimmed, 10);
+    if (!isNaN(num) && num >= 1 && num <= workspaces.length) {
+      return workspaces[num - 1];
+    }
+  }
+  const q = trimmed.toLowerCase();
+  const stripPrefix = (name: string) => name.replace(/^ws\s*\d+\s*:\s*/i, '').trim().toLowerCase();
+  return (
+    workspaces.find((ws) => ws.name.toLowerCase() === q || stripPrefix(ws.name) === q) ||
+    workspaces.find((ws) => ws.name.toLowerCase().startsWith(q) || stripPrefix(ws.name).startsWith(q)) ||
+    workspaces.find((ws) => ws.name.toLowerCase().includes(q)) ||
+    null
+  );
+}
+
 export function queryWorkspace(): void {
   // Pressing META+F9 again while the workspace prompt is open switches to previous workspace / full-screen app
   if (STATE.promptModal && activePromptKind === 'workspace') {
@@ -404,57 +564,80 @@ export function queryWorkspace(): void {
   }
 
   openInputPrompt(
-    `Workspace (1-10, name, FS app, "2:Name", or Enter/Tab/${META_LABEL}+F9: prev):`,
+    `Workspace (1-N, name, "2:Name", cr [name], rm [#|name], Enter/${META_LABEL}+F9: prev):`,
     (val) => {
       if (!val) {
         switchToPreviousWorkspaceOrFullScreen();
         return;
       }
       const scr = currentScreen();
-    const ss = getScreenState(scr);
-    if (!scr || !ss) return;
+      const ss = getScreenState(scr);
+      if (!scr || !ss) return;
 
-    // 1. Rename/clear & switch syntax: "<number>:<new name>" (empty after ':' resets to "WS <number>")
-    const renameMatch = val.match(/^(\d+)\s*:\s*(.*)$/);
-    if (renameMatch) {
-      const num = parseInt(renameMatch[1], 10);
-      if (!isNaN(num) && num >= 1 && num <= CONFIG.NUM_WORKSPACES) {
-        const newName = renameMatch[2].trim();
-        ss.workspaces[num - 1].name = newName.length > 0 ? newName : `WS ${num}`;
-        let onFullScreen = false;
-        try {
-          const curSpace = scr.currentSpace();
-          onFullScreen = Boolean(curSpace && curSpace.isFullScreen());
-        } catch (e) {}
-        if (!onFullScreen && ss.activeWsIndex === num - 1) {
-          renderPersistentHUD(scr);
-          renderFrameTabBars(scr);
-        } else {
-          switchToWorkspace(num - 1);
+      const parts = val.split(/\s+/);
+      const cmd = parts[0].toLowerCase();
+      const rest = parts.slice(1).join(' ').trim();
+
+      // 0a. Create dynamic workspace: "cr" or "cr <name>"
+      if (cmd === 'cr' || cmd === 'create') {
+        createDynamicWorkspace(rest || undefined);
+        return;
+      }
+
+      // 0b. Remove dynamic workspace (11+ only): "rm" or "rm <# or name>"
+      if (cmd === 'rm' || cmd === 'del' || cmd === 'delete') {
+        const focusedVm = getFocusedVirtualMonitor(ss);
+        const activeIdx = focusedVm ? focusedVm.wsIndex : ss.activeWsIndex;
+        const target = rest ? findWorkspaceByQuery(ss.workspaces, rest) : ss.workspaces[activeIdx];
+        if (!target) {
+          notifyToast(`No workspace matching "${rest}"`, 1.4);
+          return;
         }
+        removeDynamicWorkspace(target.index);
         return;
       }
-    }
 
-    // 2. Pure workspace number: "1" .. "10"
-    if (/^\d+$/.test(val)) {
-      const num = parseInt(val, 10);
-      if (!isNaN(num) && num >= 1 && num <= CONFIG.NUM_WORKSPACES) {
-        switchToWorkspace(num - 1);
+      // 1. Rename/clear & switch syntax: "<number>:<new name>" (1-10 keeps "WS #:", empty resets to "WS #")
+      const renameMatch = val.match(/^(\d+)\s*:\s*(.*)$/);
+      if (renameMatch) {
+        const num = parseInt(renameMatch[1], 10);
+        if (!isNaN(num) && num >= 1 && num <= ss.workspaces.length) {
+          const newName = renameMatch[2].trim();
+          ss.workspaces[num - 1].name = formatWorkspaceDisplayName(num, newName);
+          let onFullScreen = false;
+          try {
+            const curSpace = scr.currentSpace();
+            onFullScreen = Boolean(curSpace && curSpace.isFullScreen());
+          } catch (e) {}
+          const focusedVm = getFocusedVirtualMonitor(ss);
+          const curActiveIdx = focusedVm ? focusedVm.wsIndex : ss.activeWsIndex;
+          if (!onFullScreen && curActiveIdx === num - 1) {
+            renderPersistentHUD(scr);
+            renderFrameTabBars(scr);
+          } else {
+            switchToWorkspace(num - 1);
+          }
+          return;
+        }
+      }
+
+      // 2. Pure workspace number: "1" .. "N"
+      if (/^\d+$/.test(val)) {
+        const num = parseInt(val, 10);
+        if (!isNaN(num) && num >= 1 && num <= ss.workspaces.length) {
+          switchToWorkspace(num - 1);
+          return;
+        }
+      }
+
+      const q = val.toLowerCase();
+
+      // 3. Match workspace by name (exact -> prefix -> substring, ignoring "WS N: " prefix)
+      const wsMatch = findWorkspaceByQuery(ss.workspaces, val);
+      if (wsMatch) {
+        switchToWorkspace(wsMatch.index);
         return;
       }
-    }
-
-    const q = val.toLowerCase();
-
-    // 3. Match workspace by name (exact -> prefix -> substring)
-    const wsExact = ss.workspaces.find((ws) => ws.name.toLowerCase() === q);
-    const wsPrefix = wsExact || ss.workspaces.find((ws) => ws.name.toLowerCase().startsWith(q));
-    const wsSub = wsPrefix || ss.workspaces.find((ws) => ws.name.toLowerCase().includes(q));
-    if (wsSub) {
-      switchToWorkspace(wsSub.index);
-      return;
-    }
 
     // 4. Match native full-screen app/window on current screen (or other screens)
     const screensToSearch = [scr].concat(Screen.all().filter((s) => s.identifier() !== scr.identifier()));
@@ -484,7 +667,287 @@ export function queryWorkspace(): void {
 
     notifyToast(`No workspace or full-screen app matching "${val}"`, 1.5);
     },
-    { allowEmptyCommit: true, kind: 'workspace' }
+    { allowEmptyCommit: true, kind: 'workspace', renderSubPanel: buildWorkspaceMenuPanel }
+  );
+}
+
+const VM_MENU_COMMANDS: string[] = [
+  'Enter / Tab                  : Toggle focus Physical ↔ last VM',
+  'cr [name]                    : Create new Virtual Monitor (optional name)',
+  '<name> | <#> | physical      : Focus / show matching VM (or 0/physical/main)',
+  'size <w%> [h%]               : Resize active VM box (min 20, max 100)',
+  'pos <x%> <y%>                : Move active VM box top-left (min 0, max 80)',
+  'tile [left|right|top|bottom] [60 40] : Zero-overlap tile (VM on side; aliases: tile-l/r/t/b/v)',
+  'tile-vm | tile-vm-v                  : Tile only visible VMs edge-to-edge (100% screen)',
+  'reset                        : Restore Physical 100% & VMs to overlapping boxes',
+  'left/right/top/bottom/center : Snap active VM to half-screen or center',
+  'hide [name]                  : Hide active (or named) VM & park its workspace',
+  'show [name]                  : Show & focus hidden VM',
+  'rm [name]                    : Remove active (or named) VM',
+  '<#>:Name | rename <Name>     : Rename VM (empty after ":" resets to VM#)',
+];
+
+function buildVirtualMonitorMenuPanel(query: string): string {
+  const scr = currentScreen();
+  const ss = getScreenState(scr);
+  const q = (query || '').trim().toLowerCase();
+  const lines: string[] = ['─── Available Monitors ───'];
+
+  if (ss) {
+    const focusedVm = getFocusedVirtualMonitor(ss);
+    const physWs = ss.workspaces[ss.activeWsIndex];
+    const physWsName = physWs ? physWs.name : `WS ${ss.activeWsIndex + 1}`;
+    const physMarker = !focusedVm ? '▶' : ' ';
+    const physGeom = ss.physicalBox
+      ? `tiled ${Math.round(ss.physicalBox.w * 100)}×${Math.round(ss.physicalBox.h * 100)}%`
+      : '100%';
+    lines.push(`${physMarker} 0 │ Physical   (${physWsName})  [${!focusedVm ? 'focused' : 'visible'} · ${physGeom}]`);
+
+    if (ss.virtualMonitors.length === 0) {
+      lines.push('    (No Virtual Monitors yet — type "cr" or "cr <name>" to create one)');
+    } else {
+      ss.virtualMonitors.forEach((vm, idx) => {
+        const vmWs = ss.workspaces[vm.wsIndex];
+        const wsName = vmWs ? vmWs.name : `WS ${vm.wsIndex + 1}`;
+        const isFocused = Boolean(focusedVm && focusedVm.id === vm.id);
+        const marker = isFocused ? '▶' : ' ';
+        const status = !vm.visible
+          ? 'hidden'
+          : `${isFocused ? 'focused' : 'visible'} · ${Math.round(vm.box.w * 100)}×${Math.round(vm.box.h * 100)}% @ ${Math.round(vm.box.x * 100)},${Math.round(vm.box.y * 100)}%`;
+        const entry = `${marker} ${idx + 1} │ ${vm.name.padEnd(10, ' ')} (${wsName})  [${status}]`;
+        if (!q || entry.toLowerCase().includes(q)) {
+          lines.push(entry);
+        }
+      });
+    }
+  }
+
+  lines.push('─── Commands ───');
+  const filteredCmds = q
+    ? VM_MENU_COMMANDS.filter((c) => c.toLowerCase().includes(q))
+    : VM_MENU_COMMANDS;
+  if (filteredCmds.length > 0) {
+    lines.push(...filteredCmds.map((c) => `  ${c}`));
+  } else {
+    lines.push('  (Press Enter to match VM or run command)');
+  }
+
+  return lines.join('\n');
+}
+
+export function queryVirtualMonitor(): void {
+  // Pressing META+F8 again while open toggles focus between Physical and last Virtual Monitor
+  if (STATE.promptModal && activePromptKind === 'vm') {
+    closeActiveInputPrompt();
+    toggleFocusBetweenPhysicalAndLastVM();
+    return;
+  }
+
+  openInputPrompt(
+    'VM Menu (cr [name], name/#, size, pos, tile, reset, rm — Enter: toggle):',
+    (val) => {
+      if (!val) {
+        toggleFocusBetweenPhysicalAndLastVM();
+        return;
+      }
+      const scr = currentScreen();
+      const ss = getScreenState(scr);
+      if (!scr || !ss) return;
+
+      const lower = val.toLowerCase();
+      const parts = val.split(/\s+/);
+      const cmd = parts[0].toLowerCase();
+      const rest = parts.slice(1).join(' ').trim();
+
+      if (cmd === 'cr' || cmd === 'create') {
+        createVirtualMonitor(undefined, rest || undefined);
+        return;
+      }
+
+      if (lower === '0' || lower === 'physical' || lower === 'main') {
+        focusPhysicalMonitor(scr);
+        notifyToast(`Focused Physical Monitor (${ss.workspaces[ss.activeWsIndex].name})`, 1.1);
+        return;
+      }
+
+      if (cmd === 'size') {
+        const targetVm =
+          getFocusedVirtualMonitor(ss) || ss.virtualMonitors.find((v) => v.visible) || null;
+        if (!targetVm) {
+          notifyToast('No visible Virtual Monitor to resize', 1.3);
+          return;
+        }
+        const nums = parts
+          .slice(1)
+          .map((p) => Number(p.replace(/%$/, '')))
+          .filter((n) => !isNaN(n));
+        if (nums.length < 1) {
+          notifyToast('Usage: size <w%> [h%] (min 20, max 100)', 1.6);
+          return;
+        }
+        setVirtualMonitorSize(targetVm, nums[0], nums.length >= 2 ? nums[1] : undefined);
+        return;
+      }
+
+      if (cmd === 'pos') {
+        const targetVm =
+          getFocusedVirtualMonitor(ss) || ss.virtualMonitors.find((v) => v.visible) || null;
+        if (!targetVm) {
+          notifyToast('No visible Virtual Monitor to move', 1.3);
+          return;
+        }
+        const nums = parts
+          .slice(1)
+          .map((p) => Number(p.replace(/%$/, '')))
+          .filter((n) => !isNaN(n));
+        if (nums.length < 2) {
+          notifyToast('Usage: pos <x%> <y%> (min 0, max 80)', 1.6);
+          return;
+        }
+        setVirtualMonitorPosition(targetVm, nums[0], nums[1]);
+        return;
+      }
+
+      if (
+        cmd === 'tile' ||
+        cmd === 'tile-h' ||
+        cmd === 'tile-r' ||
+        cmd === 'tile-right' ||
+        cmd === 'tile-l' ||
+        cmd === 'tile-left' ||
+        cmd === 'tile-v' ||
+        cmd === 'tile-b' ||
+        cmd === 'tile-bottom' ||
+        cmd === 'tile-t' ||
+        cmd === 'tile-top'
+      ) {
+        let dir: 'left' | 'right' | 'top' | 'bottom' = 'right';
+        let weightStart = 1;
+        if (cmd === 'tile-l' || cmd === 'tile-left') dir = 'left';
+        else if (cmd === 'tile-t' || cmd === 'tile-top') dir = 'top';
+        else if (cmd === 'tile-v' || cmd === 'tile-b' || cmd === 'tile-bottom') dir = 'bottom';
+        else if (cmd === 'tile' && parts[1]) {
+          const d = parts[1].toLowerCase();
+          if (d === 'left' || d === 'l') {
+            dir = 'left';
+            weightStart = 2;
+          } else if (d === 'right' || d === 'r') {
+            dir = 'right';
+            weightStart = 2;
+          } else if (d === 'top' || d === 't') {
+            dir = 'top';
+            weightStart = 2;
+          } else if (d === 'bottom' || d === 'b') {
+            dir = 'bottom';
+            weightStart = 2;
+          }
+        }
+        const weightArgs = parts
+          .slice(weightStart)
+          .map((p) => Number(p))
+          .filter((n) => !isNaN(n) && n > 0);
+        tileMonitorsNonOverlapping(dir, weightArgs.length > 0 ? weightArgs : undefined);
+        return;
+      }
+
+      if (lower === 'tile-vm' || lower === 'tilevm') {
+        tileVirtualMonitorsOnly('h');
+        return;
+      }
+      if (lower === 'tile-vm-v' || lower === 'tilevm-v') {
+        tileVirtualMonitorsOnly('v');
+        return;
+      }
+
+      if (lower === 'reset') {
+        resetMonitorsToOverlap();
+        return;
+      }
+
+      if (
+        lower === 'left' ||
+        lower === 'right' ||
+        lower === 'top' ||
+        lower === 'bottom' ||
+        lower === 'center'
+      ) {
+        const targetVm =
+          getFocusedVirtualMonitor(ss) || ss.virtualMonitors.find((v) => v.visible) || null;
+        if (!targetVm) {
+          notifyToast('No visible Virtual Monitor to snap', 1.3);
+          return;
+        }
+        snapVirtualMonitorPreset(targetVm, lower);
+        return;
+      }
+
+      if (cmd === 'hide') {
+        const targetVm = rest
+          ? findVirtualMonitorByQuery(ss, rest)
+          : getFocusedVirtualMonitor(ss) || ss.virtualMonitors.find((v) => v.visible) || null;
+        if (!targetVm) {
+          notifyToast(rest ? `No Virtual Monitor matching "${rest}"` : 'No active Virtual Monitor to hide', 1.4);
+          return;
+        }
+        hideVirtualMonitor(targetVm, scr);
+        return;
+      }
+
+      if (cmd === 'show') {
+        const targetVm = rest
+          ? findVirtualMonitorByQuery(ss, rest)
+          : ss.virtualMonitors.find((v) => !v.visible) || ss.virtualMonitors[0] || null;
+        if (!targetVm) {
+          notifyToast(rest ? `No Virtual Monitor matching "${rest}"` : 'No hidden Virtual Monitor to show', 1.4);
+          return;
+        }
+        focusVirtualMonitor(targetVm, scr);
+        return;
+      }
+
+      if (cmd === 'rm' || cmd === 'del' || cmd === 'delete') {
+        const targetVm = rest
+          ? findVirtualMonitorByQuery(ss, rest)
+          : getFocusedVirtualMonitor(ss) || ss.virtualMonitors[ss.virtualMonitors.length - 1] || null;
+        if (!targetVm) {
+          notifyToast(rest ? `No Virtual Monitor matching "${rest}"` : 'No Virtual Monitor to remove', 1.4);
+          return;
+        }
+        removeVirtualMonitor(targetVm, scr);
+        return;
+      }
+
+      // Rename syntax: "<# or name>:<newName>" (empty after ':' resets to VM#)
+      const renameColon = val.match(/^([^:]+)\s*:\s*(.*)$/);
+      if (renameColon) {
+        const targetVm = findVirtualMonitorByQuery(ss, renameColon[1]);
+        if (targetVm) {
+          renameVirtualMonitor(targetVm, renameColon[2], scr);
+          return;
+        }
+      }
+
+      if (cmd === 'rename') {
+        const targetVm =
+          getFocusedVirtualMonitor(ss) || ss.virtualMonitors.find((v) => v.visible) || ss.virtualMonitors[0] || null;
+        if (!targetVm) {
+          notifyToast('No Virtual Monitor to rename', 1.3);
+          return;
+        }
+        renameVirtualMonitor(targetVm, rest, scr);
+        return;
+      }
+
+      // Focus/show matching Virtual Monitor by index, name, or workspace name
+      const match = findVirtualMonitorByQuery(ss, val);
+      if (match) {
+        focusVirtualMonitor(match, scr);
+        return;
+      }
+
+      notifyToast(`No Virtual Monitor or command matching "${val}"`, 1.5);
+    },
+    { allowEmptyCommit: true, kind: 'vm', renderSubPanel: buildVirtualMonitorMenuPanel }
   );
 }
 
@@ -534,7 +997,8 @@ export const HELP_KEYBINDING_LINES: string[] = [
   'META+F5 / ALTMETA+F5   : Restore saved layout / Save Workspace & Scratchpad layout',
   'META+F6 / ALTMETA+F6   : Restore window-to-frame map (matching WS/frames) / Save map',
   'META+F7                : Restore + launch closed apps into matching WS/frames (HUD progress)',
-  'META+F9 / ALTMETA+F9   : Switch WS/FS (name, 1-10, N:Name, F9/Enter/Tab:prev) / Reset WS/Scratchpad',
+  'META+F8 / ALTMETA+F8   : VM Menu (cr [name], size 20-100, pos 0-80, tile, reset, rm) / Virtualize WS',
+  'META+F9 / ALTMETA+F9   : WS Menu (1-N, N:Name, cr [name], rm, prev) / Reset WS or Scratchpad',
   'ALTMETA+U / META+B     : Toggle Desktop Splits HUD / Toggle per-frame top Tab Bars',
   'META+G / ALTMETA+G     : Go to window (G:any, Enter:WS, Tab:other WS) / Pull window to frame',
   'META+J (or ALTMETA+M)  : Run shell command query',
@@ -568,7 +1032,8 @@ export const HLWM_HELP_KEYBINDING_LINES: string[] = [
   'META+F5 / ALTMETA+F5   : Restore saved layout / Save Workspace & Scratchpad layout',
   'META+F6 / ALTMETA+F6   : Restore window-to-frame map / Save window-to-frame map',
   'META+F7                : Restore + launch closed apps into matching WS/frames',
-  'META+F9 / ALTMETA+F9   : Switch WS/FS (name, 1-10, N:Name, F9/Enter/Tab:prev) / Reset WS',
+  'META+F8 / ALTMETA+F8   : VM Menu (cr [name], size 20-100, pos 0-80, tile, reset, rm) / Virtualize WS',
+  'META+F9 / ALTMETA+F9   : WS Menu (1-N, N:Name, cr [name], rm, prev) / Reset WS',
   'ALTMETA+U / META+B     : Toggle Desktop Splits HUD / Toggle per-frame top Tab Bars',
   'META+G / ALTMETA+G     : Go to window (G:any, Enter:WS, Tab:other WS) / Pull window to frame',
   'META+Return / ALTMETA+M: Launch terminal emulator / Run shell command query',

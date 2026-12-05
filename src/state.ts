@@ -2,9 +2,11 @@ import { CONFIG } from './config';
 import type {
   FrameNode,
   LayoutNode,
+  ScratchpadBox,
   ScreenState,
   SplitNode,
   TreeContext,
+  VirtualMonitor,
   WMState,
   WorkspaceState,
 } from './types/wm';
@@ -161,13 +163,50 @@ export function getScreenState(screen?: Screen): ScreenState | null {
         activeFrameId: spRoot.id,
         box: { x: 0.14, y: 0.14, w: 0.72, h: 0.72 },
       },
+      virtualMonitors: [],
+      activeVirtualMonitorId: null,
+      lastVirtualMonitorId: null,
+      physicalBox: null,
     };
   }
   return STATE.screens[id];
 }
 
+export function boxToRect(svf: Rectangle, box: ScratchpadBox): Rectangle {
+  return {
+    x: Math.round(svf.x + svf.width * box.x),
+    y: Math.round(svf.y + svf.height * box.y),
+    width: Math.max(160, Math.round(svf.width * box.w)),
+    height: Math.max(120, Math.round(svf.height * box.h)),
+  };
+}
+
+export function getFocusedVirtualMonitor(screenState: ScreenState): VirtualMonitor | null {
+  if (!screenState.activeVirtualMonitorId) return null;
+  const vm = screenState.virtualMonitors.find(
+    (v) => v.id === screenState.activeVirtualMonitorId && v.visible
+  );
+  if (!vm) {
+    screenState.activeVirtualMonitorId = null;
+    return null;
+  }
+  return vm;
+}
+
 export function getActiveWorkspace(screenState: ScreenState): WorkspaceState {
+  const vm = getFocusedVirtualMonitor(screenState);
+  if (vm && screenState.workspaces[vm.wsIndex]) {
+    return screenState.workspaces[vm.wsIndex];
+  }
   return screenState.workspaces[screenState.activeWsIndex];
+}
+
+export function getVisibleWorkspaceIndices(screenState: ScreenState): Set<number> {
+  const set = new Set<number>([screenState.activeWsIndex]);
+  for (const vm of screenState.virtualMonitors) {
+    if (vm.visible) set.add(vm.wsIndex);
+  }
+  return set;
 }
 
 export function getActiveTreeContext(screen?: Screen): TreeContext {
@@ -176,18 +215,11 @@ export function getActiveTreeContext(screen?: Screen): TreeContext {
   const svf = scr.flippedVisibleFrame();
 
   if (ss.scratchpad.visible && ss.scratchpad.focused) {
-    const b = ss.scratchpad.box;
-    const bounds: Rectangle = {
-      x: Math.round(svf.x + svf.width * b.x),
-      y: Math.round(svf.y + svf.height * b.y),
-      width: Math.round(svf.width * b.w),
-      height: Math.round(svf.height * b.h),
-    };
     return {
       isScratchpad: true,
       screen: scr,
       screenState: ss,
-      bounds,
+      bounds: boxToRect(svf, ss.scratchpad.box),
       get root(): LayoutNode {
         return ss.scratchpad.root;
       },
@@ -203,13 +235,39 @@ export function getActiveTreeContext(screen?: Screen): TreeContext {
     };
   }
 
-  const ws = getActiveWorkspace(ss);
+  const vm = getFocusedVirtualMonitor(ss);
+  if (vm && ss.workspaces[vm.wsIndex]) {
+    const ws = ss.workspaces[vm.wsIndex];
+    return {
+      isScratchpad: false,
+      virtualMonitor: vm,
+      screen: scr,
+      screenState: ss,
+      workspace: ws,
+      bounds: boxToRect(svf, vm.box),
+      get root(): LayoutNode {
+        return ws.root;
+      },
+      set root(val: LayoutNode) {
+        ws.root = val;
+      },
+      get activeFrameId(): string {
+        return ws.activeFrameId;
+      },
+      set activeFrameId(val: string) {
+        ws.activeFrameId = val;
+      },
+    };
+  }
+
+  const ws = ss.workspaces[ss.activeWsIndex];
+  const bounds = ss.physicalBox ? boxToRect(svf, ss.physicalBox) : svf;
   return {
     isScratchpad: false,
     screen: scr,
     screenState: ss,
     workspace: ws,
-    bounds: svf,
+    bounds,
     get root(): LayoutNode {
       return ws.root;
     },

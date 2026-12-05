@@ -7,6 +7,7 @@ import {
   currentScreen,
   getActiveTreeContext,
   getActiveWorkspace,
+  getFocusedVirtualMonitor,
   getScreenState,
   isEventGuarded,
   recordWindowFocus,
@@ -263,13 +264,35 @@ export function handleClosedWindow(win: Window | null | undefined): void {
   delete STATE.windows[h];
 
   if (loc) {
-    // Guard against macOS auto-focusing a parked window from another workspace or Scratchpad after close
+    // Guard against macOS auto-focusing a window from another monitor, workspace, or Scratchpad after close
     setEventGuard(450);
     STATE.armedEmptyFrame = null;
+    const scr =
+      (loc.type !== 'floating'
+        ? Screen.all().find((s) => s.identifier() === loc.screenState.screenId)
+        : null) || currentScreen();
+    const ss = loc.type !== 'floating' ? loc.screenState : getScreenState(scr);
+    const focusedVm = ss ? getFocusedVirtualMonitor(ss) : null;
+    const spFocused = Boolean(ss && ss.scratchpad.visible && ss.scratchpad.focused);
+
+    // Determine whether the closed window belonged to the currently focused monitor/container
+    let wasInFocusedContainer = false;
+    if (loc.type === 'scratchpad') {
+      wasInFocusedContainer = spFocused;
+    } else if (loc.type === 'workspace') {
+      if (!spFocused) {
+        if (focusedVm) {
+          wasInFocusedContainer = loc.workspace.index === focusedVm.wsIndex;
+        } else {
+          wasInFocusedContainer = loc.workspace.index === loc.screenState.activeWsIndex;
+        }
+      }
+    }
+
     if (loc.type !== 'floating') {
       normalizeFrameTabsAndScroll(loc.frame);
       // If the closed window emptied its frame, focus a sibling non-empty frame in the SAME container
-      // so macOS keeps focus on this workspace instead of falling back to a parked window elsewhere.
+      // so macOS keeps focus on this monitor/workspace instead of jumping to another monitor.
       if (loc.frame.tabs.length === 0) {
         const containerRoot =
           loc.type === 'scratchpad' ? loc.screenState.scratchpad.root : loc.workspace.root;
@@ -282,12 +305,23 @@ export function handleClosedWindow(win: Window | null | undefined): void {
           } else {
             loc.workspace.activeFrameId = siblingWithTabs.id;
           }
-          applyLayout(currentScreen(), { forceResize: false, raiseActive: true, focusActive: true });
+          applyLayout(scr, {
+            forceResize: false,
+            raiseActive: wasInFocusedContainer,
+            focusActive: wasInFocusedContainer,
+          });
           return;
         }
       }
     }
-    applyLayout(currentScreen(), { forceResize: false, raiseActive: true, focusActive: false });
+
+    // If the closed window was in the focused container and tabs remain, explicitly re-focus the
+    // remaining active window on THAT monitor so macOS cannot switch focus to another monitor.
+    applyLayout(scr, {
+      forceResize: false,
+      raiseActive: wasInFocusedContainer,
+      focusActive: wasInFocusedContainer,
+    });
   } else {
     renderPersistentHUD();
     renderFrameTabBars();
@@ -366,7 +400,7 @@ export function registerEvents(): void {
     if (anyRemoved && !STATE.wmPaused && !STATE.isApplyingLayout) {
       setEventGuard(450);
       STATE.armedEmptyFrame = null;
-      applyLayout(currentScreen(), { forceResize: false, raiseActive: true, focusActive: false });
+      applyLayout(currentScreen(), { forceResize: false, raiseActive: true, focusActive: true });
     }
   });
 
@@ -502,12 +536,43 @@ export function registerEvents(): void {
       normalizeFrameTabsAndScroll(loc.frame);
       recordWindowFocus(h);
     } else if (loc.type === 'workspace') {
-      if (loc.workspace.index === loc.screenState.activeWsIndex) {
+      const prevVmId = loc.screenState.activeVirtualMonitorId;
+      const prevSpFocused = loc.screenState.scratchpad.focused;
+      const matchingVm = loc.screenState.virtualMonitors.find(
+        (v) => v.visible && v.wsIndex === loc.workspace.index
+      );
+      let switchedMonitor = false;
+      if (matchingVm) {
+        switchedMonitor = prevVmId !== matchingVm.id || prevSpFocused;
         loc.screenState.scratchpad.focused = false;
+        loc.screenState.activeVirtualMonitorId = matchingVm.id;
+        loc.screenState.lastVirtualMonitorId = matchingVm.id;
         loc.workspace.activeFrameId = loc.frame.id;
         loc.frame.activeTab = loc.tabIndex;
         normalizeFrameTabsAndScroll(loc.frame);
         recordWindowFocus(h);
+      } else if (loc.workspace.index === loc.screenState.activeWsIndex) {
+        switchedMonitor = prevVmId !== null || prevSpFocused;
+        loc.screenState.scratchpad.focused = false;
+        loc.screenState.activeVirtualMonitorId = null;
+        loc.workspace.activeFrameId = loc.frame.id;
+        loc.frame.activeTab = loc.tabIndex;
+        normalizeFrameTabsAndScroll(loc.frame);
+        recordWindowFocus(h);
+      }
+
+      // When clicking into a different monitor (VM or Physical) that has multiple splits/windows,
+      // immediately bring all visible frames of that monitor forward as one cohesive z-order layer
+      // so its windows never intermingle with underlying monitors.
+      if (switchedMonitor && loc.screenState.virtualMonitors.some((v) => v.visible)) {
+        const wsFrames = getLeafFrames(loc.workspace.root);
+        const hasOtherFrames = wsFrames.some((f) => f.id !== loc.frame.id && f.tabs.length > 0);
+        if (hasOtherFrames) {
+          const targetScr =
+            Screen.all().find((s) => s.identifier() === loc.screenState.screenId) || currentScreen();
+          applyLayout(targetScr, { forceResize: false, raiseActive: true, focusActive: true });
+          return;
+        }
       }
     }
     renderPersistentHUD();

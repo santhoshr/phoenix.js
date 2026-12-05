@@ -1,10 +1,13 @@
+import { CONFIG } from './config';
 import { notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
 import { applyLayout } from './layout';
 import {
   STATE,
+  createDefaultWorkspaceTree,
   currentScreen,
   getActiveTreeContext,
   getActiveWorkspace,
+  getFocusedVirtualMonitor,
   getScreenState,
   nowMs,
   recordWindowFocus,
@@ -448,12 +451,44 @@ export function switchToWorkspace(index: number): void {
     }
   }
 
+  // If focused inside a Virtual Monitor, switch THAT Virtual Monitor's workspace (swapping if shown elsewhere)
+  const focusedVm = !fromFullScreen ? getFocusedVirtualMonitor(ss) : null;
+  if (focusedVm) {
+    if (index === focusedVm.wsIndex) return;
+    const oldVmWs = focusedVm.wsIndex;
+    const otherVm = ss.virtualMonitors.find(
+      (v) => v.visible && v.id !== focusedVm.id && v.wsIndex === index
+    );
+    if (ss.activeWsIndex === index) {
+      // Swap with physical monitor (no mirroring)
+      ss.activeWsIndex = oldVmWs;
+      focusedVm.wsIndex = index;
+    } else if (otherVm) {
+      // Swap with other visible VM (no mirroring)
+      otherVm.wsIndex = oldVmWs;
+      focusedVm.wsIndex = index;
+    } else {
+      focusedVm.wsIndex = index;
+    }
+    ss.scratchpad.focused = false;
+    STATE.scratchpadReturnFs = null;
+    STATE.helpReturnFs = null;
+    applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+    return;
+  }
+
   // Pressing the shortcut for the already-active workspace alternates to the previous workspace
   let targetIndex = index;
   if (!fromFullScreen && targetIndex === ss.activeWsIndex) {
     if (ss.prevWsIndex !== null && ss.prevWsIndex !== ss.activeWsIndex) {
       targetIndex = ss.prevWsIndex;
     }
+  }
+
+  // No mirroring: if targetIndex is currently shown on a visible Virtual Monitor, swap tags with it
+  const conflictVm = ss.virtualMonitors.find((v) => v.visible && v.wsIndex === targetIndex);
+  if (conflictVm && targetIndex !== ss.activeWsIndex) {
+    conflictVm.wsIndex = ss.activeWsIndex;
   }
 
   const fromTarget: PrevSpaceTarget =
@@ -678,6 +713,140 @@ export function switchToPreviousWorkspaceOrFullScreen(): boolean {
 
   notifyToast('No previous workspace or full-screen app', 1.4);
   return false;
+}
+
+export function formatWorkspaceDisplayName(num: number, rawName?: string): string {
+  const trimmed = (rawName || '').trim();
+  if (!trimmed) return `WS ${num}`;
+  if (num <= CONFIG.NUM_WORKSPACES) {
+    const stripped = trimmed.replace(new RegExp(`^WS\\s*${num}\\s*[:\\-]?\\s*`, 'i'), '').trim();
+    return stripped ? `WS ${num}: ${stripped}` : `WS ${num}`;
+  }
+  return trimmed;
+}
+
+export function createDynamicWorkspace(customName?: string): WorkspaceState | null {
+  const scr = currentScreen();
+  const ss = getScreenState(scr);
+  if (!scr || !ss) return null;
+
+  const newIdx = ss.workspaces.length;
+  const num = newIdx + 1;
+  const root = createDefaultWorkspaceTree();
+  const leaves = getLeafFrames(root);
+  const ws: WorkspaceState = {
+    index: newIdx,
+    name: formatWorkspaceDisplayName(num, customName),
+    root,
+    activeFrameId: leaves[0].id,
+    floating: false,
+  };
+  ss.workspaces.push(ws);
+  switchToWorkspace(newIdx);
+  notifyToast(`Created workspace ${num}: ${ws.name}`, 1.3);
+  return ws;
+}
+
+export function removeDynamicWorkspace(targetIndex: number): boolean {
+  const scr = currentScreen();
+  const ss = getScreenState(scr);
+  if (!scr || !ss) return false;
+
+  if (targetIndex < CONFIG.NUM_WORKSPACES) {
+    notifyToast(`Cannot remove base workspaces 1-${CONFIG.NUM_WORKSPACES}`, 1.5);
+    return false;
+  }
+  if (targetIndex < 0 || targetIndex >= ss.workspaces.length) {
+    notifyToast('Workspace not found', 1.3);
+    return false;
+  }
+
+  const removedWs = ss.workspaces[targetIndex];
+  const removedName = removedWs.name;
+
+  // Rescue any windows on the removed workspace into WS 1's active/first frame
+  const fallbackWs = ss.workspaces[0];
+  const fallbackFrame =
+    findFrameById(fallbackWs.root, fallbackWs.activeFrameId) || getLeafFrames(fallbackWs.root)[0];
+  const rescuedHashes = getLeafFrames(removedWs.root).reduce<number[]>((acc, f) => acc.concat(f.tabs), []);
+  if (fallbackFrame && rescuedHashes.length > 0) {
+    for (const h of rescuedHashes) {
+      if (!fallbackFrame.tabs.includes(h)) fallbackFrame.tabs.push(h);
+      if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+    }
+    normalizeFrameTabsAndScroll(fallbackFrame);
+  }
+
+  // Remove the workspace and re-index subsequent dynamic workspaces
+  ss.workspaces.splice(targetIndex, 1);
+  for (let i = targetIndex; i < ss.workspaces.length; i++) {
+    const oldNum = ss.workspaces[i].index + 1;
+    const newNum = i + 1;
+    ss.workspaces[i].index = i;
+    if (ss.workspaces[i].name === `WS ${oldNum}`) {
+      ss.workspaces[i].name = `WS ${newNum}`;
+    }
+  }
+
+  // Update physical monitor active/prev workspace indices
+  if (ss.activeWsIndex === targetIndex) {
+    ss.activeWsIndex = Math.max(0, targetIndex - 1);
+  } else if (ss.activeWsIndex > targetIndex) {
+    ss.activeWsIndex -= 1;
+  }
+  if (ss.prevWsIndex === targetIndex) {
+    ss.prevWsIndex = null;
+  } else if (ss.prevWsIndex !== null && ss.prevWsIndex > targetIndex) {
+    ss.prevWsIndex -= 1;
+  }
+
+  // Update Virtual Monitors referencing the removed or shifted workspace indices
+  for (const vm of ss.virtualMonitors) {
+    if (vm.wsIndex === targetIndex) {
+      // Pick first unshown workspace, or hide VM if none available
+      const used = new Set<number>([ss.activeWsIndex]);
+      for (const other of ss.virtualMonitors) {
+        if (other.id !== vm.id && other.visible) used.add(other.wsIndex);
+      }
+      let freeIdx = -1;
+      for (let i = 0; i < ss.workspaces.length; i++) {
+        if (!used.has(i)) {
+          freeIdx = i;
+          break;
+        }
+      }
+      if (freeIdx >= 0) {
+        vm.wsIndex = freeIdx;
+      } else {
+        vm.wsIndex = 0;
+        vm.visible = false;
+        if (ss.activeVirtualMonitorId === vm.id) ss.activeVirtualMonitorId = null;
+      }
+    } else if (vm.wsIndex > targetIndex) {
+      vm.wsIndex -= 1;
+    }
+  }
+
+  // Update lastPlacement.wsIndex for tracked windows on this screen
+  for (const hStr of Object.keys(STATE.windows)) {
+    const meta = STATE.windows[Number(hStr)];
+    if (meta?.lastPlacement && meta.lastPlacement.screenId === ss.screenId && !meta.lastPlacement.isScratchpad) {
+      if (meta.lastPlacement.wsIndex === targetIndex) {
+        meta.lastPlacement.wsIndex = 0;
+      } else if (meta.lastPlacement.wsIndex > targetIndex) {
+        meta.lastPlacement.wsIndex -= 1;
+      }
+    }
+  }
+
+  applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+  notifyToast(
+    rescuedHashes.length > 0
+      ? `Removed "${removedName}" (moved ${rescuedHashes.length} win → ${fallbackWs.name})`
+      : `Removed workspace "${removedName}"`,
+    1.5
+  );
+  return true;
 }
 
 export function focusScreen(targetScreen: Screen | undefined): void {

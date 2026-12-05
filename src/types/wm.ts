@@ -50,6 +50,14 @@ export interface ScratchpadState {
   box: ScratchpadBox;
 }
 
+export interface VirtualMonitor {
+  id: string;
+  name: string;
+  wsIndex: number;
+  visible: boolean;
+  box: ScratchpadBox;
+}
+
 export type PrevSpaceTarget =
   | { type: 'workspace'; wsIndex: number }
   | { type: 'fullscreen'; spaceHash: number };
@@ -62,6 +70,10 @@ export interface ScreenState {
   prevSpaceTarget: PrevSpaceTarget | null;
   lastSpaceTarget: PrevSpaceTarget | null;
   scratchpad: ScratchpadState;
+  virtualMonitors: VirtualMonitor[];
+  activeVirtualMonitorId: string | null;
+  lastVirtualMonitorId: string | null;
+  physicalBox: ScratchpadBox | null;
 }
 
 export interface WindowPlacement {
@@ -116,6 +128,7 @@ export interface PooledFrameBar {
 
 export interface TreeContext {
   isScratchpad: boolean;
+  virtualMonitor?: VirtualMonitor;
   screen: Screen;
   screenState: ScreenState;
   workspace?: WorkspaceState;
@@ -152,6 +165,7 @@ export interface ApplyFrameOptions {
   forceResize?: boolean;
   raiseActive?: boolean;
   focusActive?: boolean;
+  bringToFront?: boolean;
 }
 
 export interface ApplyLayoutOptions {
@@ -170,6 +184,7 @@ export interface RouteWindowOptions {
 export interface InputPromptOptions {
   allowEmptyCommit?: boolean;
   kind?: string;
+  renderSubPanel?: (query: string) => string;
 }
 
 export interface CycleTargetWorkspace {

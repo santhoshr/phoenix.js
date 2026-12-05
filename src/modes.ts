@@ -10,6 +10,10 @@ import { applyLayout } from './layout';
 import { closeHelpOverlay } from './prompts';
 import { STATE, getActiveTreeContext } from './state';
 import { findNearestAncestorSplit } from './tree';
+import {
+  resizeFocusedVirtualMonitorBox,
+  snapFocusedVirtualMonitorBox,
+} from './virtualMonitors';
 import type { CardinalDirection, SplitDirection } from './types/wm';
 
 /**
@@ -81,6 +85,19 @@ export function adjustSplitOrScratchpad(axis: SplitDirection, delta: number): vo
       box.y = Math.max(0.02, (1 - box.h) / 2);
     }
     applyLayout(ctx.screen, { forceResize: true, focusActive: false });
+    return;
+  }
+
+  if (ctx.virtualMonitor) {
+    const box = ctx.virtualMonitor.box;
+    if (axis === 'v') {
+      box.w = Math.min(1, Math.max(0.2, box.w + delta));
+      if (box.x + box.w > 1) box.x = Math.max(0, 1 - box.w);
+    } else {
+      box.h = Math.min(1, Math.max(0.2, box.h + delta));
+      if (box.y + box.h > 1) box.y = Math.max(0, 1 - box.h);
+    }
+    applyLayout(ctx.screen, { forceResize: true, focusActive: false });
   }
 }
 
@@ -112,15 +129,29 @@ export function enterResizeMode(): void {
   bindTemp('k', [], () => resizeOrFloat('up', 'h', -CONFIG.RESIZE_STEP));
   bindTemp('j', [], () => resizeOrFloat('down', 'h', CONFIG.RESIZE_STEP));
 
-  // Shift+Arrows / Shift+HJKL in Resize Mode snaps a floating window to edges/corners
-  bindTemp('left', ['shift'], () => hlwmShiftFloatingWindow('left'));
-  bindTemp('right', ['shift'], () => hlwmShiftFloatingWindow('right'));
-  bindTemp('up', ['shift'], () => hlwmShiftFloatingWindow('up'));
-  bindTemp('down', ['shift'], () => hlwmShiftFloatingWindow('down'));
-  bindTemp('h', ['shift'], () => hlwmShiftFloatingWindow('left'));
-  bindTemp('l', ['shift'], () => hlwmShiftFloatingWindow('right'));
-  bindTemp('k', ['shift'], () => hlwmShiftFloatingWindow('up'));
-  bindTemp('j', ['shift'], () => hlwmShiftFloatingWindow('down'));
+  // Shift+Arrows / Shift+HJKL in Resize Mode snaps a Virtual Monitor or floating window to edges/corners
+  const shiftVmOrFloat = (dir: CardinalDirection) => {
+    if (snapFocusedVirtualMonitorBox(dir)) return;
+    hlwmShiftFloatingWindow(dir);
+  };
+  bindTemp('left', ['shift'], () => shiftVmOrFloat('left'));
+  bindTemp('right', ['shift'], () => shiftVmOrFloat('right'));
+  bindTemp('up', ['shift'], () => shiftVmOrFloat('up'));
+  bindTemp('down', ['shift'], () => shiftVmOrFloat('down'));
+  bindTemp('h', ['shift'], () => shiftVmOrFloat('left'));
+  bindTemp('l', ['shift'], () => shiftVmOrFloat('right'));
+  bindTemp('k', ['shift'], () => shiftVmOrFloat('up'));
+  bindTemp('j', ['shift'], () => shiftVmOrFloat('down'));
+
+  // Ctrl+Arrows / Ctrl+HJKL in Resize Mode resizes the focused Virtual Monitor box directly
+  bindTemp('left', ['ctrl'], () => resizeFocusedVirtualMonitorBox('left'));
+  bindTemp('right', ['ctrl'], () => resizeFocusedVirtualMonitorBox('right'));
+  bindTemp('up', ['ctrl'], () => resizeFocusedVirtualMonitorBox('up'));
+  bindTemp('down', ['ctrl'], () => resizeFocusedVirtualMonitorBox('down'));
+  bindTemp('h', ['ctrl'], () => resizeFocusedVirtualMonitorBox('left'));
+  bindTemp('l', ['ctrl'], () => resizeFocusedVirtualMonitorBox('right'));
+  bindTemp('k', ['ctrl'], () => resizeFocusedVirtualMonitorBox('up'));
+  bindTemp('j', ['ctrl'], () => resizeFocusedVirtualMonitorBox('down'));
 
   bindTemp('=', [], () => {
     if (resetFocusedFloatingWindow()) return;
@@ -135,6 +166,10 @@ export function enterResizeMode(): void {
       ctx.screenState.scratchpad.box = { x: 0.14, y: 0.14, w: 0.72, h: 0.72 };
       changed = true;
     }
+    if (ctx.virtualMonitor) {
+      ctx.virtualMonitor.box = { x: 0.14, y: 0.14, w: 0.72, h: 0.72 };
+      changed = true;
+    }
     if (changed) {
       applyLayout(ctx.screen, { forceResize: true, focusActive: false });
     }
@@ -144,7 +179,13 @@ export function enterResizeMode(): void {
   bindTemp('return', [], exitResizeMode);
 
   renderPersistentHUD();
-  notifyToast('Resize Mode: Arrows/HJKL resize split (= reset, Esc/Enter exit)', 2.0);
+  const inVm = Boolean(getActiveTreeContext().virtualMonitor);
+  notifyToast(
+    inVm
+      ? 'Resize Mode (VM): Arrows=split, Ctrl+Arrows=VM size, Shift+Arrows=snap, = reset, Esc exit'
+      : 'Resize Mode: Arrows/HJKL resize split (= reset, Esc/Enter exit)',
+    2.2
+  );
 }
 
 export function exitResizeMode(): void {
