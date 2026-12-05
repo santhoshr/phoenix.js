@@ -3497,18 +3497,41 @@
     const ctx = getActiveTreeContext();
     const target = findFrameById(ctx.root, ctx.activeFrameId);
     if (!target) return;
+    normalizeFrameTabsAndScroll(target);
+    const windowCount = target.tabs.length;
+    const layout = target.layout || (STATE.wmMode === "herbstluftwm" ? "vertical" : "max");
     const rects = computeFrameRects(ctx.root, ctx.bounds, CONFIG.GAP);
     const baseRect = rects[target.id] || ctx.bounds;
-    const dir = baseRect.width >= baseRect.height ? "v" : "h";
+    const alignAuto = baseRect.width > baseRect.height ? "v" : "h";
+    let dir;
+    if (windowCount <= 1 || layout === "max") {
+      dir = alignAuto;
+    } else if (layout === "grid" && windowCount === 2) {
+      dir = "v";
+    } else if (layout === "horizontal") {
+      dir = "v";
+    } else {
+      dir = "h";
+    }
+    const nc1 = Math.ceil(windowCount / 2);
+    let ratio = 0.5;
+    if ((layout === "horizontal" || layout === "vertical") && windowCount > 1) {
+      ratio = Math.min(0.9, Math.max(0.1, nc1 / windowCount));
+    }
     const firstFrame = createFrameNode(ctx.isScratchpad ? "SP" : "F");
     const secondFrame = createFrameNode(ctx.isScratchpad ? "SP" : "F");
-    firstFrame.layout = target.layout || "vertical";
-    secondFrame.layout = target.layout || "vertical";
-    const mid = Math.ceil(target.tabs.length / 2);
-    firstFrame.tabs = target.tabs.slice(0, mid);
-    secondFrame.tabs = target.tabs.slice(mid);
-    firstFrame.activeTab = Math.min(target.activeTab, Math.max(0, firstFrame.tabs.length - 1));
-    secondFrame.activeTab = 0;
+    firstFrame.layout = layout;
+    secondFrame.layout = layout;
+    firstFrame.tabs = target.tabs.slice(0, nc1);
+    secondFrame.tabs = target.tabs.slice(nc1);
+    const focusedInSecond = windowCount > 1 && target.activeTab >= nc1;
+    if (focusedInSecond) {
+      firstFrame.activeTab = Math.max(0, firstFrame.tabs.length - 1);
+      secondFrame.activeTab = Math.min(target.activeTab - nc1, Math.max(0, secondFrame.tabs.length - 1));
+    } else {
+      firstFrame.activeTab = Math.min(target.activeTab, Math.max(0, firstFrame.tabs.length - 1));
+      secondFrame.activeTab = 0;
+    }
     for (const h of target.tabs) {
       if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
     }
@@ -3516,7 +3539,7 @@
       id: nextNodeId("S"),
       type: "split",
       dir,
-      ratio: 0.5,
+      ratio,
       first: firstFrame,
       second: secondFrame
     };
@@ -3528,7 +3551,7 @@
     } else {
       parent.second = splitNode;
     }
-    ctx.activeFrameId = firstFrame.id;
+    ctx.activeFrameId = focusedInSecond ? secondFrame.id : firstFrame.id;
     applyLayout(ctx.screen, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
   }
   function findNeighborTabIndexInFrame(frame, dir) {

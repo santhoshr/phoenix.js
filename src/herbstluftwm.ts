@@ -50,28 +50,59 @@ export function hlwmCycleLayout(): void {
 }
 
 /**
- * herbstluftwm `split explode`: splits the current frame into two subframes along its
- * longer dimension and distributes its windows evenly between them.
+ * herbstluftwm `split explode` (matches herbstluftwm/src/frametree.cpp):
+ * Splits the active frame IN PLACE along its current layout axis with a proportional ratio
+ * (`ceil(n/2) / n` for vertical/horizontal layouts) so windows stay in their exact visual positions,
+ * and keeps focus on whichever subframe now holds the previously focused window.
  */
 export function hlwmSplitExplode(): void {
   const ctx = getActiveTreeContext();
   const target = findFrameById(ctx.root, ctx.activeFrameId);
   if (!target) return;
 
+  normalizeFrameTabsAndScroll(target);
+  const windowCount = target.tabs.length;
+  const layout: FrameLayoutAlgorithm =
+    target.layout || (STATE.wmMode === 'herbstluftwm' ? 'vertical' : 'max');
+
   const rects = computeFrameRects(ctx.root, ctx.bounds, CONFIG.GAP);
   const baseRect = rects[target.id] || ctx.bounds;
-  const dir: 'h' | 'v' = baseRect.width >= baseRect.height ? 'v' : 'h';
+  // In our tree: 'v' = Left|Right (hlwm SplitAlign::horizontal), 'h' = Top/Bottom (hlwm SplitAlign::vertical)
+  const alignAuto: 'h' | 'v' = baseRect.width > baseRect.height ? 'v' : 'h';
+
+  let dir: 'h' | 'v';
+  if (windowCount <= 1 || layout === 'max') {
+    dir = alignAuto;
+  } else if (layout === 'grid' && windowCount === 2) {
+    dir = 'v';
+  } else if (layout === 'horizontal') {
+    dir = 'v';
+  } else {
+    dir = 'h';
+  }
+
+  const nc1 = Math.ceil(windowCount / 2);
+  let ratio = 0.5;
+  if ((layout === 'horizontal' || layout === 'vertical') && windowCount > 1) {
+    ratio = Math.min(0.9, Math.max(0.1, nc1 / windowCount));
+  }
 
   const firstFrame = createFrameNode(ctx.isScratchpad ? 'SP' : 'F');
   const secondFrame = createFrameNode(ctx.isScratchpad ? 'SP' : 'F');
-  firstFrame.layout = target.layout || 'vertical';
-  secondFrame.layout = target.layout || 'vertical';
+  firstFrame.layout = layout;
+  secondFrame.layout = layout;
 
-  const mid = Math.ceil(target.tabs.length / 2);
-  firstFrame.tabs = target.tabs.slice(0, mid);
-  secondFrame.tabs = target.tabs.slice(mid);
-  firstFrame.activeTab = Math.min(target.activeTab, Math.max(0, firstFrame.tabs.length - 1));
-  secondFrame.activeTab = 0;
+  firstFrame.tabs = target.tabs.slice(0, nc1);
+  secondFrame.tabs = target.tabs.slice(nc1);
+
+  const focusedInSecond = windowCount > 1 && target.activeTab >= nc1;
+  if (focusedInSecond) {
+    firstFrame.activeTab = Math.max(0, firstFrame.tabs.length - 1);
+    secondFrame.activeTab = Math.min(target.activeTab - nc1, Math.max(0, secondFrame.tabs.length - 1));
+  } else {
+    firstFrame.activeTab = Math.min(target.activeTab, Math.max(0, firstFrame.tabs.length - 1));
+    secondFrame.activeTab = 0;
+  }
 
   for (const h of target.tabs) {
     if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
@@ -81,7 +112,7 @@ export function hlwmSplitExplode(): void {
     id: nextNodeId('S'),
     type: 'split',
     dir,
-    ratio: 0.5,
+    ratio,
     first: firstFrame,
     second: secondFrame,
   };
@@ -95,7 +126,7 @@ export function hlwmSplitExplode(): void {
     parent.second = splitNode;
   }
 
-  ctx.activeFrameId = firstFrame.id;
+  ctx.activeFrameId = focusedInSecond ? secondFrame.id : firstFrame.id;
   applyLayout(ctx.screen, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
 }
 
