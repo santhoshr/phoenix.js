@@ -46,7 +46,7 @@ export function recordSpaceTransition(
   ss.lastSpaceTarget = to;
 }
 
-export function isWorkspaceNonEmpty(ws: WorkspaceState | null | undefined): boolean {
+export function isWorkspaceNonEmpty(ws: WorkspaceState | null | undefined, screenId?: string): boolean {
   if (!ws || !ws.root) return false;
   const frames = getLeafFrames(ws.root);
   for (const f of frames) {
@@ -55,6 +55,14 @@ export function isWorkspaceNonEmpty(ws: WorkspaceState | null | undefined): bool
       const meta = STATE.windows[h];
       if (meta && meta.win) return true;
     }
+  }
+  for (const h of STATE.floating) {
+    if (STATE.fullScreenWinHashes.has(h)) continue;
+    const meta = STATE.windows[h];
+    if (!meta || !meta.win || !meta.lastPlacement) continue;
+    if (meta.lastPlacement.isScratchpad) continue;
+    if (screenId && meta.lastPlacement.screenId && meta.lastPlacement.screenId !== screenId) continue;
+    if (meta.lastPlacement.wsIndex === ws.index) return true;
   }
   return false;
 }

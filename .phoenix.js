@@ -1272,6 +1272,36 @@
           }
         }
       }
+      for (const h of STATE.floating) {
+        const meta = STATE.windows[h];
+        if (!meta || !meta.win) continue;
+        const lp = meta.lastPlacement;
+        if (lp && lp.screenId && lp.screenId !== ss.screenId) continue;
+        const shouldBeVisible = lp ? lp.isScratchpad ? sp.visible : lp.wsIndex === ss.activeWsIndex : true;
+        if (!shouldBeVisible) {
+          if (!STATE.parked.has(h)) {
+            try {
+              const live = meta.win.frame();
+              if (live && live.width >= 100 && live.height >= 60) {
+                meta.floatRect = { ...live };
+              }
+            } catch (e) {
+            }
+          }
+          parkWindow(h, scr);
+        } else if (STATE.parked.has(h)) {
+          unparkWindow(h);
+          if (meta.floatRect) {
+            const targetRect = getWindowTargetRect(h, meta.floatRect);
+            try {
+              meta.win.setFrame(targetRect);
+              meta.lastAppliedRect = { ...targetRect };
+              meta.win.raise();
+            } catch (e) {
+            }
+          }
+        }
+      }
     } finally {
       STATE.isApplyingLayout = false;
       setEventGuard(180);
@@ -2147,7 +2177,7 @@
     }
     ss.lastSpaceTarget = to;
   }
-  function isWorkspaceNonEmpty(ws) {
+  function isWorkspaceNonEmpty(ws, screenId) {
     if (!ws || !ws.root) return false;
     const frames = getLeafFrames(ws.root);
     for (const f of frames) {
@@ -2156,6 +2186,14 @@
         const meta = STATE.windows[h];
         if (meta && meta.win) return true;
       }
+    }
+    for (const h of STATE.floating) {
+      if (STATE.fullScreenWinHashes.has(h)) continue;
+      const meta = STATE.windows[h];
+      if (!meta || !meta.win || !meta.lastPlacement) continue;
+      if (meta.lastPlacement.isScratchpad) continue;
+      if (screenId && meta.lastPlacement.screenId && meta.lastPlacement.screenId !== screenId) continue;
+      if (meta.lastPlacement.wsIndex === ws.index) return true;
     }
     return false;
   }
@@ -3552,6 +3590,15 @@
     } else {
       detachWindowEverywhere(h);
       STATE.floating.add(h);
+      const ss = getScreenState(scr);
+      if (ss && STATE.windows[h] && !STATE.windows[h].lastPlacement) {
+        STATE.windows[h].lastPlacement = {
+          screenId: ss.screenId,
+          isScratchpad: Boolean(ss.scratchpad.visible && ss.scratchpad.focused),
+          wsIndex: ss.activeWsIndex,
+          frameId: ""
+        };
+      }
       const svf = scr.flippedVisibleFrame();
       const floatRect = {
         x: Math.round(svf.x + svf.width * 0.18),
@@ -3778,6 +3825,7 @@
     const out = /* @__PURE__ */ new Set();
     const sid = scr.identifier();
     for (const h of STATE.floating) {
+      if (STATE.parked.has(h)) continue;
       out.add(h);
     }
     const ss = getScreenState(scr);
@@ -4168,6 +4216,21 @@
     const h = registerWindow(win);
     if (!h) return;
     const targetWs = ss.workspaces[wsIndex];
+    if (STATE.floating.has(h)) {
+      if (STATE.windows[h]) {
+        STATE.windows[h].lastPlacement = {
+          screenId: ss.screenId,
+          isScratchpad: false,
+          wsIndex: targetWs.index,
+          frameId: targetWs.activeFrameId
+        };
+      }
+      applyLayout(scr, { forceResize: false, raiseAll: true, raiseActive: true, focusActive: true });
+      renderPersistentHUD(scr);
+      renderFrameTabBars(scr);
+      notifyToast(`Moved floating ${getWindowShortName(h).slice(0, 18)} → ${targetWs.name}`, 1.1);
+      return;
+    }
     const targetFrame = findFrameById(targetWs.root, targetWs.activeFrameId) || getLeafFrames(targetWs.root)[0];
     if (!targetFrame) return;
     attachWindowToFrame(win, targetFrame);

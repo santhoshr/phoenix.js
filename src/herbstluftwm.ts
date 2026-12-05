@@ -289,6 +289,7 @@ function getAllFloatingHashesOnScreen(scr: Screen): number[] {
   const out = new Set<number>();
   const sid = scr.identifier();
   for (const h of STATE.floating) {
+    if (STATE.parked.has(h)) continue;
     out.add(h);
   }
   const ss = getScreenState(scr);
@@ -764,6 +765,22 @@ export function hlwmMoveFocusedWindowToWorkspace(wsIndex: number): void {
   if (!h) return;
 
   const targetWs = ss.workspaces[wsIndex];
+  if (STATE.floating.has(h)) {
+    if (STATE.windows[h]) {
+      STATE.windows[h].lastPlacement = {
+        screenId: ss.screenId,
+        isScratchpad: false,
+        wsIndex: targetWs.index,
+        frameId: targetWs.activeFrameId,
+      };
+    }
+    applyLayout(scr, { forceResize: false, raiseAll: true, raiseActive: true, focusActive: true });
+    renderPersistentHUD(scr);
+    renderFrameTabBars(scr);
+    notifyToast(`Moved floating ${getWindowShortName(h).slice(0, 18)} → ${targetWs.name}`, 1.1);
+    return;
+  }
+
   const targetFrame = findFrameById(targetWs.root, targetWs.activeFrameId) || getLeafFrames(targetWs.root)[0];
   if (!targetFrame) return;
 

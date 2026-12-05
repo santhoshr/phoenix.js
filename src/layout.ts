@@ -418,6 +418,41 @@ export function applyLayout(screen?: Screen, options?: ApplyLayoutOptions): void
         }
       }
     }
+
+    // 4. Park or restore individually floated windows (STATE.floating) scoped to their workspace/Scratchpad
+    for (const h of STATE.floating) {
+      const meta = STATE.windows[h];
+      if (!meta || !meta.win) continue;
+      const lp = meta.lastPlacement;
+      if (lp && lp.screenId && lp.screenId !== ss.screenId) continue;
+      const shouldBeVisible = lp
+        ? lp.isScratchpad
+          ? sp.visible
+          : lp.wsIndex === ss.activeWsIndex
+        : true;
+
+      if (!shouldBeVisible) {
+        if (!STATE.parked.has(h)) {
+          try {
+            const live = meta.win.frame();
+            if (live && live.width >= 100 && live.height >= 60) {
+              meta.floatRect = { ...live };
+            }
+          } catch (e) {}
+        }
+        parkWindow(h, scr);
+      } else if (STATE.parked.has(h)) {
+        unparkWindow(h);
+        if (meta.floatRect) {
+          const targetRect = getWindowTargetRect(h, meta.floatRect);
+          try {
+            meta.win.setFrame(targetRect);
+            meta.lastAppliedRect = { ...targetRect };
+            meta.win.raise();
+          } catch (e) {}
+        }
+      }
+    }
   } finally {
     STATE.isApplyingLayout = false;
     setEventGuard(180);

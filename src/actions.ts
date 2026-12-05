@@ -577,6 +577,15 @@ export function toggleFloatFocusedWindow(): void {
   } else {
     detachWindowEverywhere(h);
     STATE.floating.add(h);
+    const ss = getScreenState(scr);
+    if (ss && STATE.windows[h] && !STATE.windows[h].lastPlacement) {
+      STATE.windows[h].lastPlacement = {
+        screenId: ss.screenId,
+        isScratchpad: Boolean(ss.scratchpad.visible && ss.scratchpad.focused),
+        wsIndex: ss.activeWsIndex,
+        frameId: '',
+      };
+    }
     const svf = scr.flippedVisibleFrame();
     const floatRect: Rectangle = {
       x: Math.round(svf.x + svf.width * 0.18),
