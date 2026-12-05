@@ -10,6 +10,7 @@ import {
   getScreenState,
   isEventGuarded,
   recordWindowFocus,
+  setEventGuard,
 } from './state';
 import { findFrameById, getLeafFrames, normalizeFrameTabsAndScroll } from './tree';
 import {
@@ -226,15 +227,13 @@ export function pollAppForNewWindow(app: App | null | undefined): void {
         if (!h) return;
         const loc = findWindowLocation(h);
         const ctx = getActiveTreeContext();
-        const activeFrame = findFrameById(ctx.root, ctx.activeFrameId);
-        const isEmptyTarget =
-          (STATE.armedEmptyFrame && STATE.armedEmptyFrame.frameId === ctx.activeFrameId) ||
-          (activeFrame && activeFrame.tabs.length === 0);
+        const isExplicitlyArmed =
+          Boolean(STATE.armedEmptyFrame && STATE.armedEmptyFrame.frameId === ctx.activeFrameId);
         const originHash = STATE.armedEmptyFrame ? STATE.armedEmptyFrame.originWinHash : null;
 
         if (!loc) {
           routeWindowToActiveSplit(mw, { allowUntitled: true, allowMoveExisting: false });
-        } else if (isEmptyTarget && h !== originHash) {
+        } else if (isExplicitlyArmed && h !== originHash && !STATE.parked.has(h)) {
           routeWindowToActiveSplit(mw, { allowUntitled: true, allowMoveExisting: true });
         }
       } catch (e) {}
@@ -264,7 +263,30 @@ export function handleClosedWindow(win: Window | null | undefined): void {
   delete STATE.windows[h];
 
   if (loc) {
-    if (loc.type !== 'floating') normalizeFrameTabsAndScroll(loc.frame);
+    // Guard against macOS auto-focusing a parked window from another workspace or Scratchpad after close
+    setEventGuard(450);
+    STATE.armedEmptyFrame = null;
+    if (loc.type !== 'floating') {
+      normalizeFrameTabsAndScroll(loc.frame);
+      // If the closed window emptied its frame, focus a sibling non-empty frame in the SAME container
+      // so macOS keeps focus on this workspace instead of falling back to a parked window elsewhere.
+      if (loc.frame.tabs.length === 0) {
+        const containerRoot =
+          loc.type === 'scratchpad' ? loc.screenState.scratchpad.root : loc.workspace.root;
+        const siblingWithTabs = getLeafFrames(containerRoot).find(
+          (f) => f.id !== loc.frame.id && f.tabs.length > 0
+        );
+        if (siblingWithTabs) {
+          if (loc.type === 'scratchpad') {
+            loc.screenState.scratchpad.activeFrameId = siblingWithTabs.id;
+          } else {
+            loc.workspace.activeFrameId = siblingWithTabs.id;
+          }
+          applyLayout(currentScreen(), { forceResize: false, raiseActive: true, focusActive: true });
+          return;
+        }
+      }
+    }
     applyLayout(currentScreen(), { forceResize: false, raiseActive: true, focusActive: false });
   } else {
     renderPersistentHUD();
@@ -295,12 +317,11 @@ export function registerEvents(): void {
   Event.on('appDidActivate', (app: App) => {
     if (STATE.wmPaused || isEventGuarded() || !app) return;
     const ctx = getActiveTreeContext();
-    const activeFrame = findFrameById(ctx.root, ctx.activeFrameId);
-    const isWaitingInEmptySplit =
-      (STATE.armedEmptyFrame && STATE.armedEmptyFrame.frameId === ctx.activeFrameId) ||
-      (activeFrame && activeFrame.tabs.length === 0);
+    const isExplicitlyArmed = Boolean(
+      STATE.armedEmptyFrame && STATE.armedEmptyFrame.frameId === ctx.activeFrameId
+    );
 
-    if (isWaitingInEmptySplit) {
+    if (isExplicitlyArmed) {
       pollAppForNewWindow(app);
     }
   });
@@ -343,8 +364,9 @@ export function registerEvents(): void {
     }
 
     if (anyRemoved && !STATE.wmPaused && !STATE.isApplyingLayout) {
-      renderPersistentHUD();
-      renderFrameTabBars();
+      setEventGuard(450);
+      STATE.armedEmptyFrame = null;
+      applyLayout(currentScreen(), { forceResize: false, raiseActive: true, focusActive: false });
     }
   });
 
@@ -449,12 +471,17 @@ export function registerEvents(): void {
     if (!h) return;
 
     const ctx = getActiveTreeContext();
-    const activeFrame = findFrameById(ctx.root, ctx.activeFrameId);
-    const isWaitingInEmptySplit =
-      (STATE.armedEmptyFrame && STATE.armedEmptyFrame.frameId === ctx.activeFrameId) ||
-      (activeFrame && activeFrame.tabs.length === 0);
+    const isExplicitlyArmed = Boolean(
+      STATE.armedEmptyFrame && STATE.armedEmptyFrame.frameId === ctx.activeFrameId
+    );
 
-    if (isWaitingInEmptySplit) {
+    // Never steal a parked window (from Scratchpad or another workspace) when macOS auto-focuses
+    // after closing the last window in a workspace.
+    if (STATE.parked.has(h)) {
+      return;
+    }
+
+    if (isExplicitlyArmed) {
       const originHash = STATE.armedEmptyFrame ? STATE.armedEmptyFrame.originWinHash : null;
       if (h === originHash) {
         return;

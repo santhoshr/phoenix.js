@@ -2787,12 +2787,11 @@
           if (!h) return;
           const loc = findWindowLocation(h);
           const ctx = getActiveTreeContext();
-          const activeFrame = findFrameById(ctx.root, ctx.activeFrameId);
-          const isEmptyTarget = STATE.armedEmptyFrame && STATE.armedEmptyFrame.frameId === ctx.activeFrameId || activeFrame && activeFrame.tabs.length === 0;
+          const isExplicitlyArmed = Boolean(STATE.armedEmptyFrame && STATE.armedEmptyFrame.frameId === ctx.activeFrameId);
           const originHash = STATE.armedEmptyFrame ? STATE.armedEmptyFrame.originWinHash : null;
           if (!loc) {
             routeWindowToActiveSplit(mw, { allowUntitled: true, allowMoveExisting: false });
-          } else if (isEmptyTarget && h !== originHash) {
+          } else if (isExplicitlyArmed && h !== originHash && !STATE.parked.has(h)) {
             routeWindowToActiveSplit(mw, { allowUntitled: true, allowMoveExisting: true });
           }
         } catch (e) {
@@ -2821,7 +2820,26 @@
     }
     delete STATE.windows[h];
     if (loc) {
-      if (loc.type !== "floating") normalizeFrameTabsAndScroll(loc.frame);
+      setEventGuard(450);
+      STATE.armedEmptyFrame = null;
+      if (loc.type !== "floating") {
+        normalizeFrameTabsAndScroll(loc.frame);
+        if (loc.frame.tabs.length === 0) {
+          const containerRoot = loc.type === "scratchpad" ? loc.screenState.scratchpad.root : loc.workspace.root;
+          const siblingWithTabs = getLeafFrames(containerRoot).find(
+            (f) => f.id !== loc.frame.id && f.tabs.length > 0
+          );
+          if (siblingWithTabs) {
+            if (loc.type === "scratchpad") {
+              loc.screenState.scratchpad.activeFrameId = siblingWithTabs.id;
+            } else {
+              loc.workspace.activeFrameId = siblingWithTabs.id;
+            }
+            applyLayout(currentScreen(), { forceResize: false, raiseActive: true, focusActive: true });
+            return;
+          }
+        }
+      }
       applyLayout(currentScreen(), { forceResize: false, raiseActive: true, focusActive: false });
     } else {
       renderPersistentHUD();
@@ -2849,9 +2867,10 @@
     Event.on("appDidActivate", (app) => {
       if (STATE.wmPaused || isEventGuarded() || !app) return;
       const ctx = getActiveTreeContext();
-      const activeFrame = findFrameById(ctx.root, ctx.activeFrameId);
-      const isWaitingInEmptySplit = STATE.armedEmptyFrame && STATE.armedEmptyFrame.frameId === ctx.activeFrameId || activeFrame && activeFrame.tabs.length === 0;
-      if (isWaitingInEmptySplit) {
+      const isExplicitlyArmed = Boolean(
+        STATE.armedEmptyFrame && STATE.armedEmptyFrame.frameId === ctx.activeFrameId
+      );
+      if (isExplicitlyArmed) {
         pollAppForNewWindow(app);
       }
     });
@@ -2889,8 +2908,9 @@
         }
       }
       if (anyRemoved && !STATE.wmPaused && !STATE.isApplyingLayout) {
-        renderPersistentHUD();
-        renderFrameTabBars();
+        setEventGuard(450);
+        STATE.armedEmptyFrame = null;
+        applyLayout(currentScreen(), { forceResize: false, raiseActive: true, focusActive: false });
       }
     });
     Event.on("spaceDidChange", () => {
@@ -2990,9 +3010,13 @@
       const h = registerWindow(win);
       if (!h) return;
       const ctx = getActiveTreeContext();
-      const activeFrame = findFrameById(ctx.root, ctx.activeFrameId);
-      const isWaitingInEmptySplit = STATE.armedEmptyFrame && STATE.armedEmptyFrame.frameId === ctx.activeFrameId || activeFrame && activeFrame.tabs.length === 0;
-      if (isWaitingInEmptySplit) {
+      const isExplicitlyArmed = Boolean(
+        STATE.armedEmptyFrame && STATE.armedEmptyFrame.frameId === ctx.activeFrameId
+      );
+      if (STATE.parked.has(h)) {
+        return;
+      }
+      if (isExplicitlyArmed) {
         const originHash = STATE.armedEmptyFrame ? STATE.armedEmptyFrame.originWinHash : null;
         if (h === originHash) {
           return;
