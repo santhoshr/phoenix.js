@@ -1059,7 +1059,8 @@
     normalizeFrameTabsAndScroll(frame);
     if (frame.tabs.length === 0) return;
     const clientRects = computeFrameClientRects(frame, rect);
-    const isMultiTiled = frame.tabs.length > 1 && (frame.layout || "max") !== "max";
+    const effectiveAlgo = STATE.wmMode === "herbstluftwm" ? frame.layout || "vertical" : frame.layout || "max";
+    const isMultiTiled = frame.tabs.length > 1 && effectiveAlgo !== "max";
     let anyMovedOrUnparked = false;
     for (let i = 0; i < frame.tabs.length; i++) {
       if (i === frame.activeTab) continue;
@@ -1079,6 +1080,7 @@
       }
       if (isMultiTiled && (opts.raiseActive || opts.focusActive || wasParked)) {
         try {
+          meta.win.focus();
           meta.win.raise();
         } catch (e) {
         }

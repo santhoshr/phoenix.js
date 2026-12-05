@@ -159,7 +159,8 @@ export function applyFrameTabsGeometry(
   if (frame.tabs.length === 0) return;
 
   const clientRects = computeFrameClientRects(frame, rect);
-  const isMultiTiled = frame.tabs.length > 1 && (frame.layout || 'max') !== 'max';
+  const effectiveAlgo = STATE.wmMode === 'herbstluftwm' ? frame.layout || 'vertical' : frame.layout || 'max';
+  const isMultiTiled = frame.tabs.length > 1 && effectiveAlgo !== 'max';
   let anyMovedOrUnparked = false;
 
   // 1. Position/resize INACTIVE tabs first (only when their target rect actually changed)
@@ -185,7 +186,11 @@ export function applyFrameTabsGeometry(
       } catch (e) {}
     }
     if (isMultiTiled && (opts.raiseActive || opts.focusActive || wasParked)) {
+      // On macOS, AXRaise alone does not bring another app's window above the active desktop window
+      // (e.g. when unparking a multi-window Scratchpad). Focus+raise each tiled window first;
+      // the active tab is focused LAST below so keyboard focus lands on it.
       try {
+        meta.win.focus();
         meta.win.raise();
       } catch (e) {}
     }
