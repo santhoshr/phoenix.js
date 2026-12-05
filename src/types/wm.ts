@@ -270,6 +270,7 @@ export interface SavedWindowEntry {
   rawTitle: string;
   isActive: boolean;
   floatRect?: Rectangle | null;
+  pseudotiled?: boolean;
 }
 
 export interface SavedFrameWindows {
@@ -310,6 +311,7 @@ export interface WMState {
   tagged: Set<number>;
   parked: Set<number>;
   shaded: Set<number>;
+  pseudotiled: Set<number>;
   fullScreenSpaces: Map<number, FullScreenSpaceEntry>;
   fullScreenWinHashes: Set<number>;
   fullScreenScanAt: number;

@@ -1,9 +1,14 @@
 import { ALTMETA_LABEL, CONFIG, META_LABEL, OFFSCREEN_ORIGIN } from './config';
 import {
+  centerFocusedFloatingWindow,
   getFocusedFloatingWindow,
+  getFocusedPseudotiledWindow,
+  hlwmNudgeFloatingWindow,
   hlwmResizeFloatingWindow,
+  hlwmResizePseudotileWindow,
   hlwmShiftFloatingWindow,
   resetFocusedFloatingWindow,
+  resetFocusedPseudotileWindow,
 } from './herbstluftwm';
 import { buildAsciiSplitMap, notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
 import { applyLayout } from './layout';
@@ -145,9 +150,15 @@ export function enterResizeMode(): void {
   };
 
   const resizeOrFloat = (dir: CardinalDirection, axis: SplitDirection, delta: number) => {
-    if (__BUILD_WM_MODE__ !== 'notionwm' && getFocusedFloatingWindow()) {
-      hlwmResizeFloatingWindow(dir);
-      return;
+    if (__BUILD_WM_MODE__ !== 'notionwm') {
+      if (getFocusedFloatingWindow()) {
+        hlwmResizeFloatingWindow(dir);
+        return;
+      }
+      if (getFocusedPseudotiledWindow()) {
+        hlwmResizePseudotileWindow(dir);
+        return;
+      }
     }
     adjustSplitOrScratchpad(axis, delta);
   };
@@ -177,18 +188,32 @@ export function enterResizeMode(): void {
   bindTemp('k', ['shift'], () => shiftVmOrFloat('up'));
   bindTemp('j', ['shift'], () => shiftVmOrFloat('down'));
 
-  // Ctrl+Arrows / Ctrl+HJKL in Resize Mode resizes the focused Virtual Monitor box directly
-  bindTemp('left', ['ctrl'], () => resizeFocusedVirtualMonitorBox('left'));
-  bindTemp('right', ['ctrl'], () => resizeFocusedVirtualMonitorBox('right'));
-  bindTemp('up', ['ctrl'], () => resizeFocusedVirtualMonitorBox('up'));
-  bindTemp('down', ['ctrl'], () => resizeFocusedVirtualMonitorBox('down'));
-  bindTemp('h', ['ctrl'], () => resizeFocusedVirtualMonitorBox('left'));
-  bindTemp('l', ['ctrl'], () => resizeFocusedVirtualMonitorBox('right'));
-  bindTemp('k', ['ctrl'], () => resizeFocusedVirtualMonitorBox('up'));
-  bindTemp('j', ['ctrl'], () => resizeFocusedVirtualMonitorBox('down'));
+  // Ctrl+Arrows / Ctrl+HJKL in Resize Mode: free-move (nudge) floating window, or resize focused VM box
+  const ctrlResizeOrNudge = (dir: CardinalDirection) => {
+    if (__BUILD_WM_MODE__ !== 'notionwm' && hlwmNudgeFloatingWindow(dir)) return;
+    resizeFocusedVirtualMonitorBox(dir);
+  };
+  bindTemp('left', ['ctrl'], () => ctrlResizeOrNudge('left'));
+  bindTemp('right', ['ctrl'], () => ctrlResizeOrNudge('right'));
+  bindTemp('up', ['ctrl'], () => ctrlResizeOrNudge('up'));
+  bindTemp('down', ['ctrl'], () => ctrlResizeOrNudge('down'));
+  bindTemp('h', ['ctrl'], () => ctrlResizeOrNudge('left'));
+  bindTemp('l', ['ctrl'], () => ctrlResizeOrNudge('right'));
+  bindTemp('k', ['ctrl'], () => ctrlResizeOrNudge('up'));
+  bindTemp('j', ['ctrl'], () => ctrlResizeOrNudge('down'));
+
+  // c: Center focused floating window on screen (preserving current size)
+  bindTemp('c', [], () => {
+    if (__BUILD_WM_MODE__ !== 'notionwm') {
+      centerFocusedFloatingWindow();
+    }
+  });
 
   bindTemp('=', [], () => {
-    if (__BUILD_WM_MODE__ !== 'notionwm' && resetFocusedFloatingWindow()) return;
+    if (__BUILD_WM_MODE__ !== 'notionwm') {
+      if (resetFocusedFloatingWindow()) return;
+      if (resetFocusedPseudotileWindow()) return;
+    }
     const ctx = getActiveTreeContext();
     let changed = false;
     const match = findNearestAncestorSplit(ctx.root, ctx.activeFrameId, null);

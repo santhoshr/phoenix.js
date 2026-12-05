@@ -955,6 +955,7 @@ export const HLWM_HELP_KEYBINDING_LINES: string[] = [
   'META+Tab / ALTMETA+Tab : Cycle all windows forward / backward in current workspace',
   'META+C / ALTMETA+C     : Cycle windows in active frame / Close focused window',
   'META+F / ALTMETA+F     : Toggle native full-screen / Toggle floating window',
+  'META+P                 : Toggle pseudotile (keep preferred size centered inside tile)',
   'META+S / ALTMETA+Space : Toggle Scratchpad / Move focused window into or out of Scratchpad',
   'ALTMETA+S              : Toggle workspace/tag floating mode (independent floating layout)',
   'META+Z                 : Shade / unshade (roll up) current window',

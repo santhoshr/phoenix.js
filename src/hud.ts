@@ -202,6 +202,7 @@ export function renderPersistentHUD(screen?: Screen): void {
   }
   if (STATE.tagged.size > 0) modeBadges.push(`🏷 ${STATE.tagged.size}`);
   if (STATE.shaded.size > 0) modeBadges.push(`▬ ${STATE.shaded.size}`);
+  if (STATE.pseudotiled.size > 0) modeBadges.push(`◰ ${STATE.pseudotiled.size}`);
   if (STATE.floating.size > 0) modeBadges.push(`⧉ ${STATE.floating.size}`);
   if (STATE.fullScreenSpaces.size > 0) {
     try {

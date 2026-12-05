@@ -527,6 +527,10 @@ export function restoreSavedLayout(silent?: boolean): boolean {
             meta.floatRect = { ...match.floatRect };
             meta.lastAppliedRect = null;
           }
+          if (match && match.pseudotiled) {
+            STATE.pseudotiled.add(h);
+            meta.lastAppliedRect = null;
+          }
         }
       }
 
@@ -636,6 +640,7 @@ export function saveWindowAssignments(silent?: boolean): boolean {
           rawTitle: meta.rawTitle || '',
           isActive: i === frame.activeTab,
           floatRect,
+          pseudotiled: STATE.pseudotiled.has(h) || undefined,
         });
         totalWindows++;
       }
@@ -849,6 +854,11 @@ export function restoreWindowAssignments(silent?: boolean): boolean {
           const savedFloat = rt.savedFrame.windows[i].floatRect;
           if (savedFloat && savedFloat.width >= 100 && savedFloat.height >= 60) {
             STATE.windows[h].floatRect = { ...savedFloat };
+          }
+          if (rt.savedFrame.windows[i].pseudotiled) {
+            STATE.pseudotiled.add(h);
+          } else {
+            STATE.pseudotiled.delete(h);
           }
         }
         if (rt.savedFrame.windows[i].isActive) {
@@ -1173,6 +1183,11 @@ export function restoreAndLaunchWindowAssignments(silent?: boolean): boolean {
           if (entry.floatRect && entry.floatRect.width >= 100 && entry.floatRect.height >= 60) {
             STATE.windows[h].floatRect = { ...entry.floatRect };
           }
+          if (entry.pseudotiled) {
+            STATE.pseudotiled.add(h);
+          } else {
+            STATE.pseudotiled.delete(h);
+          }
         }
         if (entry.isActive) {
           desiredActiveHash = h;
@@ -1300,6 +1315,10 @@ export function restoreAndLaunchWindowAssignments(silent?: boolean): boolean {
             ) {
               STATE.windows[h].floatRect = { ...item.entry.floatRect };
               STATE.windows[h].lastAppliedRect = null;
+            }
+            if (item.entry.pseudotiled) {
+              STATE.pseudotiled.add(h);
+              if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
             }
             if (!item.entry.isActive && item.targetFrame.tabs.length > 1) {
               // Keep previously restored active tab if this newly opened tab wasn't the active one

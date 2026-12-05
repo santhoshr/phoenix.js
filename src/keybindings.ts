@@ -24,6 +24,7 @@ import {
   hlwmResizeDirection,
   hlwmShiftDirection,
   hlwmSplitExplode,
+  hlwmTogglePseudotile,
   hlwmToggleWorkspaceFloating,
 } from './herbstluftwm';
 import { notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
@@ -465,9 +466,10 @@ function registerHerbstluftWMKeybindings(): void {
   bindKey('space', ALTMOD, () => moveFocusedWindowToOrFromScratchpad());
   bindKey('s', ALTMOD, () => hlwmToggleWorkspaceFloating());
 
-  // Fullscreen & floating
+  // Fullscreen, floating & pseudotile
   bindKey('f', MOD, () => toggleNativeFullScreen());
   bindKey('f', ALTMOD, () => toggleFloatFocusedWindow());
+  bindKey('p', MOD, () => hlwmTogglePseudotile());
 
   // Cycle windows & workspaces
   bindKey('tab', MOD, () => hlwmCycleAllWindows(1));

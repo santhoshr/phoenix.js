@@ -533,6 +533,63 @@ export function resetFocusedFloatingWindow(): boolean {
   return true;
 }
 
+/**
+ * Centers the focused floating window on screen while preserving its current width & height.
+ */
+export function centerFocusedFloatingWindow(): boolean {
+  const fl = getFocusedFloatingWindow();
+  if (!fl) return false;
+  let curRect: Rectangle;
+  try {
+    curRect = fl.win.frame();
+  } catch (e) {
+    return false;
+  }
+  const svf = fl.screen.flippedVisibleFrame();
+  const w = Math.min(svf.width, Math.max(160, Math.round(curRect.width)));
+  const h = Math.min(svf.height, Math.max(120, Math.round(curRect.height)));
+  const rect: Rectangle = {
+    x: Math.round(svf.x + (svf.width - w) / 2),
+    y: Math.round(svf.y + (svf.height - h) / 2),
+    width: w,
+    height: h,
+  };
+  applyFloatingRect(fl.win, fl.hash, rect);
+  return true;
+}
+
+/**
+ * Smoothly free-moves (nudges) the focused floating window in `dir` by ~5% of screen size
+ * without snapping to edges or neighbors.
+ */
+export function hlwmNudgeFloatingWindow(dir: CardinalDirection): boolean {
+  const fl = getFocusedFloatingWindow();
+  if (!fl) return false;
+  let curRect: Rectangle;
+  try {
+    curRect = fl.win.frame();
+  } catch (e) {
+    return false;
+  }
+  const svf = fl.screen.flippedVisibleFrame();
+  const stepX = Math.max(32, Math.round(svf.width * CONFIG.RESIZE_STEP));
+  const stepY = Math.max(24, Math.round(svf.height * CONFIG.RESIZE_STEP));
+  const w = Math.round(curRect.width);
+  const h = Math.round(curRect.height);
+
+  let x = Math.round(curRect.x);
+  let y = Math.round(curRect.y);
+  if (dir === 'left') x -= stepX;
+  else if (dir === 'right') x += stepX;
+  else if (dir === 'up') y -= stepY;
+  else y += stepY;
+
+  x = Math.max(svf.x, Math.min(svf.x + svf.width - w, x));
+  y = Math.max(svf.y, Math.min(svf.y + svf.height - h, y));
+  applyFloatingRect(fl.win, fl.hash, { x, y, width: w, height: h });
+  return true;
+}
+
 function hlwmFocusFromFloating(dir: CardinalDirection): boolean {
   const fl = getFocusedFloatingWindow();
   if (!fl) return false;
@@ -789,4 +846,114 @@ export function hlwmMoveFocusedWindowToWorkspace(wsIndex: number): void {
   renderPersistentHUD(scr);
   renderFrameTabBars(scr);
   notifyToast(`Moved ${getWindowShortName(h).slice(0, 18)} → ${targetWs.name}`, 1.1);
+}
+
+/**
+ * herbstluftwm `pseudotile toggle` (META+P):
+ * Keeps the window tiled in its frame, but preserves its preferred floating size
+ * (clamped to the tile) and centers it inside its tile.
+ */
+export function hlwmTogglePseudotile(): void {
+  const ctx = getActiveTreeContext();
+  const win = getActiveContextWindow();
+  if (!win) return;
+  const h = registerWindow(win);
+  if (!h) return;
+
+  if (STATE.floating.has(h)) {
+    notifyToast('Window is floating (tile it first to pseudotile)', 1.3);
+    return;
+  }
+
+  const meta = STATE.windows[h];
+  if (STATE.pseudotiled.has(h)) {
+    STATE.pseudotiled.delete(h);
+    if (meta) meta.lastAppliedRect = null;
+    applyLayout(ctx.screen, { forceResize: true, raiseActive: true, focusActive: true });
+    notifyToast(`Pseudotile OFF: ${getWindowShortName(h).slice(0, 18)}`, 1.1);
+    return;
+  }
+
+  // Initialize preferred pseudotile size if none saved yet (or if it currently fills the tile)
+  if (meta) {
+    let curW = 0;
+    let curH = 0;
+    try {
+      const live = win.frame();
+      if (live) {
+        curW = live.width;
+        curH = live.height;
+      }
+    } catch (e) {}
+
+    if (!meta.floatRect || meta.floatRect.width < 100 || meta.floatRect.height < 60) {
+      const targetW = curW >= 240 ? Math.round(curW * 0.68) : Math.round(ctx.bounds.width * 0.55);
+      const targetH = curH >= 180 ? Math.round(curH * 0.68) : Math.round(ctx.bounds.height * 0.6);
+      meta.floatRect = {
+        x: Math.round(ctx.bounds.x + (ctx.bounds.width - targetW) / 2),
+        y: Math.round(ctx.bounds.y + (ctx.bounds.height - targetH) / 2),
+        width: Math.max(200, targetW),
+        height: Math.max(140, targetH),
+      };
+    }
+    meta.lastAppliedRect = null;
+  }
+
+  STATE.pseudotiled.add(h);
+  applyLayout(ctx.screen, { forceResize: true, raiseActive: true, focusActive: true });
+  notifyToast(`◰ Pseudotile ON: ${getWindowShortName(h).slice(0, 18)}`, 1.1);
+}
+
+export function getFocusedPseudotiledWindow(): { hash: number; win: Window } | null {
+  const win = getActiveContextWindow();
+  if (!win) return null;
+  const h = registerWindow(win);
+  if (!h || !STATE.pseudotiled.has(h)) return null;
+  return { hash: h, win };
+}
+
+export function hlwmResizePseudotileWindow(dir: CardinalDirection): boolean {
+  const target = getFocusedPseudotiledWindow();
+  if (!target) return false;
+  const meta = STATE.windows[target.hash];
+  if (!meta) return false;
+
+  const ctx = getActiveTreeContext();
+  const stepX = Math.max(28, Math.round(ctx.bounds.width * CONFIG.RESIZE_STEP));
+  const stepY = Math.max(24, Math.round(ctx.bounds.height * CONFIG.RESIZE_STEP));
+  const cur = meta.floatRect || {
+    x: ctx.bounds.x,
+    y: ctx.bounds.y,
+    width: Math.round(ctx.bounds.width * 0.65),
+    height: Math.round(ctx.bounds.height * 0.65),
+  };
+
+  const next = { ...cur };
+  if (dir === 'right') next.width = Math.min(ctx.bounds.width, next.width + stepX);
+  else if (dir === 'left') next.width = Math.max(160, next.width - stepX);
+  else if (dir === 'down') next.height = Math.min(ctx.bounds.height, next.height + stepY);
+  else next.height = Math.max(100, next.height - stepY);
+
+  meta.floatRect = next;
+  meta.lastAppliedRect = null;
+  applyLayout(ctx.screen, { forceResize: true, focusActive: false });
+  return true;
+}
+
+export function resetFocusedPseudotileWindow(): boolean {
+  const target = getFocusedPseudotiledWindow();
+  if (!target) return false;
+  const meta = STATE.windows[target.hash];
+  if (!meta) return false;
+
+  const ctx = getActiveTreeContext();
+  meta.floatRect = {
+    x: Math.round(ctx.bounds.x + ctx.bounds.width * 0.175),
+    y: Math.round(ctx.bounds.y + ctx.bounds.height * 0.175),
+    width: Math.round(ctx.bounds.width * 0.65),
+    height: Math.round(ctx.bounds.height * 0.65),
+  };
+  meta.lastAppliedRect = null;
+  applyLayout(ctx.screen, { forceResize: true, focusActive: false });
+  return true;
 }
