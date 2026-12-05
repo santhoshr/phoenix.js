@@ -269,6 +269,7 @@ export interface SavedWindowEntry {
   title: string;
   rawTitle: string;
   isActive: boolean;
+  floatRect?: Rectangle | null;
 }
 
 export interface SavedFrameWindows {

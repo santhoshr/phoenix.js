@@ -1943,12 +1943,41 @@
       return false;
     }
     const screens = Screen.all();
+    let savedWinPayload;
+    try {
+      savedWinPayload = Storage.get(getWindowsStorageKey(STATE.wmMode));
+    } catch (e) {
+    }
     let restoredAny = false;
     for (let i = 0; i < screens.length; i++) {
       const scr = screens[i];
       const savedScr = findSavedScreenEntry(saved, scr, i);
       if (!savedScr) continue;
       if (applySavedLayoutToScreen(scr, savedScr)) {
+        const savedWinScr = findSavedScreenWindowsEntry(savedWinPayload, scr, i);
+        if (savedWinScr && Array.isArray(savedWinScr.frames)) {
+          const allEntries = [];
+          for (const sf of savedWinScr.frames) {
+            if (sf && Array.isArray(sf.windows)) allEntries.push(...sf.windows);
+          }
+          for (const hStr of Object.keys(STATE.windows)) {
+            const h = Number(hStr);
+            const meta = STATE.windows[h];
+            if (!meta || !meta.win) continue;
+            const titleLower = safeWindowTitle(meta.win).toLowerCase();
+            const appLower = (meta.appName || "").toLowerCase();
+            const bundleId = meta.bundleId || getWindowBundleId(meta.win);
+            const match = allEntries.find((e) => e.floatRect && e.hash === h) || allEntries.find(
+              (e) => e.floatRect && (e.bundleId && bundleId && e.bundleId === bundleId || e.appName && e.appName.toLowerCase() === appLower) && e.title && e.title.toLowerCase() === titleLower
+            ) || allEntries.find(
+              (e) => e.floatRect && (e.bundleId && bundleId && e.bundleId === bundleId || e.appName && e.appName.toLowerCase() === appLower)
+            );
+            if (match && match.floatRect && match.floatRect.width >= 100 && match.floatRect.height >= 60) {
+              meta.floatRect = { ...match.floatRect };
+              meta.lastAppliedRect = null;
+            }
+          }
+        }
         restoredAny = true;
         applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: !silent });
       }
@@ -2005,7 +2034,7 @@
     for (const sid of Object.keys(STATE.screens)) {
       const ss = STATE.screens[sid];
       const framesOut = [];
-      const serializeFrame = (frame, framePath, isScratchpad, wsIndex, wsName) => {
+      const serializeFrame = (frame, framePath, isScratchpad, wsIndex, wsName, isFloatingWs) => {
         normalizeFrameTabsAndScroll(frame, void 0, false);
         const winEntries = [];
         for (let i = 0; i < frame.tabs.length; i++) {
@@ -2014,13 +2043,25 @@
           const meta = STATE.windows[h];
           if (!meta || !meta.win) continue;
           const title = safeWindowTitle(meta.win);
+          let floatRect = meta.floatRect ? { ...meta.floatRect } : null;
+          if (isFloatingWs && !STATE.parked.has(h)) {
+            try {
+              const live = meta.win.frame();
+              if (live && live.width >= 100 && live.height >= 60) {
+                floatRect = { x: live.x, y: live.y, width: live.width, height: live.height };
+                meta.floatRect = { ...floatRect };
+              }
+            } catch (e) {
+            }
+          }
           winEntries.push({
             hash: h,
             bundleId: meta.bundleId || getWindowBundleId(meta.win),
             appName: meta.appName || "App",
             title,
             rawTitle: meta.rawTitle || "",
-            isActive: i === frame.activeTab
+            isActive: i === frame.activeTab,
+            floatRect
           });
           totalWindows++;
         }
@@ -2039,13 +2080,13 @@
         const wsFrames = [];
         collectFramesWithPaths(ws.root, "", wsFrames);
         for (const item of wsFrames) {
-          serializeFrame(item.frame, item.path, false, ws.index, ws.name);
+          serializeFrame(item.frame, item.path, false, ws.index, ws.name, Boolean(ws.floating));
         }
       }
       const spFrames = [];
       collectFramesWithPaths(ss.scratchpad.root, "", spFrames);
       for (const item of spFrames) {
-        serializeFrame(item.frame, item.path, true, -1, "Scratchpad");
+        serializeFrame(item.frame, item.path, true, -1, "Scratchpad", false);
       }
       screensPayload[sid] = { screenId: sid, frames: framesOut };
     }
@@ -2194,6 +2235,10 @@
           }
           if (STATE.windows[h]) {
             STATE.windows[h].lastAppliedRect = null;
+            const savedFloat = rt.savedFrame.windows[i].floatRect;
+            if (savedFloat && savedFloat.width >= 100 && savedFloat.height >= 60) {
+              STATE.windows[h].floatRect = { ...savedFloat };
+            }
           }
           if (rt.savedFrame.windows[i].isActive) {
             desiredActiveHash = h;
@@ -2456,6 +2501,9 @@
           }
           if (STATE.windows[h]) {
             STATE.windows[h].lastAppliedRect = null;
+            if (entry.floatRect && entry.floatRect.width >= 100 && entry.floatRect.height >= 60) {
+              STATE.windows[h].floatRect = { ...entry.floatRect };
+            }
           }
           if (entry.isActive) {
             desiredActiveHash = h;
@@ -2561,6 +2609,10 @@
             const h = attachWindowToFrame(foundWin, item.targetFrame);
             if (h) {
               usedHashes.add(h);
+              if (STATE.windows[h] && item.entry.floatRect && item.entry.floatRect.width >= 100 && item.entry.floatRect.height >= 60) {
+                STATE.windows[h].floatRect = { ...item.entry.floatRect };
+                STATE.windows[h].lastAppliedRect = null;
+              }
               if (!item.entry.isActive && item.targetFrame.tabs.length > 1) {
                 normalizeFrameTabsAndScroll(item.targetFrame);
               }

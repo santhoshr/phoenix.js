@@ -481,6 +481,11 @@ export function restoreSavedLayout(silent?: boolean): boolean {
   }
 
   const screens = Screen.all();
+  let savedWinPayload: SavedWindowsPayload | undefined;
+  try {
+    savedWinPayload = Storage.get<SavedWindowsPayload>(getWindowsStorageKey(STATE.wmMode));
+  } catch (e) {}
+
   let restoredAny = false;
   for (let i = 0; i < screens.length; i++) {
     const scr = screens[i];
@@ -488,6 +493,43 @@ export function restoreSavedLayout(silent?: boolean): boolean {
     if (!savedScr) continue;
 
     if (applySavedLayoutToScreen(scr, savedScr)) {
+      // Also restore saved per-window floatRects for currently open windows (for independent floating workspaces)
+      const savedWinScr = findSavedScreenWindowsEntry(savedWinPayload, scr, i);
+      if (savedWinScr && Array.isArray(savedWinScr.frames)) {
+        const allEntries: SavedWindowEntry[] = [];
+        for (const sf of savedWinScr.frames) {
+          if (sf && Array.isArray(sf.windows)) allEntries.push(...sf.windows);
+        }
+        for (const hStr of Object.keys(STATE.windows)) {
+          const h = Number(hStr);
+          const meta = STATE.windows[h];
+          if (!meta || !meta.win) continue;
+          const titleLower = safeWindowTitle(meta.win).toLowerCase();
+          const appLower = (meta.appName || '').toLowerCase();
+          const bundleId = meta.bundleId || getWindowBundleId(meta.win);
+          const match =
+            allEntries.find((e) => e.floatRect && e.hash === h) ||
+            allEntries.find(
+              (e) =>
+                e.floatRect &&
+                ((e.bundleId && bundleId && e.bundleId === bundleId) ||
+                  (e.appName && e.appName.toLowerCase() === appLower)) &&
+                e.title &&
+                e.title.toLowerCase() === titleLower
+            ) ||
+            allEntries.find(
+              (e) =>
+                e.floatRect &&
+                ((e.bundleId && bundleId && e.bundleId === bundleId) ||
+                  (e.appName && e.appName.toLowerCase() === appLower))
+            );
+          if (match && match.floatRect && match.floatRect.width >= 100 && match.floatRect.height >= 60) {
+            meta.floatRect = { ...match.floatRect };
+            meta.lastAppliedRect = null;
+          }
+        }
+      }
+
       restoredAny = true;
       applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: !silent });
     }
@@ -565,7 +607,8 @@ export function saveWindowAssignments(silent?: boolean): boolean {
       framePath: string,
       isScratchpad: boolean,
       wsIndex: number,
-      wsName: string
+      wsName: string,
+      isFloatingWs: boolean
     ) => {
       normalizeFrameTabsAndScroll(frame, undefined, false);
       const winEntries: SavedWindowEntry[] = [];
@@ -575,6 +618,16 @@ export function saveWindowAssignments(silent?: boolean): boolean {
         const meta = STATE.windows[h];
         if (!meta || !meta.win) continue;
         const title = safeWindowTitle(meta.win);
+        let floatRect: Rectangle | null = meta.floatRect ? { ...meta.floatRect } : null;
+        if (isFloatingWs && !STATE.parked.has(h)) {
+          try {
+            const live = meta.win.frame();
+            if (live && live.width >= 100 && live.height >= 60) {
+              floatRect = { x: live.x, y: live.y, width: live.width, height: live.height };
+              meta.floatRect = { ...floatRect };
+            }
+          } catch (e) {}
+        }
         winEntries.push({
           hash: h,
           bundleId: meta.bundleId || getWindowBundleId(meta.win),
@@ -582,6 +635,7 @@ export function saveWindowAssignments(silent?: boolean): boolean {
           title,
           rawTitle: meta.rawTitle || '',
           isActive: i === frame.activeTab,
+          floatRect,
         });
         totalWindows++;
       }
@@ -601,14 +655,14 @@ export function saveWindowAssignments(silent?: boolean): boolean {
       const wsFrames: { frame: FrameNode; path: string }[] = [];
       collectFramesWithPaths(ws.root, '', wsFrames);
       for (const item of wsFrames) {
-        serializeFrame(item.frame, item.path, false, ws.index, ws.name);
+        serializeFrame(item.frame, item.path, false, ws.index, ws.name, Boolean(ws.floating));
       }
     }
 
     const spFrames: { frame: FrameNode; path: string }[] = [];
     collectFramesWithPaths(ss.scratchpad.root, '', spFrames);
     for (const item of spFrames) {
-      serializeFrame(item.frame, item.path, true, -1, 'Scratchpad');
+      serializeFrame(item.frame, item.path, true, -1, 'Scratchpad', false);
     }
 
     screensPayload[sid] = { screenId: sid, frames: framesOut };
@@ -792,6 +846,10 @@ export function restoreWindowAssignments(silent?: boolean): boolean {
         }
         if (STATE.windows[h]) {
           STATE.windows[h].lastAppliedRect = null;
+          const savedFloat = rt.savedFrame.windows[i].floatRect;
+          if (savedFloat && savedFloat.width >= 100 && savedFloat.height >= 60) {
+            STATE.windows[h].floatRect = { ...savedFloat };
+          }
         }
         if (rt.savedFrame.windows[i].isActive) {
           desiredActiveHash = h;
@@ -1112,6 +1170,9 @@ export function restoreAndLaunchWindowAssignments(silent?: boolean): boolean {
         }
         if (STATE.windows[h]) {
           STATE.windows[h].lastAppliedRect = null;
+          if (entry.floatRect && entry.floatRect.width >= 100 && entry.floatRect.height >= 60) {
+            STATE.windows[h].floatRect = { ...entry.floatRect };
+          }
         }
         if (entry.isActive) {
           desiredActiveHash = h;
@@ -1231,6 +1292,15 @@ export function restoreAndLaunchWindowAssignments(silent?: boolean): boolean {
           const h = attachWindowToFrame(foundWin, item.targetFrame);
           if (h) {
             usedHashes.add(h);
+            if (
+              STATE.windows[h] &&
+              item.entry.floatRect &&
+              item.entry.floatRect.width >= 100 &&
+              item.entry.floatRect.height >= 60
+            ) {
+              STATE.windows[h].floatRect = { ...item.entry.floatRect };
+              STATE.windows[h].lastAppliedRect = null;
+            }
             if (!item.entry.isActive && item.targetFrame.tabs.length > 1) {
               // Keep previously restored active tab if this newly opened tab wasn't the active one
               normalizeFrameTabsAndScroll(item.targetFrame);
