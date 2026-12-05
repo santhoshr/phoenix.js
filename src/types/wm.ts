@@ -1,4 +1,7 @@
 export type SplitDirection = 'h' | 'v';
+export type WMMode = 'notionwm' | 'herbstluftwm';
+export type FrameLayoutAlgorithm = 'max' | 'vertical' | 'horizontal' | 'grid';
+export type CardinalDirection = 'left' | 'right' | 'up' | 'down';
 export type HudCorner = 'top-right' | 'bottom-right' | 'top-left' | 'bottom-left';
 export type HideStrategy = 'park' | 'minimize';
 
@@ -10,6 +13,7 @@ export interface FrameNode {
   tabScrollOffset: number;
   maxH: boolean;
   maxV: boolean;
+  layout?: FrameLayoutAlgorithm;
 }
 
 export interface SplitNode {
@@ -281,6 +285,7 @@ export interface WMState {
   resizeMode: boolean;
   resizeKeys: number[];
   wmPaused: boolean;
+  wmMode: WMMode;
   hotkeysPassthrough: boolean;
   managedKeys: Key[];
   masterKeys: Key[];

@@ -509,6 +509,7 @@ export function launchTerminal(): void {
 }
 
 export const HELP_KEYBINDING_LINES: string[] = [
+  'META+F11 / ALTMETA+F11 : Reset WM to NotionWM / Switch & reset WM to herbstluftwm',
   'META+F12 / ALTMETA+F12 : Pause Window Management (keep layout) / Toggle Hotkeys Passthrough',
   'META+I / ALTMETA+I     : Split current frame Horizontally (Top/Bottom) / Vertically (Left/Right)',
   'META+X                 : Destroy/close current split frame (merges tabs into sibling)',
@@ -543,6 +544,36 @@ export const HELP_KEYBINDING_LINES: string[] = [
   'META+/                 : Show searchable keybindings help (/ or ? to filter, Esc to close)',
 ];
 
+export const HLWM_HELP_KEYBINDING_LINES: string[] = [
+  'META+F11 / ALTMETA+F11 : Switch & reset WM to NotionWM / Reset WM to herbstluftwm',
+  'META+F12 / ALTMETA+F12 : Pause Window Management / Toggle Hotkeys Passthrough',
+  'META+H/J/K/L (Arrows)  : Focus left / down / up / right (within frame or across splits)',
+  'ALTMETA+H/J/K/L (Arr)  : Shift focused window left / down / up / right',
+  'CTRL+META+H/J/K/L      : Resize active split left / down / up / right',
+  'META+U / META+O        : Split bottom (horizontal) / Split right (vertical)',
+  'ALTMETA+O / CTRL+Space : Split explode (auto-split & distribute windows)',
+  'META+R / ALTMETA+R     : Remove active frame (merge to sibling) / Interactive Resize mode',
+  'META+Space             : Cycle frame layout (vertical -> horizontal -> max -> grid)',
+  'META+Tab / ALTMETA+Tab : Cycle all windows forward / backward in current workspace',
+  'META+C / ALTMETA+C     : Cycle windows in active frame / Close focused window',
+  'META+F / ALTMETA+F     : Toggle native full-screen / Toggle floating window',
+  'META+S / ALTMETA+S     : Toggle Scratchpad / Move focused window into or out of Scratchpad',
+  'META+Z                 : Shade / unshade (roll up) current window',
+  'META+T / ALTMETA+T / N : Tag window / Clear all tags / Attach tagged windows to frame',
+  'META+1..0 / ALTMETA+1..0: Switch to Workspace 1..10 / Move focused window to Workspace 1..10',
+  'META+. / META+,        : Cycle next / previous non-empty workspace & full-screen apps',
+  'META+` / ALTMETA+`     : Cycle next / previous non-empty workspace & full-screen apps',
+  'META+Backspace / Esc   : Focus next / previous monitor (also META+F1..F3)',
+  'META+F5 / ALTMETA+F5   : Restore saved layout / Save Workspace & Scratchpad layout',
+  'META+F6 / ALTMETA+F6   : Restore window-to-frame map / Save window-to-frame map',
+  'META+F7                : Restore + launch closed apps into matching WS/frames',
+  'META+F9 / ALTMETA+F9   : Switch WS/FS (name, 1-10, N:Name, F9/Enter/Tab:prev) / Reset WS',
+  'ALTMETA+U / META+B     : Toggle Desktop Splits HUD / Toggle per-frame top Tab Bars',
+  'META+G / ALTMETA+G     : Go to window (G:any, Enter:WS, Tab:other WS) / Pull window to frame',
+  'META+Return / ALTMETA+M: Launch terminal emulator / Run shell command query',
+  'META+/                 : Show searchable keybindings help (/ or ? to filter, Esc to close)',
+];
+
 function clearHelpKeys(): void {
   for (const id of STATE.helpKeys) {
     try {
@@ -565,11 +596,16 @@ function bindHelpKeys(includeSearchTriggers: boolean): void {
   }
 }
 
+function activeHelpLines(): string[] {
+  return STATE.wmMode === 'herbstluftwm' ? HLWM_HELP_KEYBINDING_LINES : HELP_KEYBINDING_LINES;
+}
+
 function filterHelpLines(query: string): string[] {
+  const lines = activeHelpLines();
   const q = (query || '').trim().toLowerCase();
-  if (!q) return HELP_KEYBINDING_LINES;
+  if (!q) return lines;
   const tokens = q.split(/\s+/).filter(Boolean);
-  return HELP_KEYBINDING_LINES.filter((line) => {
+  return lines.filter((line) => {
     const lower = line.toLowerCase();
     return tokens.every((tok) => lower.includes(tok));
   });
@@ -582,11 +618,13 @@ function renderHelpOverlay(filterQuery?: string): void {
     STATE.helpFilter = String(filterQuery || '');
   }
 
+  const allLines = activeHelpLines();
   const matched = filterHelpLines(STATE.helpFilter);
   const hasFilter = STATE.helpFilter.trim().length > 0;
+  const wmTitle = STATE.wmMode === 'herbstluftwm' ? 'herbstluftwm' : 'NotionWM';
   const header = hasFilter
-    ? `─── NotionWM Keybindings │ Filter: "${STATE.helpFilter.trim()}" (${matched.length}/${HELP_KEYBINDING_LINES.length}) ───`
-    : `─── NotionWM Keybindings (META = ${META_LABEL}, ALTMETA = ${ALTMETA_LABEL}) ───`;
+    ? `─── ${wmTitle} Keybindings │ Filter: "${STATE.helpFilter.trim()}" (${matched.length}/${allLines.length}) ───`
+    : `─── ${wmTitle} Keybindings (META = ${META_LABEL}, ALTMETA = ${ALTMETA_LABEL}) ───`;
   const body =
     matched.length > 0
       ? matched

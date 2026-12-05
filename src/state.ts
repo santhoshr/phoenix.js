@@ -24,6 +24,7 @@ export function createFrameNode(prefix?: string): FrameNode {
     tabScrollOffset: 0,
     maxH: false,
     maxV: false,
+    layout: STATE && STATE.wmMode === 'herbstluftwm' ? 'vertical' : 'max',
   };
 }
 
@@ -60,6 +61,7 @@ export const STATE: WMState = {
   resizeMode: false,
   resizeKeys: [],
   wmPaused: false,
+  wmMode: 'notionwm',
   hotkeysPassthrough: false,
   managedKeys: [],
   masterKeys: [],

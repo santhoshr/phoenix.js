@@ -30,7 +30,11 @@ export function formatTreeDiagram(
         : node.maxV
         ? '↕'
         : '';
-    const frameTag = `${node.id}${maxBadge}`.padEnd(3, ' ');
+    const layoutCode =
+      STATE.wmMode === 'herbstluftwm'
+        ? ':' + (node.layout === 'horizontal' ? 'H' : node.layout === 'max' ? 'M' : node.layout === 'grid' ? 'G' : 'V')
+        : '';
+    const frameTag = `${node.id}${layoutCode}${maxBadge}`.padEnd(STATE.wmMode === 'herbstluftwm' ? 5 : 3, ' ');
     const tabsViewport = formatFixedWidthTabs(node, CONFIG.HUD_VISIBLE_TABS);
     return `${pad}${marker}${bracketOpen}${frameTag}${bracketClose} ${tabsViewport}`;
   }
@@ -176,7 +180,8 @@ export function renderPersistentHUD(screen?: Screen): void {
     } catch (e) {}
   }
 
-  const header = `NotionWM │ ${ws.name}/${CONFIG.NUM_WORKSPACES}${
+  const wmTitle = STATE.wmMode === 'herbstluftwm' ? 'herbstluftwm' : 'NotionWM';
+  const header = `${wmTitle} │ ${ws.name}/${CONFIG.NUM_WORKSPACES}${
     modeBadges.length ? ' │ ' + modeBadges.join(' ') : ''
   }`;
 

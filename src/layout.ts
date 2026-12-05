@@ -73,6 +73,77 @@ export function getWindowTargetRect(winHash: number, frameRect: Rectangle): Rect
 }
 
 /**
+ * Computes per-window rects inside a frame according to its herbstluftwm-style layout algorithm:
+ * - 'max'        : all windows fill the frame (tabbed/stacked, active on top)
+ * - 'vertical'   : windows stacked top-to-bottom inside the frame
+ * - 'horizontal' : windows tiled left-to-right inside the frame
+ * - 'grid'       : windows arranged in a balanced 2D grid (last row expands to fill width)
+ */
+export function computeFrameClientRects(frame: FrameNode, rect: Rectangle): Rectangle[] {
+  const n = frame.tabs.length;
+  if (n === 0) return [];
+  const algo = STATE.wmMode === 'herbstluftwm' ? frame.layout || 'vertical' : frame.layout || 'max';
+  if (n === 1 || algo === 'max') {
+    return frame.tabs.map(() => ({ ...rect }));
+  }
+
+  const g = CONFIG.GAP;
+  const out: Rectangle[] = [];
+
+  if (algo === 'vertical') {
+    const totalGap = g * (n - 1);
+    const usableH = Math.max(80, rect.height - totalGap);
+    let y = rect.y;
+    for (let i = 0; i < n; i++) {
+      const h = i === n - 1 ? Math.max(60, rect.y + rect.height - y) : Math.max(60, Math.round(usableH / n));
+      out.push({ x: rect.x, y, width: rect.width, height: h });
+      y += h + g;
+    }
+    return out;
+  }
+
+  if (algo === 'horizontal') {
+    const totalGap = g * (n - 1);
+    const usableW = Math.max(120, rect.width - totalGap);
+    let x = rect.x;
+    for (let i = 0; i < n; i++) {
+      const w = i === n - 1 ? Math.max(100, rect.x + rect.width - x) : Math.max(100, Math.round(usableW / n));
+      out.push({ x, y: rect.y, width: w, height: rect.height });
+      x += w + g;
+    }
+    return out;
+  }
+
+  // 'grid'
+  const cols = Math.ceil(Math.sqrt(n));
+  const rows = Math.ceil(n / cols);
+  const totalGapY = g * (rows - 1);
+  const usableH = Math.max(80, rect.height - totalGapY);
+  const baseRowH = Math.max(60, Math.round(usableH / rows));
+
+  let idx = 0;
+  let y = rect.y;
+  for (let r = 0; r < rows; r++) {
+    const itemsInRow = r === rows - 1 ? n - idx : cols;
+    const rowH = r === rows - 1 ? Math.max(60, rect.y + rect.height - y) : baseRowH;
+    const totalGapX = g * (itemsInRow - 1);
+    const usableW = Math.max(120, rect.width - totalGapX);
+    let x = rect.x;
+    for (let c = 0; c < itemsInRow; c++) {
+      const colW =
+        c === itemsInRow - 1
+          ? Math.max(100, rect.x + rect.width - x)
+          : Math.max(100, Math.round(usableW / itemsInRow));
+      out.push({ x, y, width: colW, height: rowH });
+      x += colW + g;
+      idx++;
+    }
+    y += rowH + g;
+  }
+  return out;
+}
+
+/**
  * Resizes/positions all windows in a frame (inactive tabs first, active tab LAST),
  * and focuses BEFORE raising so Tab 1 (index 0) and same-app windows always switch reliably.
  */
@@ -87,6 +158,8 @@ export function applyFrameTabsGeometry(
   normalizeFrameTabsAndScroll(frame);
   if (frame.tabs.length === 0) return;
 
+  const clientRects = computeFrameClientRects(frame, rect);
+  const isMultiTiled = frame.tabs.length > 1 && (frame.layout || 'max') !== 'max';
   let anyMovedOrUnparked = false;
 
   // 1. Position/resize INACTIVE tabs first (only when their target rect actually changed)
@@ -96,7 +169,7 @@ export function applyFrameTabsGeometry(
     const meta = STATE.windows[h];
     if (!meta || !meta.win) continue;
 
-    const targetRect = getWindowTargetRect(h, rect);
+    const targetRect = getWindowTargetRect(h, clientRects[i] || rect);
     const wasParked = unparkWindow(h);
     const needsMove =
       opts.forceResize ||
@@ -111,6 +184,11 @@ export function applyFrameTabsGeometry(
         anyMovedOrUnparked = true;
       } catch (e) {}
     }
+    if (isMultiTiled && (opts.raiseActive || opts.focusActive || wasParked)) {
+      try {
+        meta.win.raise();
+      } catch (e) {}
+    }
   }
 
   // 2. Position/resize the ACTIVE tab LAST so it is never buried by background tab resizes
@@ -118,7 +196,7 @@ export function applyFrameTabsGeometry(
   const activeMeta = STATE.windows[activeHash];
   if (!activeMeta || !activeMeta.win) return;
 
-  const activeTargetRect = getWindowTargetRect(activeHash, rect);
+  const activeTargetRect = getWindowTargetRect(activeHash, clientRects[frame.activeTab] || rect);
   const activeWasParked = unparkWindow(activeHash);
   const activeNeedsMove =
     opts.forceResize ||

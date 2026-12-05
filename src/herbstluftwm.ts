@@ -1,0 +1,355 @@
+import { getActiveContextWindow, switchTabInActiveFrame } from './actions';
+import { CONFIG } from './config';
+import { notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
+import { applyLayout } from './layout';
+import {
+  STATE,
+  createFrameNode,
+  currentScreen,
+  getActiveTreeContext,
+  getScreenState,
+  nextNodeId,
+  nowMs,
+  recordWindowFocus,
+} from './state';
+import {
+  computeFrameRects,
+  findFrameById,
+  findNearestAncestorSplit,
+  findParentOfNode,
+  getLeafFrames,
+  normalizeFrameTabsAndScroll,
+} from './tree';
+import { attachWindowToFrame, getWindowShortName, registerWindow } from './windows';
+import type { CardinalDirection, FrameLayoutAlgorithm, FrameNode, SplitNode } from './types/wm';
+
+const HLWM_LAYOUT_CYCLE: FrameLayoutAlgorithm[] = ['vertical', 'horizontal', 'max', 'grid'];
+
+/**
+ * Cycles the active frame's layout algorithm (vertical -> horizontal -> max -> grid),
+ * skipping 'grid' when the frame has 2 windows (matching herbstluftwm's default autostart).
+ */
+export function hlwmCycleLayout(): void {
+  const ctx = getActiveTreeContext();
+  const frame = findFrameById(ctx.root, ctx.activeFrameId);
+  if (!frame) return;
+
+  const current: FrameLayoutAlgorithm = frame.layout || (STATE.wmMode === 'herbstluftwm' ? 'vertical' : 'max');
+  const order: FrameLayoutAlgorithm[] =
+    frame.tabs.length === 2 ? ['vertical', 'horizontal', 'max'] : HLWM_LAYOUT_CYCLE;
+  const idx = order.indexOf(current);
+  const next = order[(idx + 1) % order.length];
+  frame.layout = next;
+
+  for (const h of frame.tabs) {
+    if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+  }
+
+  applyLayout(ctx.screen, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+  notifyToast(`Frame ${frame.id} layout: ${next}`, 1.0);
+}
+
+/**
+ * herbstluftwm `split explode`: splits the current frame into two subframes along its
+ * longer dimension and distributes its windows evenly between them.
+ */
+export function hlwmSplitExplode(): void {
+  const ctx = getActiveTreeContext();
+  const target = findFrameById(ctx.root, ctx.activeFrameId);
+  if (!target) return;
+
+  const rects = computeFrameRects(ctx.root, ctx.bounds, CONFIG.GAP);
+  const baseRect = rects[target.id] || ctx.bounds;
+  const dir: 'h' | 'v' = baseRect.width >= baseRect.height ? 'v' : 'h';
+
+  const firstFrame = createFrameNode(ctx.isScratchpad ? 'SP' : 'F');
+  const secondFrame = createFrameNode(ctx.isScratchpad ? 'SP' : 'F');
+  firstFrame.layout = target.layout || 'vertical';
+  secondFrame.layout = target.layout || 'vertical';
+
+  const mid = Math.ceil(target.tabs.length / 2);
+  firstFrame.tabs = target.tabs.slice(0, mid);
+  secondFrame.tabs = target.tabs.slice(mid);
+  firstFrame.activeTab = Math.min(target.activeTab, Math.max(0, firstFrame.tabs.length - 1));
+  secondFrame.activeTab = 0;
+
+  for (const h of target.tabs) {
+    if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+  }
+
+  const splitNode: SplitNode = {
+    id: nextNodeId('S'),
+    type: 'split',
+    dir,
+    ratio: 0.5,
+    first: firstFrame,
+    second: secondFrame,
+  };
+
+  const parent = findParentOfNode(ctx.root, target.id, null);
+  if (!parent) {
+    ctx.root = splitNode;
+  } else if (parent.first.id === target.id) {
+    parent.first = splitNode;
+  } else {
+    parent.second = splitNode;
+  }
+
+  ctx.activeFrameId = firstFrame.id;
+  applyLayout(ctx.screen, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+}
+
+function findNeighborTabIndexInFrame(frame: FrameNode, dir: CardinalDirection): number | null {
+  const n = frame.tabs.length;
+  if (n <= 1) return null;
+  const algo = frame.layout || 'max';
+  const cur = frame.activeTab;
+
+  if (algo === 'vertical') {
+    if (dir === 'up' && cur > 0) return cur - 1;
+    if (dir === 'down' && cur < n - 1) return cur + 1;
+    return null;
+  }
+  if (algo === 'horizontal') {
+    if (dir === 'left' && cur > 0) return cur - 1;
+    if (dir === 'right' && cur < n - 1) return cur + 1;
+    return null;
+  }
+  if (algo === 'grid') {
+    const cols = Math.ceil(Math.sqrt(n));
+    const row = Math.floor(cur / cols);
+    const col = cur % cols;
+    if (dir === 'left' && col > 0) return cur - 1;
+    if (dir === 'right' && col + 1 < cols && cur + 1 < n) return cur + 1;
+    if (dir === 'up' && row > 0) return cur - cols;
+    if (dir === 'down' && cur + cols < n) return cur + cols;
+    return null;
+  }
+  return null;
+}
+
+function findNeighborFrameInDirection(
+  frames: FrameNode[],
+  rects: Record<string, Rectangle>,
+  currentFrameId: string,
+  dir: CardinalDirection
+): FrameNode | null {
+  const curRect = rects[currentFrameId];
+  if (!curRect) return null;
+  const curCx = curRect.x + curRect.width / 2;
+  const curCy = curRect.y + curRect.height / 2;
+
+  let best: { frame: FrameNode; score: number } | null = null;
+
+  for (const f of frames) {
+    if (f.id === currentFrameId) continue;
+    const r = rects[f.id];
+    if (!r) continue;
+    const cx = r.x + r.width / 2;
+    const cy = r.y + r.height / 2;
+
+    let primaryDist = 0;
+    let secondaryDist = 0;
+    let overlap = 0;
+
+    if (dir === 'left') {
+      if (cx >= curCx - 4) continue;
+      primaryDist = Math.max(0, curRect.x - (r.x + r.width));
+      secondaryDist = Math.abs(cy - curCy);
+      overlap = Math.max(0, Math.min(curRect.y + curRect.height, r.y + r.height) - Math.max(curRect.y, r.y));
+    } else if (dir === 'right') {
+      if (cx <= curCx + 4) continue;
+      primaryDist = Math.max(0, r.x - (curRect.x + curRect.width));
+      secondaryDist = Math.abs(cy - curCy);
+      overlap = Math.max(0, Math.min(curRect.y + curRect.height, r.y + r.height) - Math.max(curRect.y, r.y));
+    } else if (dir === 'up') {
+      if (cy >= curCy - 4) continue;
+      primaryDist = Math.max(0, curRect.y - (r.y + r.height));
+      secondaryDist = Math.abs(cx - curCx);
+      overlap = Math.max(0, Math.min(curRect.x + curRect.width, r.x + r.width) - Math.max(curRect.x, r.x));
+    } else {
+      if (cy <= curCy + 4) continue;
+      primaryDist = Math.max(0, r.y - (curRect.y + curRect.height));
+      secondaryDist = Math.abs(cx - curCx);
+      overlap = Math.max(0, Math.min(curRect.x + curRect.width, r.x + r.width) - Math.max(curRect.x, r.x));
+    }
+
+    // Strongly prefer adjacent frames that overlap on the perpendicular axis
+    const score = primaryDist * 4 + secondaryDist - (overlap > 0 ? 5000 : 0);
+    if (!best || score < best.score) {
+      best = { frame: f, score };
+    }
+  }
+
+  return best ? best.frame : null;
+}
+
+/**
+ * herbstluftwm directional `focus left|down|up|right`.
+ */
+export function hlwmFocusDirection(dir: CardinalDirection): void {
+  const ctx = getActiveTreeContext();
+  const frame = findFrameById(ctx.root, ctx.activeFrameId);
+  if (!frame) return;
+
+  // 1. Try moving focus within the current multi-window tiled frame first
+  const innerIdx = findNeighborTabIndexInFrame(frame, dir);
+  if (innerIdx !== null) {
+    switchTabInActiveFrame(innerIdx, false);
+    return;
+  }
+
+  // 2. Otherwise jump to the spatially neighboring split frame
+  const frames = getLeafFrames(ctx.root);
+  const rects = computeFrameRects(ctx.root, ctx.bounds, CONFIG.GAP);
+  const neighbor = findNeighborFrameInDirection(frames, rects, frame.id, dir);
+  if (!neighbor) return;
+
+  const currentWin = Window.focused() || getActiveContextWindow();
+  const originWinHash = currentWin ? registerWindow(currentWin) : null;
+  if (originWinHash) recordWindowFocus(originWinHash);
+
+  ctx.activeFrameId = neighbor.id;
+  normalizeFrameTabsAndScroll(neighbor);
+
+  if (neighbor.tabs.length === 0) {
+    STATE.armedEmptyFrame = {
+      frameId: neighbor.id,
+      originWinHash,
+      timestamp: nowMs(),
+    };
+    applyLayout(ctx.screen, { forceResize: false, raiseActive: false, focusActive: false });
+  } else {
+    STATE.armedEmptyFrame = null;
+    applyLayout(ctx.screen, { forceResize: false, raiseActive: true, focusActive: true });
+  }
+}
+
+/**
+ * herbstluftwm directional `shift left|down|up|right`:
+ * Reorders within a tiled frame or shifts the focused window across split frames.
+ */
+export function hlwmShiftDirection(dir: CardinalDirection): void {
+  const ctx = getActiveTreeContext();
+  const frame = findFrameById(ctx.root, ctx.activeFrameId);
+  if (!frame || frame.tabs.length === 0) return;
+
+  // 1. Swap within current frame if there's an inner neighbor in `dir`
+  const innerIdx = findNeighborTabIndexInFrame(frame, dir);
+  if (innerIdx !== null) {
+    const cur = frame.activeTab;
+    const tmp = frame.tabs[cur];
+    frame.tabs[cur] = frame.tabs[innerIdx];
+    frame.tabs[innerIdx] = tmp;
+    frame.activeTab = innerIdx;
+    for (const h of frame.tabs) {
+      if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+    }
+    normalizeFrameTabsAndScroll(frame);
+    applyLayout(ctx.screen, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+    return;
+  }
+
+  // 2. Otherwise move active window into the neighboring frame in `dir`
+  const frames = getLeafFrames(ctx.root);
+  const rects = computeFrameRects(ctx.root, ctx.bounds, CONFIG.GAP);
+  const neighbor = findNeighborFrameInDirection(frames, rects, frame.id, dir);
+  if (!neighbor) return;
+
+  const activeHash = frame.tabs[frame.activeTab];
+  const meta = STATE.windows[activeHash];
+  if (!meta || !meta.win) return;
+
+  attachWindowToFrame(meta.win, neighbor);
+  ctx.activeFrameId = neighbor.id;
+  normalizeFrameTabsAndScroll(frame);
+  normalizeFrameTabsAndScroll(neighbor);
+  for (const h of frame.tabs.concat(neighbor.tabs)) {
+    if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+  }
+  applyLayout(ctx.screen, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+}
+
+/**
+ * herbstluftwm direct directional resize (`resize left|down|up|right +step`).
+ */
+export function hlwmResizeDirection(dir: CardinalDirection, step?: number): void {
+  const ctx = getActiveTreeContext();
+  const inc = step || CONFIG.RESIZE_STEP;
+  const axis: 'h' | 'v' = dir === 'left' || dir === 'right' ? 'v' : 'h';
+  const delta = dir === 'left' || dir === 'up' ? -inc : inc;
+
+  const match = findNearestAncestorSplit(ctx.root, ctx.activeFrameId, axis);
+  if (match) {
+    match.split.ratio = Math.min(0.9, Math.max(0.1, (match.split.ratio || 0.5) + delta));
+    applyLayout(ctx.screen, { forceResize: true, focusActive: false });
+    return;
+  }
+
+  if (ctx.isScratchpad) {
+    const box = ctx.screenState.scratchpad.box;
+    if (axis === 'v') {
+      box.w = Math.min(0.96, Math.max(0.3, box.w + delta));
+      box.x = Math.max(0.02, (1 - box.w) / 2);
+    } else {
+      box.h = Math.min(0.96, Math.max(0.3, box.h + delta));
+      box.y = Math.max(0.02, (1 - box.h) / 2);
+    }
+    applyLayout(ctx.screen, { forceResize: true, focusActive: false });
+  }
+}
+
+/**
+ * herbstluftwm `cycle_all +1/-1`: cycles through all windows across all frames in the active workspace.
+ */
+export function hlwmCycleAllWindows(delta: number): void {
+  const ctx = getActiveTreeContext();
+  const frames = getLeafFrames(ctx.root);
+  const allEntries: { frame: FrameNode; tabIdx: number; hash: number }[] = [];
+
+  for (const f of frames) {
+    normalizeFrameTabsAndScroll(f, undefined, false);
+    for (let i = 0; i < f.tabs.length; i++) {
+      allEntries.push({ frame: f, tabIdx: i, hash: f.tabs[i] });
+    }
+  }
+  if (allEntries.length <= 1) return;
+
+  const curFrame = findFrameById(ctx.root, ctx.activeFrameId);
+  const curIdx = curFrame
+    ? allEntries.findIndex((e) => e.frame.id === curFrame.id && e.tabIdx === curFrame.activeTab)
+    : -1;
+  const nextIdx = curIdx === -1 ? 0 : (curIdx + delta + allEntries.length) % allEntries.length;
+  const target = allEntries[nextIdx];
+
+  if (curIdx !== -1) recordWindowFocus(allEntries[curIdx].hash);
+  ctx.activeFrameId = target.frame.id;
+  target.frame.activeTab = target.tabIdx;
+  normalizeFrameTabsAndScroll(target.frame);
+  STATE.armedEmptyFrame = null;
+  applyLayout(ctx.screen, { forceResize: false, raiseActive: true, focusActive: true });
+}
+
+/**
+ * herbstluftwm `move_index <wsIndex>`: moves the focused window directly to workspace `wsIndex`.
+ */
+export function hlwmMoveFocusedWindowToWorkspace(wsIndex: number): void {
+  const scr = currentScreen();
+  const ss = getScreenState(scr);
+  if (!scr || !ss || wsIndex < 0 || wsIndex >= ss.workspaces.length) return;
+
+  const win = getActiveContextWindow();
+  if (!win) return;
+  const h = registerWindow(win);
+  if (!h) return;
+
+  const targetWs = ss.workspaces[wsIndex];
+  const targetFrame = findFrameById(targetWs.root, targetWs.activeFrameId) || getLeafFrames(targetWs.root)[0];
+  if (!targetFrame) return;
+
+  attachWindowToFrame(win, targetFrame);
+  applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+  renderPersistentHUD(scr);
+  renderFrameTabBars(scr);
+  notifyToast(`Moved ${getWindowShortName(h).slice(0, 18)} → ${targetWs.name}`, 1.1);
+}

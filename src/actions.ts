@@ -1,6 +1,6 @@
 import { CONFIG, META_LABEL } from './config';
 import { notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
-import { applyLayout, getWindowTargetRect, unparkWindow } from './layout';
+import { applyLayout, computeFrameClientRects, getWindowTargetRect, unparkWindow } from './layout';
 import {
   STATE,
   createFrameNode,
@@ -274,7 +274,8 @@ export function switchTabInActiveFrame(indexOrDelta: number, isRelative: boolean
     const baseRect = rects[targetFrame.id];
     if (baseRect) {
       const effRect = getEffectiveFrameRect(targetFrame, baseRect, ctx.bounds, CONFIG.GAP);
-      const targetRect = getWindowTargetRect(activeHash, effRect);
+      const clientRects = computeFrameClientRects(targetFrame, effRect);
+      const targetRect = getWindowTargetRect(activeHash, clientRects[targetFrame.activeTab] || effRect);
       unparkWindow(activeHash);
       if (
         !activeMeta.lastAppliedRect ||

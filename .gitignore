@@ -1,5 +1,9 @@
-# Ignore Phoenix Objective-C source repository
+# Ignore reference source repositories
 phoenix/
+herbstluftwm/
+
+# Ignore herbstluftwm
+herbstluftwm/
 
 # macOS & Editor artifacts
 .DS_Store
