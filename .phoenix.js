@@ -3152,6 +3152,16 @@
     return null;
   }
   function getActiveContextWindow() {
+    try {
+      const fw = Window.focused();
+      if (fw) {
+        const fh = registerWindow(fw);
+        if (fh && STATE.floating.has(fh)) {
+          return fw;
+        }
+      }
+    } catch (e) {
+    }
     const ctx = getActiveTreeContext();
     const frame = findFrameById(ctx.root, ctx.activeFrameId);
     if (frame && frame.tabs.length > 0) {
@@ -3648,7 +3658,269 @@
     }
     return best ? best.frame : null;
   }
+  function getFocusedFloatingWindow() {
+    try {
+      const fw = Window.focused();
+      if (!fw) return null;
+      const h = registerWindow(fw);
+      if (!h || !STATE.floating.has(h)) return null;
+      const scr = fw.screen() || currentScreen();
+      if (!scr) return null;
+      return { win: fw, hash: h, screen: scr };
+    } catch (e) {
+      return null;
+    }
+  }
+  function intervalsIntersect(aLow, aHigh, bLow, bHigh) {
+    return aLow < bHigh && bLow < aHigh;
+  }
+  function findFloatingCollisionDelta(scr, selfHash, focusRect, dir) {
+    const svf = scr.flippedVisibleFrame();
+    const gap = CONFIG.GAP;
+    const sid = scr.identifier();
+    const obstacles = [
+      // Artificial 0-thickness screen edge barriers
+      { x: svf.x, y: svf.y, width: svf.width, height: 0 },
+      // top
+      { x: svf.x, y: svf.y, width: 0, height: svf.height },
+      // left
+      { x: svf.x + svf.width, y: svf.y, width: 0, height: svf.height },
+      // right
+      { x: svf.x, y: svf.y + svf.height, width: svf.width, height: 0 }
+      // bottom
+    ];
+    for (const h of STATE.floating) {
+      if (h === selfHash) continue;
+      const meta = STATE.windows[h];
+      if (!meta || !meta.win) continue;
+      try {
+        const wScr = meta.win.screen();
+        if (wScr && wScr.identifier() !== sid) continue;
+        if (meta.win.isMinimized() || meta.win.isFullScreen()) continue;
+        const r = meta.win.frame();
+        if (r && r.width > 0 && r.height > 0) {
+          obstacles.push(r);
+        }
+      } catch (e) {
+      }
+    }
+    const padded = obstacles.map((r) => ({
+      x: r.x - gap,
+      y: r.y - gap,
+      width: r.width + 2 * gap,
+      height: r.height + 2 * gap
+    }));
+    const fLeft = focusRect.x;
+    const fRight = focusRect.x + focusRect.width;
+    const fTop = focusRect.y;
+    const fBottom = focusRect.y + focusRect.height;
+    let bestDist = Infinity;
+    let dx = 0;
+    let dy = 0;
+    for (const r of padded) {
+      const rLeft = r.x;
+      const rRight = r.x + r.width;
+      const rTop = r.y;
+      const rBottom = r.y + r.height;
+      if (dir === "right") {
+        if (rLeft <= fRight + 1) continue;
+        if (!intervalsIntersect(fTop, fBottom, rTop, rBottom)) continue;
+        const d = rLeft - fRight;
+        if (d < bestDist) {
+          bestDist = d;
+          dx = d;
+          dy = 0;
+        }
+      } else if (dir === "left") {
+        if (rRight >= fLeft - 1) continue;
+        if (!intervalsIntersect(fTop, fBottom, rTop, rBottom)) continue;
+        const d = fLeft - rRight;
+        if (d < bestDist) {
+          bestDist = d;
+          dx = -d;
+          dy = 0;
+        }
+      } else if (dir === "down") {
+        if (rTop <= fBottom + 1) continue;
+        if (!intervalsIntersect(fLeft, fRight, rLeft, rRight)) continue;
+        const d = rTop - fBottom;
+        if (d < bestDist) {
+          bestDist = d;
+          dx = 0;
+          dy = d;
+        }
+      } else {
+        if (rBottom >= fTop - 1) continue;
+        if (!intervalsIntersect(fLeft, fRight, rLeft, rRight)) continue;
+        const d = fTop - rBottom;
+        if (d < bestDist) {
+          bestDist = d;
+          dx = 0;
+          dy = -d;
+        }
+      }
+    }
+    return { dx: Math.round(dx), dy: Math.round(dy) };
+  }
+  function applyFloatingRect(win, hash, rect) {
+    setEventGuard(180);
+    if (STATE.windows[hash]) {
+      STATE.windows[hash].floatRect = { ...rect };
+      STATE.windows[hash].lastAppliedRect = { ...rect };
+    }
+    try {
+      win.setFrame(rect);
+      win.raise();
+    } catch (e) {
+    }
+  }
+  function hlwmShiftFloatingWindow(dir) {
+    const fl = getFocusedFloatingWindow();
+    if (!fl) return false;
+    let curRect;
+    try {
+      curRect = fl.win.frame();
+    } catch (e) {
+      return false;
+    }
+    const { dx, dy } = findFloatingCollisionDelta(fl.screen, fl.hash, curRect, dir);
+    if (dx === 0 && dy === 0) return false;
+    const nextRect = {
+      x: Math.round(curRect.x + dx),
+      y: Math.round(curRect.y + dy),
+      width: Math.round(curRect.width),
+      height: Math.round(curRect.height)
+    };
+    applyFloatingRect(fl.win, fl.hash, nextRect);
+    return true;
+  }
+  function hlwmResizeFloatingWindow(dir) {
+    const fl = getFocusedFloatingWindow();
+    if (!fl) return false;
+    let curRect;
+    try {
+      curRect = fl.win.frame();
+    } catch (e) {
+      return false;
+    }
+    const { dx, dy } = findFloatingCollisionDelta(fl.screen, fl.hash, curRect, dir);
+    if (dx !== 0 || dy !== 0) {
+      const growRect = { ...curRect };
+      if (dir === "right") {
+        growRect.width = Math.round(curRect.width + dx);
+      } else if (dir === "left") {
+        growRect.x = Math.round(curRect.x + dx);
+        growRect.width = Math.round(curRect.width - dx);
+      } else if (dir === "down") {
+        growRect.height = Math.round(curRect.height + dy);
+      } else {
+        growRect.y = Math.round(curRect.y + dy);
+        growRect.height = Math.round(curRect.height - dy);
+      }
+      applyFloatingRect(fl.win, fl.hash, growRect);
+      return true;
+    }
+    const MIN_W = 160;
+    const MIN_H = 120;
+    const shrinkRect = { ...curRect };
+    if (dir === "right") {
+      if (curRect.width <= MIN_W) return false;
+      const newW = Math.max(MIN_W, Math.round(curRect.width / 2));
+      shrinkRect.x = Math.round(curRect.x + (curRect.width - newW));
+      shrinkRect.width = newW;
+    } else if (dir === "left") {
+      if (curRect.width <= MIN_W) return false;
+      shrinkRect.width = Math.max(MIN_W, Math.round(curRect.width / 2));
+    } else if (dir === "down") {
+      if (curRect.height <= MIN_H) return false;
+      const newH = Math.max(MIN_H, Math.round(curRect.height / 2));
+      shrinkRect.y = Math.round(curRect.y + (curRect.height - newH));
+      shrinkRect.height = newH;
+    } else {
+      if (curRect.height <= MIN_H) return false;
+      shrinkRect.height = Math.max(MIN_H, Math.round(curRect.height / 2));
+    }
+    applyFloatingRect(fl.win, fl.hash, shrinkRect);
+    return true;
+  }
+  function resetFocusedFloatingWindow() {
+    const fl = getFocusedFloatingWindow();
+    if (!fl) return false;
+    const svf = fl.screen.flippedVisibleFrame();
+    const rect = {
+      x: Math.round(svf.x + svf.width * 0.18),
+      y: Math.round(svf.y + svf.height * 0.15),
+      width: Math.round(svf.width * 0.64),
+      height: Math.round(svf.height * 0.68)
+    };
+    applyFloatingRect(fl.win, fl.hash, rect);
+    return true;
+  }
+  function hlwmFocusFromFloating(dir) {
+    const fl = getFocusedFloatingWindow();
+    if (!fl) return false;
+    let curRect;
+    try {
+      curRect = fl.win.frame();
+    } catch (e) {
+      return false;
+    }
+    const curCx = curRect.x + curRect.width / 2;
+    const curCy = curRect.y + curRect.height / 2;
+    const sid = fl.screen.identifier();
+    let best = null;
+    for (const h of STATE.floating) {
+      if (h === fl.hash) continue;
+      const meta = STATE.windows[h];
+      if (!meta || !meta.win) continue;
+      try {
+        const wScr = meta.win.screen();
+        if (wScr && wScr.identifier() !== sid) continue;
+        if (meta.win.isMinimized() || meta.win.isFullScreen()) continue;
+        const r = meta.win.frame();
+        const cx = r.x + r.width / 2;
+        const cy = r.y + r.height / 2;
+        let primary = 0;
+        let secondary = 0;
+        if (dir === "left") {
+          if (cx >= curCx - 4) continue;
+          primary = curCx - cx;
+          secondary = Math.abs(cy - curCy);
+        } else if (dir === "right") {
+          if (cx <= curCx + 4) continue;
+          primary = cx - curCx;
+          secondary = Math.abs(cy - curCy);
+        } else if (dir === "up") {
+          if (cy >= curCy - 4) continue;
+          primary = curCy - cy;
+          secondary = Math.abs(cx - curCx);
+        } else {
+          if (cy <= curCy + 4) continue;
+          primary = cy - curCy;
+          secondary = Math.abs(cx - curCx);
+        }
+        const score = primary + secondary * 2;
+        if (!best || score < best.score) {
+          best = { win: meta.win, hash: h, score };
+        }
+      } catch (e) {
+      }
+    }
+    if (best) {
+      recordWindowFocus(fl.hash);
+      recordWindowFocus(best.hash);
+      setEventGuard(180);
+      try {
+        best.win.focus();
+        best.win.raise();
+      } catch (e) {
+      }
+      return true;
+    }
+    return false;
+  }
   function hlwmFocusDirection(dir) {
+    if (hlwmFocusFromFloating(dir)) return;
     const ctx = getActiveTreeContext();
     const frame = findFrameById(ctx.root, ctx.activeFrameId);
     if (!frame) return;
@@ -3679,6 +3951,7 @@
     }
   }
   function hlwmShiftDirection(dir) {
+    if (hlwmShiftFloatingWindow(dir)) return;
     const ctx = getActiveTreeContext();
     const frame = findFrameById(ctx.root, ctx.activeFrameId);
     if (!frame || frame.tabs.length === 0) return;
@@ -3713,6 +3986,7 @@
     applyLayout(ctx.screen, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
   }
   function hlwmResizeDirection(dir, step) {
+    if (hlwmResizeFloatingWindow(dir)) return;
     const ctx = getActiveTreeContext();
     const inc = step || CONFIG.RESIZE_STEP;
     const axis = dir === "left" || dir === "right" ? "v" : "h";
@@ -4543,15 +4817,31 @@
       const id = Key.on(key, mods, fn);
       if (id) STATE.resizeKeys.push(id);
     };
-    bindTemp("left", [], () => adjustSplitOrScratchpad("v", -CONFIG.RESIZE_STEP));
-    bindTemp("right", [], () => adjustSplitOrScratchpad("v", CONFIG.RESIZE_STEP));
-    bindTemp("up", [], () => adjustSplitOrScratchpad("h", -CONFIG.RESIZE_STEP));
-    bindTemp("down", [], () => adjustSplitOrScratchpad("h", CONFIG.RESIZE_STEP));
-    bindTemp("h", [], () => adjustSplitOrScratchpad("v", -CONFIG.RESIZE_STEP));
-    bindTemp("l", [], () => adjustSplitOrScratchpad("v", CONFIG.RESIZE_STEP));
-    bindTemp("k", [], () => adjustSplitOrScratchpad("h", -CONFIG.RESIZE_STEP));
-    bindTemp("j", [], () => adjustSplitOrScratchpad("h", CONFIG.RESIZE_STEP));
+    const resizeOrFloat = (dir, axis, delta) => {
+      if (getFocusedFloatingWindow()) {
+        hlwmResizeFloatingWindow(dir);
+        return;
+      }
+      adjustSplitOrScratchpad(axis, delta);
+    };
+    bindTemp("left", [], () => resizeOrFloat("left", "v", -CONFIG.RESIZE_STEP));
+    bindTemp("right", [], () => resizeOrFloat("right", "v", CONFIG.RESIZE_STEP));
+    bindTemp("up", [], () => resizeOrFloat("up", "h", -CONFIG.RESIZE_STEP));
+    bindTemp("down", [], () => resizeOrFloat("down", "h", CONFIG.RESIZE_STEP));
+    bindTemp("h", [], () => resizeOrFloat("left", "v", -CONFIG.RESIZE_STEP));
+    bindTemp("l", [], () => resizeOrFloat("right", "v", CONFIG.RESIZE_STEP));
+    bindTemp("k", [], () => resizeOrFloat("up", "h", -CONFIG.RESIZE_STEP));
+    bindTemp("j", [], () => resizeOrFloat("down", "h", CONFIG.RESIZE_STEP));
+    bindTemp("left", ["shift"], () => hlwmShiftFloatingWindow("left"));
+    bindTemp("right", ["shift"], () => hlwmShiftFloatingWindow("right"));
+    bindTemp("up", ["shift"], () => hlwmShiftFloatingWindow("up"));
+    bindTemp("down", ["shift"], () => hlwmShiftFloatingWindow("down"));
+    bindTemp("h", ["shift"], () => hlwmShiftFloatingWindow("left"));
+    bindTemp("l", ["shift"], () => hlwmShiftFloatingWindow("right"));
+    bindTemp("k", ["shift"], () => hlwmShiftFloatingWindow("up"));
+    bindTemp("j", ["shift"], () => hlwmShiftFloatingWindow("down"));
     bindTemp("=", [], () => {
+      if (resetFocusedFloatingWindow()) return;
       const ctx = getActiveTreeContext();
       let changed = false;
       const match = findNearestAncestorSplit(ctx.root, ctx.activeFrameId, null);

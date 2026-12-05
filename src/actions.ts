@@ -175,6 +175,17 @@ export function findPreviousTabInCurrentContext(
 }
 
 export function getActiveContextWindow(): Window | undefined {
+  // If the user currently has a floating window focused, act on that floating window
+  try {
+    const fw = Window.focused();
+    if (fw) {
+      const fh = registerWindow(fw);
+      if (fh && STATE.floating.has(fh)) {
+        return fw;
+      }
+    }
+  } catch (e) {}
+
   const ctx = getActiveTreeContext();
   const frame = findFrameById(ctx.root, ctx.activeFrameId);
   if (frame && frame.tabs.length > 0) {

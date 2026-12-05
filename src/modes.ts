@@ -1,10 +1,16 @@
 import { ALTMETA_LABEL, CONFIG, META_LABEL } from './config';
+import {
+  getFocusedFloatingWindow,
+  hlwmResizeFloatingWindow,
+  hlwmShiftFloatingWindow,
+  resetFocusedFloatingWindow,
+} from './herbstluftwm';
 import { notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
 import { applyLayout } from './layout';
 import { closeHelpOverlay } from './prompts';
 import { STATE, getActiveTreeContext } from './state';
 import { findNearestAncestorSplit } from './tree';
-import type { SplitDirection } from './types/wm';
+import type { CardinalDirection, SplitDirection } from './types/wm';
 
 /**
  * Unregisters (kh.disable()) all managed Alt+ / Alt+Shift+ hotkeys from Carbon whenever
@@ -89,16 +95,35 @@ export function enterResizeMode(): void {
     if (id) STATE.resizeKeys.push(id);
   };
 
-  bindTemp('left', [], () => adjustSplitOrScratchpad('v', -CONFIG.RESIZE_STEP));
-  bindTemp('right', [], () => adjustSplitOrScratchpad('v', CONFIG.RESIZE_STEP));
-  bindTemp('up', [], () => adjustSplitOrScratchpad('h', -CONFIG.RESIZE_STEP));
-  bindTemp('down', [], () => adjustSplitOrScratchpad('h', CONFIG.RESIZE_STEP));
-  bindTemp('h', [], () => adjustSplitOrScratchpad('v', -CONFIG.RESIZE_STEP));
-  bindTemp('l', [], () => adjustSplitOrScratchpad('v', CONFIG.RESIZE_STEP));
-  bindTemp('k', [], () => adjustSplitOrScratchpad('h', -CONFIG.RESIZE_STEP));
-  bindTemp('j', [], () => adjustSplitOrScratchpad('h', CONFIG.RESIZE_STEP));
+  const resizeOrFloat = (dir: CardinalDirection, axis: SplitDirection, delta: number) => {
+    if (getFocusedFloatingWindow()) {
+      hlwmResizeFloatingWindow(dir);
+      return;
+    }
+    adjustSplitOrScratchpad(axis, delta);
+  };
+
+  bindTemp('left', [], () => resizeOrFloat('left', 'v', -CONFIG.RESIZE_STEP));
+  bindTemp('right', [], () => resizeOrFloat('right', 'v', CONFIG.RESIZE_STEP));
+  bindTemp('up', [], () => resizeOrFloat('up', 'h', -CONFIG.RESIZE_STEP));
+  bindTemp('down', [], () => resizeOrFloat('down', 'h', CONFIG.RESIZE_STEP));
+  bindTemp('h', [], () => resizeOrFloat('left', 'v', -CONFIG.RESIZE_STEP));
+  bindTemp('l', [], () => resizeOrFloat('right', 'v', CONFIG.RESIZE_STEP));
+  bindTemp('k', [], () => resizeOrFloat('up', 'h', -CONFIG.RESIZE_STEP));
+  bindTemp('j', [], () => resizeOrFloat('down', 'h', CONFIG.RESIZE_STEP));
+
+  // Shift+Arrows / Shift+HJKL in Resize Mode snaps a floating window to edges/corners
+  bindTemp('left', ['shift'], () => hlwmShiftFloatingWindow('left'));
+  bindTemp('right', ['shift'], () => hlwmShiftFloatingWindow('right'));
+  bindTemp('up', ['shift'], () => hlwmShiftFloatingWindow('up'));
+  bindTemp('down', ['shift'], () => hlwmShiftFloatingWindow('down'));
+  bindTemp('h', ['shift'], () => hlwmShiftFloatingWindow('left'));
+  bindTemp('l', ['shift'], () => hlwmShiftFloatingWindow('right'));
+  bindTemp('k', ['shift'], () => hlwmShiftFloatingWindow('up'));
+  bindTemp('j', ['shift'], () => hlwmShiftFloatingWindow('down'));
 
   bindTemp('=', [], () => {
+    if (resetFocusedFloatingWindow()) return;
     const ctx = getActiveTreeContext();
     let changed = false;
     const match = findNearestAncestorSplit(ctx.root, ctx.activeFrameId, null);

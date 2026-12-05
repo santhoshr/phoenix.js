@@ -11,6 +11,7 @@ import {
   nextNodeId,
   nowMs,
   recordWindowFocus,
+  setEventGuard,
 } from './state';
 import {
   computeFrameRects,
@@ -215,10 +216,316 @@ function findNeighborFrameInDirection(
   return best ? best.frame : null;
 }
 
+// ============================================================================
+// HERBSTLUFTWM FLOATING WINDOW MOVE / RESIZE / FOCUS (from floating.cpp)
+// ============================================================================
+
+export function getFocusedFloatingWindow(): { win: Window; hash: number; screen: Screen } | null {
+  try {
+    const fw = Window.focused();
+    if (!fw) return null;
+    const h = registerWindow(fw);
+    if (!h || !STATE.floating.has(h)) return null;
+    const scr = fw.screen() || currentScreen();
+    if (!scr) return null;
+    return { win: fw, hash: h, screen: scr };
+  } catch (e) {
+    return null;
+  }
+}
+
+function intervalsIntersect(aLow: number, aHigh: number, bLow: number, bHigh: number): boolean {
+  return aLow < bHigh && bLow < aHigh;
+}
+
+/**
+ * Matches herbstluftwm/src/floating.cpp `find_rectangle_collision_on_tag`:
+ * Finds the nearest obstacle edge (other floating windows on this screen + the 4 screen edges,
+ * padded by CONFIG.GAP) in `dir` whose perpendicular span overlaps `focusRect`.
+ */
+function findFloatingCollisionDelta(
+  scr: Screen,
+  selfHash: number,
+  focusRect: Rectangle,
+  dir: CardinalDirection
+): { dx: number; dy: number } {
+  const svf = scr.flippedVisibleFrame();
+  const gap = CONFIG.GAP;
+  const sid = scr.identifier();
+
+  const obstacles: Rectangle[] = [
+    // Artificial 0-thickness screen edge barriers
+    { x: svf.x, y: svf.y, width: svf.width, height: 0 }, // top
+    { x: svf.x, y: svf.y, width: 0, height: svf.height }, // left
+    { x: svf.x + svf.width, y: svf.y, width: 0, height: svf.height }, // right
+    { x: svf.x, y: svf.y + svf.height, width: svf.width, height: 0 }, // bottom
+  ];
+
+  // Add other visible floating windows on the same screen as snap obstacles
+  for (const h of STATE.floating) {
+    if (h === selfHash) continue;
+    const meta = STATE.windows[h];
+    if (!meta || !meta.win) continue;
+    try {
+      const wScr = meta.win.screen();
+      if (wScr && wScr.identifier() !== sid) continue;
+      if (meta.win.isMinimized() || meta.win.isFullScreen()) continue;
+      const r = meta.win.frame();
+      if (r && r.width > 0 && r.height > 0) {
+        obstacles.push(r);
+      }
+    } catch (e) {}
+  }
+
+  // Expand every obstacle by `gap` so the floating window snaps with exactly `gap` px margin
+  const padded = obstacles.map((r) => ({
+    x: r.x - gap,
+    y: r.y - gap,
+    width: r.width + 2 * gap,
+    height: r.height + 2 * gap,
+  }));
+
+  const fLeft = focusRect.x;
+  const fRight = focusRect.x + focusRect.width;
+  const fTop = focusRect.y;
+  const fBottom = focusRect.y + focusRect.height;
+
+  let bestDist = Infinity;
+  let dx = 0;
+  let dy = 0;
+
+  for (const r of padded) {
+    const rLeft = r.x;
+    const rRight = r.x + r.width;
+    const rTop = r.y;
+    const rBottom = r.y + r.height;
+
+    if (dir === 'right') {
+      if (rLeft <= fRight + 1) continue;
+      if (!intervalsIntersect(fTop, fBottom, rTop, rBottom)) continue;
+      const d = rLeft - fRight;
+      if (d < bestDist) {
+        bestDist = d;
+        dx = d;
+        dy = 0;
+      }
+    } else if (dir === 'left') {
+      if (rRight >= fLeft - 1) continue;
+      if (!intervalsIntersect(fTop, fBottom, rTop, rBottom)) continue;
+      const d = fLeft - rRight;
+      if (d < bestDist) {
+        bestDist = d;
+        dx = -d;
+        dy = 0;
+      }
+    } else if (dir === 'down') {
+      if (rTop <= fBottom + 1) continue;
+      if (!intervalsIntersect(fLeft, fRight, rLeft, rRight)) continue;
+      const d = rTop - fBottom;
+      if (d < bestDist) {
+        bestDist = d;
+        dx = 0;
+        dy = d;
+      }
+    } else {
+      // 'up'
+      if (rBottom >= fTop - 1) continue;
+      if (!intervalsIntersect(fLeft, fRight, rLeft, rRight)) continue;
+      const d = fTop - rBottom;
+      if (d < bestDist) {
+        bestDist = d;
+        dx = 0;
+        dy = -d;
+      }
+    }
+  }
+
+  return { dx: Math.round(dx), dy: Math.round(dy) };
+}
+
+function applyFloatingRect(win: Window, hash: number, rect: Rectangle): void {
+  setEventGuard(180);
+  if (STATE.windows[hash]) {
+    STATE.windows[hash].floatRect = { ...rect };
+    STATE.windows[hash].lastAppliedRect = { ...rect };
+  }
+  try {
+    win.setFrame(rect);
+    win.raise();
+  } catch (e) {}
+}
+
+/**
+ * herbstluftwm `Floating::shiftDirection`:
+ * Snaps the focused floating window in `dir` until it hits another floating window or screen edge/corner.
+ */
+export function hlwmShiftFloatingWindow(dir: CardinalDirection): boolean {
+  const fl = getFocusedFloatingWindow();
+  if (!fl) return false;
+  let curRect: Rectangle;
+  try {
+    curRect = fl.win.frame();
+  } catch (e) {
+    return false;
+  }
+  const { dx, dy } = findFloatingCollisionDelta(fl.screen, fl.hash, curRect, dir);
+  if (dx === 0 && dy === 0) return false;
+
+  const nextRect: Rectangle = {
+    x: Math.round(curRect.x + dx),
+    y: Math.round(curRect.y + dy),
+    width: Math.round(curRect.width),
+    height: Math.round(curRect.height),
+  };
+  applyFloatingRect(fl.win, fl.hash, nextRect);
+  return true;
+}
+
+/**
+ * herbstluftwm `Floating::resizeDirection`:
+ * 1. Tries to GROW the focused floating window in `dir` up to the next floating window or screen edge.
+ * 2. If already touching that edge, SHRINKS the opposite edge halfway toward `dir`.
+ */
+export function hlwmResizeFloatingWindow(dir: CardinalDirection): boolean {
+  const fl = getFocusedFloatingWindow();
+  if (!fl) return false;
+  let curRect: Rectangle;
+  try {
+    curRect = fl.win.frame();
+  } catch (e) {
+    return false;
+  }
+
+  // 1. Try to grow into `dir` up to collision edge
+  const { dx, dy } = findFloatingCollisionDelta(fl.screen, fl.hash, curRect, dir);
+  if (dx !== 0 || dy !== 0) {
+    const growRect: Rectangle = { ...curRect };
+    if (dir === 'right') {
+      growRect.width = Math.round(curRect.width + dx);
+    } else if (dir === 'left') {
+      growRect.x = Math.round(curRect.x + dx);
+      growRect.width = Math.round(curRect.width - dx);
+    } else if (dir === 'down') {
+      growRect.height = Math.round(curRect.height + dy);
+    } else {
+      growRect.y = Math.round(curRect.y + dy);
+      growRect.height = Math.round(curRect.height - dy);
+    }
+    applyFloatingRect(fl.win, fl.hash, growRect);
+    return true;
+  }
+
+  // 2. Already touching edge in `dir`: shrink opposite edge halfway toward `dir`
+  const MIN_W = 160;
+  const MIN_H = 120;
+  const shrinkRect: Rectangle = { ...curRect };
+
+  if (dir === 'right') {
+    if (curRect.width <= MIN_W) return false;
+    const newW = Math.max(MIN_W, Math.round(curRect.width / 2));
+    shrinkRect.x = Math.round(curRect.x + (curRect.width - newW));
+    shrinkRect.width = newW;
+  } else if (dir === 'left') {
+    if (curRect.width <= MIN_W) return false;
+    shrinkRect.width = Math.max(MIN_W, Math.round(curRect.width / 2));
+  } else if (dir === 'down') {
+    if (curRect.height <= MIN_H) return false;
+    const newH = Math.max(MIN_H, Math.round(curRect.height / 2));
+    shrinkRect.y = Math.round(curRect.y + (curRect.height - newH));
+    shrinkRect.height = newH;
+  } else {
+    if (curRect.height <= MIN_H) return false;
+    shrinkRect.height = Math.max(MIN_H, Math.round(curRect.height / 2));
+  }
+
+  applyFloatingRect(fl.win, fl.hash, shrinkRect);
+  return true;
+}
+
+export function resetFocusedFloatingWindow(): boolean {
+  const fl = getFocusedFloatingWindow();
+  if (!fl) return false;
+  const svf = fl.screen.flippedVisibleFrame();
+  const rect: Rectangle = {
+    x: Math.round(svf.x + svf.width * 0.18),
+    y: Math.round(svf.y + svf.height * 0.15),
+    width: Math.round(svf.width * 0.64),
+    height: Math.round(svf.height * 0.68),
+  };
+  applyFloatingRect(fl.win, fl.hash, rect);
+  return true;
+}
+
+function hlwmFocusFromFloating(dir: CardinalDirection): boolean {
+  const fl = getFocusedFloatingWindow();
+  if (!fl) return false;
+  let curRect: Rectangle;
+  try {
+    curRect = fl.win.frame();
+  } catch (e) {
+    return false;
+  }
+  const curCx = curRect.x + curRect.width / 2;
+  const curCy = curRect.y + curRect.height / 2;
+  const sid = fl.screen.identifier();
+
+  let best: { win: Window; hash: number; score: number } | null = null;
+  for (const h of STATE.floating) {
+    if (h === fl.hash) continue;
+    const meta = STATE.windows[h];
+    if (!meta || !meta.win) continue;
+    try {
+      const wScr = meta.win.screen();
+      if (wScr && wScr.identifier() !== sid) continue;
+      if (meta.win.isMinimized() || meta.win.isFullScreen()) continue;
+      const r = meta.win.frame();
+      const cx = r.x + r.width / 2;
+      const cy = r.y + r.height / 2;
+      let primary = 0;
+      let secondary = 0;
+      if (dir === 'left') {
+        if (cx >= curCx - 4) continue;
+        primary = curCx - cx;
+        secondary = Math.abs(cy - curCy);
+      } else if (dir === 'right') {
+        if (cx <= curCx + 4) continue;
+        primary = cx - curCx;
+        secondary = Math.abs(cy - curCy);
+      } else if (dir === 'up') {
+        if (cy >= curCy - 4) continue;
+        primary = curCy - cy;
+        secondary = Math.abs(cx - curCx);
+      } else {
+        if (cy <= curCy + 4) continue;
+        primary = cy - curCy;
+        secondary = Math.abs(cx - curCx);
+      }
+      const score = primary + secondary * 2;
+      if (!best || score < best.score) {
+        best = { win: meta.win, hash: h, score };
+      }
+    } catch (e) {}
+  }
+
+  if (best) {
+    recordWindowFocus(fl.hash);
+    recordWindowFocus(best.hash);
+    setEventGuard(180);
+    try {
+      best.win.focus();
+      best.win.raise();
+    } catch (e) {}
+    return true;
+  }
+  return false;
+}
+
 /**
  * herbstluftwm directional `focus left|down|up|right`.
  */
 export function hlwmFocusDirection(dir: CardinalDirection): void {
+  if (hlwmFocusFromFloating(dir)) return;
+
   const ctx = getActiveTreeContext();
   const frame = findFrameById(ctx.root, ctx.activeFrameId);
   if (!frame) return;
@@ -258,9 +565,12 @@ export function hlwmFocusDirection(dir: CardinalDirection): void {
 
 /**
  * herbstluftwm directional `shift left|down|up|right`:
- * Reorders within a tiled frame or shifts the focused window across split frames.
+ * For floating windows: snaps to screen edges/corners or other floating windows.
+ * For tiled windows: reorders within a tiled frame or shifts across split frames.
  */
 export function hlwmShiftDirection(dir: CardinalDirection): void {
+  if (hlwmShiftFloatingWindow(dir)) return;
+
   const ctx = getActiveTreeContext();
   const frame = findFrameById(ctx.root, ctx.activeFrameId);
   if (!frame || frame.tabs.length === 0) return;
@@ -303,8 +613,11 @@ export function hlwmShiftDirection(dir: CardinalDirection): void {
 
 /**
  * herbstluftwm direct directional resize (`resize left|down|up|right +step`).
+ * For floating windows: grows to collision edge, or shrinks opposite edge halfway if already at edge.
  */
 export function hlwmResizeDirection(dir: CardinalDirection, step?: number): void {
+  if (hlwmResizeFloatingWindow(dir)) return;
+
   const ctx = getActiveTreeContext();
   const inc = step || CONFIG.RESIZE_STEP;
   const axis: 'h' | 'v' = dir === 'left' || dir === 'right' ? 'v' : 'h';
