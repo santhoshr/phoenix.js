@@ -16,6 +16,8 @@ import {
   detachWindowEverywhere,
   findExistingRegisteredHash,
   safeWindowTitle,
+  syncActiveTabFromFocusedWindow,
+  syncNativeTabsInFrames,
 } from './windows';
 import type {
   CycleTarget,
@@ -434,9 +436,11 @@ export function switchToWorkspace(index: number): void {
     }
   } catch (e) {}
 
-  // Record currently focused tab of the workspace we are leaving
+  // Sync activeTab & native macOS tabs and record outgoing workspace's active tab
   if (!fromFullScreen) {
+    syncActiveTabFromFocusedWindow();
     const oldWs = getActiveWorkspace(ss);
+    if (oldWs) syncNativeTabsInFrames(getLeafFrames(oldWs.root));
     const oldFrame = oldWs ? findFrameById(oldWs.root, oldWs.activeFrameId) : null;
     if (oldFrame && oldFrame.tabs.length > 0) {
       const oldHash = oldFrame.tabs[oldFrame.activeTab];

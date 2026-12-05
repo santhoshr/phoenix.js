@@ -651,6 +651,92 @@
     STATE.floating.delete(h);
     STATE.tagged.delete(h);
   }
+  function syncNativeTabsInFrames(frames) {
+    const checkedPids = /* @__PURE__ */ new Set();
+    for (const frame of frames) {
+      for (let i = 0; i < frame.tabs.length; i++) {
+        const h = frame.tabs[i];
+        const meta = STATE.windows[h];
+        if (!meta || !meta.win || !meta.pid) continue;
+        if (checkedPids.has(meta.pid)) continue;
+        checkedPids.add(meta.pid);
+        try {
+          const app = meta.win.app();
+          if (!app) continue;
+          const mw = app.mainWindow();
+          if (!mw || mw.isEqual(meta.win)) continue;
+          const curRect = meta.win.frame();
+          const mwRect = mw.frame();
+          if (!curRect || !mwRect || !rectAlmostEqual(curRect, mwRect, 12)) continue;
+          const mwHash = findExistingRegisteredHash(mw);
+          if (mwHash && frame.tabs.includes(mwHash)) {
+            if (i === frame.activeTab) {
+              frame.activeTab = frame.tabs.indexOf(mwHash);
+              normalizeFrameTabsAndScroll(frame);
+            }
+          } else {
+            meta.win = mw;
+            meta.rawTitle = (mw.title() || "").trim();
+            meta.title = safeWindowTitle(mw);
+          }
+        } catch (e) {
+        }
+      }
+    }
+  }
+  function syncActiveTabFromFocusedWindow() {
+    try {
+      const fw = Window.focused();
+      if (!fw) return;
+      const h = findExistingRegisteredHash(fw);
+      if (h) {
+        const loc = findWindowLocation(h);
+        if (loc && loc.type !== "floating") {
+          if (loc.type === "scratchpad") {
+            if (loc.screenState.scratchpad.visible) {
+              loc.screenState.scratchpad.activeFrameId = loc.frame.id;
+              loc.frame.activeTab = loc.tabIndex;
+              normalizeFrameTabsAndScroll(loc.frame);
+            }
+          } else if (loc.workspace.index === loc.screenState.activeWsIndex) {
+            loc.workspace.activeFrameId = loc.frame.id;
+            loc.frame.activeTab = loc.tabIndex;
+            normalizeFrameTabsAndScroll(loc.frame);
+          }
+          return;
+        }
+      }
+      const app = fw.app();
+      const pid = app ? app.processIdentifier() : null;
+      const fwRect = fw.frame();
+      if (!pid || !fwRect) return;
+      for (const hStr of Object.keys(STATE.windows)) {
+        const existingHash = Number(hStr);
+        const meta = STATE.windows[existingHash];
+        if (!meta || !meta.win || meta.pid !== pid) continue;
+        try {
+          if (rectAlmostEqual(fwRect, meta.win.frame(), 12)) {
+            meta.win = fw;
+            meta.rawTitle = (fw.title() || "").trim();
+            meta.title = safeWindowTitle(fw);
+            const loc = findWindowLocation(existingHash);
+            if (loc && loc.type === "scratchpad" && loc.screenState.scratchpad.visible) {
+              loc.screenState.scratchpad.activeFrameId = loc.frame.id;
+              loc.frame.activeTab = loc.tabIndex;
+              normalizeFrameTabsAndScroll(loc.frame);
+            } else if (loc && loc.type === "workspace" && loc.workspace.index === loc.screenState.activeWsIndex) {
+              loc.workspace.activeFrameId = loc.frame.id;
+              loc.frame.activeTab = loc.tabIndex;
+              normalizeFrameTabsAndScroll(loc.frame);
+            }
+            return;
+          }
+        } catch (e) {
+        }
+      }
+    } catch (e) {
+    }
+  }
   function attachWindowToFrame(win, frame) {
     if (!win || !frame) return null;
     const h = registerWindow(win);
@@ -1055,6 +1141,8 @@
     const clientRects = computeFrameClientRects(frame, rect);
     const effectiveAlgo = STATE.wmMode === "herbstluftwm" ? frame.layout || "vertical" : frame.layout || "max";
     const isMultiTiled = frame.tabs.length > 1 && effectiveAlgo !== "max";
+    const activeHashPre = frame.tabs[frame.activeTab];
+    const activePidPre = activeHashPre && STATE.windows[activeHashPre] ? STATE.windows[activeHashPre].pid : null;
     let anyMovedOrUnparked = false;
     for (let i = 0; i < frame.tabs.length; i++) {
       if (i === frame.activeTab) continue;
@@ -1073,10 +1161,12 @@
         }
       }
       if (isMultiTiled && (opts.raiseActive || opts.focusActive || wasParked)) {
-        try {
-          meta.win.focus();
-          meta.win.raise();
-        } catch (e) {
+        if (!activePidPre || meta.pid !== activePidPre) {
+          try {
+            meta.win.focus();
+            meta.win.raise();
+          } catch (e) {
+          }
         }
       }
     }
@@ -2493,7 +2583,9 @@
     } catch (e) {
     }
     if (!fromFullScreen) {
+      syncActiveTabFromFocusedWindow();
       const oldWs = getActiveWorkspace(ss);
+      if (oldWs) syncNativeTabsInFrames(getLeafFrames(oldWs.root));
       const oldFrame = oldWs ? findFrameById(oldWs.root, oldWs.activeFrameId) : null;
       if (oldFrame && oldFrame.tabs.length > 0) {
         const oldHash = oldFrame.tabs[oldFrame.activeTab];
@@ -3531,6 +3623,8 @@
       applyLayout(scr, { forceResize: true, raiseActive: true, focusActive: true });
       return;
     }
+    syncActiveTabFromFocusedWindow();
+    syncNativeTabsInFrames(getLeafFrames(sp.root));
     const returnFs = STATE.scratchpadReturnFs;
     STATE.scratchpadReturnFs = null;
     sp.visible = false;

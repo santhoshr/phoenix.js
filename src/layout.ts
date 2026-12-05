@@ -161,6 +161,8 @@ export function applyFrameTabsGeometry(
   const clientRects = computeFrameClientRects(frame, rect);
   const effectiveAlgo = STATE.wmMode === 'herbstluftwm' ? frame.layout || 'vertical' : frame.layout || 'max';
   const isMultiTiled = frame.tabs.length > 1 && effectiveAlgo !== 'max';
+  const activeHashPre = frame.tabs[frame.activeTab];
+  const activePidPre = activeHashPre && STATE.windows[activeHashPre] ? STATE.windows[activeHashPre].pid : null;
   let anyMovedOrUnparked = false;
 
   // 1. Position/resize INACTIVE tabs first (only when their target rect actually changed)
@@ -186,13 +188,15 @@ export function applyFrameTabsGeometry(
       } catch (e) {}
     }
     if (isMultiTiled && (opts.raiseActive || opts.focusActive || wasParked)) {
-      // On macOS, AXRaise alone does not bring another app's window above the active desktop window
-      // (e.g. when unparking a multi-window Scratchpad). Focus+raise each tiled window first;
-      // the active tab is focused LAST below so keyboard focus lands on it.
-      try {
-        meta.win.focus();
-        meta.win.raise();
-      } catch (e) {}
+      // On macOS, AXRaise alone does not bring another app's window above the active desktop window,
+      // while AXRaise/focus on a same-PID sibling tab in an NSWindowTabGroup flips the native tab!
+      // Only focus+raise windows from OTHER apps here; the active tab is focused+raised LAST below.
+      if (!activePidPre || meta.pid !== activePidPre) {
+        try {
+          meta.win.focus();
+          meta.win.raise();
+        } catch (e) {}
+      }
     }
   }
 

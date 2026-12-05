@@ -1,6 +1,6 @@
 import { CONFIG } from './config';
 import { STATE } from './state';
-import { getLeafFrames, normalizeFrameTabsAndScroll } from './tree';
+import { getLeafFrames, normalizeFrameTabsAndScroll, rectAlmostEqual } from './tree';
 import type { FrameNode, WindowLocation } from './types/wm';
 
 export const IGNORED_BUNDLE_IDS = new Set<string>([
@@ -267,6 +267,108 @@ export function detachWindowEverywhere(winHash: number): void {
   }
   STATE.floating.delete(h);
   STATE.tagged.delete(h);
+}
+
+/**
+ * Syncs native macOS AppKit tabs (NSWindowTabGroup, e.g. Ghostty/Safari/Terminal/Finder)
+ * in the given frames so Phoenix always holds the currently selected native tab's AXWindow
+ * before parking or switching away, instead of a stale tab reference that would snap back
+ * to the last-opened tab on restore.
+ */
+export function syncNativeTabsInFrames(frames: FrameNode[]): void {
+  const checkedPids = new Set<number>();
+  for (const frame of frames) {
+    for (let i = 0; i < frame.tabs.length; i++) {
+      const h = frame.tabs[i];
+      const meta = STATE.windows[h];
+      if (!meta || !meta.win || !meta.pid) continue;
+      if (checkedPids.has(meta.pid)) continue;
+      checkedPids.add(meta.pid);
+      try {
+        const app = meta.win.app();
+        if (!app) continue;
+        const mw = app.mainWindow();
+        if (!mw || mw.isEqual(meta.win)) continue;
+        const curRect = meta.win.frame();
+        const mwRect = mw.frame();
+        if (!curRect || !mwRect || !rectAlmostEqual(curRect, mwRect, 12)) continue;
+
+        // `mw` is the currently selected native tab in the same NSWindowTabGroup!
+        const mwHash = findExistingRegisteredHash(mw);
+        if (mwHash && frame.tabs.includes(mwHash)) {
+          if (i === frame.activeTab) {
+            frame.activeTab = frame.tabs.indexOf(mwHash);
+            normalizeFrameTabsAndScroll(frame);
+          }
+        } else {
+          // Replace the stale tab AXWindow handle with the currently active native tab
+          meta.win = mw;
+          meta.rawTitle = (mw.title() || '').trim();
+          meta.title = safeWindowTitle(mw);
+        }
+      } catch (e) {}
+    }
+  }
+}
+
+export function syncActiveTabFromFocusedWindow(): void {
+  try {
+    const fw = Window.focused();
+    if (!fw) return;
+    const h = findExistingRegisteredHash(fw);
+    if (h) {
+      const loc = findWindowLocation(h);
+      if (loc && loc.type !== 'floating') {
+        if (loc.type === 'scratchpad') {
+          if (loc.screenState.scratchpad.visible) {
+            loc.screenState.scratchpad.activeFrameId = loc.frame.id;
+            loc.frame.activeTab = loc.tabIndex;
+            normalizeFrameTabsAndScroll(loc.frame);
+          }
+        } else if (loc.workspace.index === loc.screenState.activeWsIndex) {
+          loc.workspace.activeFrameId = loc.frame.id;
+          loc.frame.activeTab = loc.tabIndex;
+          normalizeFrameTabsAndScroll(loc.frame);
+        }
+        return;
+      }
+    }
+
+    // Fallback for native macOS tabs (NSWindowTabGroup): `fw` may be an unregistered sibling tab
+    // sharing the same PID and frame as a tracked window in the active Scratchpad or workspace.
+    const app = fw.app();
+    const pid = app ? app.processIdentifier() : null;
+    const fwRect = fw.frame();
+    if (!pid || !fwRect) return;
+
+    for (const hStr of Object.keys(STATE.windows)) {
+      const existingHash = Number(hStr);
+      const meta = STATE.windows[existingHash];
+      if (!meta || !meta.win || meta.pid !== pid) continue;
+      try {
+        if (rectAlmostEqual(fwRect, meta.win.frame(), 12)) {
+          meta.win = fw;
+          meta.rawTitle = (fw.title() || '').trim();
+          meta.title = safeWindowTitle(fw);
+          const loc = findWindowLocation(existingHash);
+          if (loc && loc.type === 'scratchpad' && loc.screenState.scratchpad.visible) {
+            loc.screenState.scratchpad.activeFrameId = loc.frame.id;
+            loc.frame.activeTab = loc.tabIndex;
+            normalizeFrameTabsAndScroll(loc.frame);
+          } else if (
+            loc &&
+            loc.type === 'workspace' &&
+            loc.workspace.index === loc.screenState.activeWsIndex
+          ) {
+            loc.workspace.activeFrameId = loc.frame.id;
+            loc.frame.activeTab = loc.tabIndex;
+            normalizeFrameTabsAndScroll(loc.frame);
+          }
+          return;
+        }
+      } catch (e) {}
+    }
+  } catch (e) {}
 }
 
 export function attachWindowToFrame(win: Window | null | undefined, frame: FrameNode | null | undefined): number | null {

@@ -29,6 +29,8 @@ import {
   getWindowShortName,
   isManageableWindow,
   registerWindow,
+  syncActiveTabFromFocusedWindow,
+  syncNativeTabsInFrames,
 } from './windows';
 import {
   focusFullScreenTarget,
@@ -510,6 +512,10 @@ export function toggleScratchpad(): void {
     applyLayout(scr, { forceResize: true, raiseActive: true, focusActive: true });
     return;
   }
+
+  // Sync activeTab & native macOS tabs before hiding Scratchpad (preserves selected native tab)
+  syncActiveTabFromFocusedWindow();
+  syncNativeTabsInFrames(getLeafFrames(sp.root));
 
   // Closing Scratchpad: if it was opened from a native full-screen app that still exists, return to it
   const returnFs = STATE.scratchpadReturnFs;
