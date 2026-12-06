@@ -269,6 +269,7 @@ export function handleClosedWindow(win: Window | null | undefined): void {
   STATE.parked.delete(h);
   STATE.shaded.delete(h);
   STATE.pseudotiled.delete(h);
+  STATE.minimized = STATE.minimized.filter((m) => m.hash !== h);
   STATE.fullScreenWinHashes.delete(h);
   for (const [sHash, entry] of STATE.fullScreenSpaces.entries()) {
     if (entry.winHash === h) {
@@ -406,6 +407,7 @@ export function registerEvents(): void {
         STATE.parked.delete(h);
         STATE.shaded.delete(h);
         STATE.pseudotiled.delete(h);
+        STATE.minimized = STATE.minimized.filter((m) => m.hash !== h);
         STATE.fullScreenWinHashes.delete(h);
         delete STATE.windows[h];
         anyRemoved = true;

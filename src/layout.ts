@@ -64,14 +64,7 @@ export function unparkWindow(winHash: number): boolean {
 
 export function getWindowTargetRect(winHash: number, frameRect: Rectangle): Rectangle {
   const h = Number(winHash);
-  if (STATE.shaded.has(h)) {
-    return {
-      x: frameRect.x,
-      y: frameRect.y,
-      width: frameRect.width,
-      height: CONFIG.SHADE_HEIGHT,
-    };
-  }
+  let target = frameRect;
   if (STATE.pseudotiled.has(h)) {
     const meta = STATE.windows[h];
     const prefW =
@@ -84,14 +77,22 @@ export function getWindowTargetRect(winHash: number, frameRect: Rectangle): Rect
         : Math.round(frameRect.height * 0.65);
     const width = Math.min(prefW, frameRect.width);
     const height = Math.min(prefH, frameRect.height);
-    return {
+    target = {
       x: frameRect.x + Math.max(0, Math.round((frameRect.width - width) / 2)),
       y: frameRect.y + Math.max(0, Math.round((frameRect.height - height) / 2)),
       width,
       height,
     };
   }
-  return frameRect;
+  if (STATE.shaded.has(h)) {
+    return {
+      x: target.x,
+      y: target.y,
+      width: target.width,
+      height: CONFIG.SHADE_HEIGHT,
+    };
+  }
+  return target;
 }
 
 /**

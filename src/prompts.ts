@@ -4,6 +4,7 @@ import {
   getCurrentActiveTabHash,
 } from './actions';
 import { ALTMETA_LABEL, CONFIG, META_LABEL, OFFSCREEN_ORIGIN } from './config';
+import { unminimizeWindowByHash } from './herbstluftwm';
 import { notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
 import { applyLayout } from './layout';
 import { restoreSavedVirtualMonitors } from './persistence';
@@ -199,6 +200,14 @@ export function openInputPrompt(
 function focusWindowByHash(h: number): boolean {
   const meta = STATE.windows[h];
   if (!meta || !meta.win) return false;
+
+  // If the window is currently minimized, unminimize it into its original frame first
+  if (STATE.minimized.some((m) => m.hash === h)) {
+    if (unminimizeWindowByHash(h)) {
+      recordWindowFocus(h);
+      return true;
+    }
+  }
 
   const loc = findWindowLocation(h);
   if (loc && loc.type === 'workspace') {
@@ -935,7 +944,7 @@ export const HELP_KEYBINDING_LINES: string[] = [
   'META+F9 / ALTMETA+F9   : WS Menu (1-N, N:Name, cr [name], rm, prev) / Reset WS or Scratchpad',
   'ALTMETA+U / META+B     : Toggle Desktop Splits HUD / Toggle per-frame top Tab Bars',
   'META+G / ALTMETA+G     : Go to window (G:any, Enter:WS, Tab:other WS) / Pull window to frame',
-  'META+J (or ALTMETA+M)  : Run shell command query',
+  'META+J (or META+M)     : Run shell command query',
   'META+Return            : Launch / focus terminal emulator',
   'META+L / ALTMETA+L     : Sleep display (pmset) / Force re-apply layout (nudge)',
   'META+C / ALTMETA+C     : Close current window / Terminate app owning window',
@@ -971,7 +980,8 @@ export const HLWM_HELP_KEYBINDING_LINES: string[] = [
   'META+F9 / ALTMETA+F9   : WS Menu (1-N, N:Name, cr [name], rm, prev) / Reset WS',
   'ALTMETA+U / META+B     : Toggle Desktop Splits HUD / Toggle per-frame top Tab Bars',
   'META+G / ALTMETA+G     : Go to window (G:any, Enter:WS, Tab:other WS) / Pull window to frame',
-  'META+Return / ALTMETA+M: Launch terminal emulator / Run shell command query',
+  'META+Return / META+M   : Launch terminal emulator / Run shell command query',
+  'ALTMETA+M / CTRL+META+M: Minimize window (reclaim tile) / Unminimize last (LIFO)',
   'META+/                 : Show searchable keybindings help (/ or ? to filter, Esc to close)',
 ];
 

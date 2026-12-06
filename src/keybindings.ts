@@ -20,12 +20,14 @@ import {
   hlwmCycleAllWindows,
   hlwmCycleLayout,
   hlwmFocusDirection,
+  hlwmMinimizeFocusedWindow,
   hlwmMoveFocusedWindowToWorkspace,
   hlwmResizeDirection,
   hlwmShiftDirection,
   hlwmSplitExplode,
   hlwmTogglePseudotile,
   hlwmToggleWorkspaceFloating,
+  hlwmUnminimizeLastWindow,
 } from './herbstluftwm';
 import { notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
 import { applyLayout } from './layout';
@@ -322,7 +324,7 @@ function registerSharedKeybindings(): void {
   bindKey('return', MOD, () => launchTerminal());
   bindKey('g', MOD, () => queryGoToWindow());
   bindKey('g', ALTMOD, () => queryPullWindowToActiveFrame());
-  bindKey('m', ALTMOD, () => queryShellCommand());
+  bindKey('m', MOD, () => queryShellCommand());
   bindKey('/', MOD, () => showKeybindingsHelp());
   bindKey('u', ALTMOD, () => {
     STATE.hudVisible = !STATE.hudVisible;
@@ -466,10 +468,12 @@ function registerHerbstluftWMKeybindings(): void {
   bindKey('space', ALTMOD, () => moveFocusedWindowToOrFromScratchpad());
   bindKey('s', ALTMOD, () => hlwmToggleWorkspaceFloating());
 
-  // Fullscreen, floating & pseudotile
+  // Fullscreen, floating, pseudotile & LIFO minimize/unminimize
   bindKey('f', MOD, () => toggleNativeFullScreen());
   bindKey('f', ALTMOD, () => toggleFloatFocusedWindow());
   bindKey('p', MOD, () => hlwmTogglePseudotile());
+  bindKey('m', ALTMOD, () => hlwmMinimizeFocusedWindow());
+  bindKey('m', CTRLMOD, () => hlwmUnminimizeLastWindow());
 
   // Cycle windows & workspaces
   bindKey('tab', MOD, () => hlwmCycleAllWindows(1));

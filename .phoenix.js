@@ -123,6 +123,7 @@
     parked: /* @__PURE__ */ new Set(),
     shaded: /* @__PURE__ */ new Set(),
     pseudotiled: /* @__PURE__ */ new Set(),
+    minimized: [],
     fullScreenSpaces: /* @__PURE__ */ new Map(),
     fullScreenWinHashes: /* @__PURE__ */ new Set(),
     fullScreenScanAt: 0,
@@ -958,6 +959,10 @@
     if (STATE.shaded.size > 0) modeBadges.push(`▬ ${STATE.shaded.size}`);
     if (STATE.pseudotiled.size > 0) modeBadges.push(`◰ ${STATE.pseudotiled.size}`);
     if (STATE.floating.size > 0) modeBadges.push(`⧉ ${STATE.floating.size}`);
+    const wsMinimizedCount = STATE.minimized.filter(
+      (m) => m.screenId === ss.screenId && (sp.visible && sp.focused ? m.isScratchpad : !m.isScratchpad && m.wsIndex === ws.index)
+    ).length;
+    if (wsMinimizedCount > 0) modeBadges.push(`⊟ ${wsMinimizedCount}`);
     if (STATE.fullScreenSpaces.size > 0) {
       try {
         const curSpace = scr.currentSpace();
@@ -1072,27 +1077,89 @@
       return;
     }
     const scr = screen || currentScreen();
-    if (!scr) return;
-    const ctx = getActiveTreeContext(scr);
-    const rects = computeFrameRects(ctx.root, ctx.bounds, CONFIG.GAP);
-    const frames = getLeafFrames(ctx.root);
+    const ss = getScreenState(scr);
+    if (!scr || !ss) return;
+    const svf = scr.flippedVisibleFrame();
     const primaryScreen = Screen.all()[0] || scr;
     const primaryH = primaryScreen.frame().height;
+    const focusedVm = getFocusedVirtualMonitor(ss);
+    const sp = ss.scratchpad;
+    const spFocused = Boolean(sp.visible && sp.focused);
     let slotIdx = 0;
-    for (const f of frames) {
-      const baseRect = rects[f.id];
-      if (!baseRect) continue;
-      const isFocused = f.id === ctx.activeFrameId;
-      const r = isFocused ? getEffectiveFrameRect(f, baseRect, ctx.bounds, CONFIG.GAP) : baseRect;
-      const tabsViewport = formatFixedWidthTabs(f, CONFIG.BAR_VISIBLE_TABS);
+    const placeBar = (text, rect) => {
       const bar = getPooledFrameBarModal(slotIdx++);
-      bar.text = `${isFocused ? "▶▓" : " ░"} ${f.id} │ ${tabsViewport}`;
+      bar.text = text;
       const bf = bar.frame();
-      const unflippedY = primaryH - r.y - bf.height - 2;
+      const unflippedY = primaryH - rect.y - bf.height - 2;
       bar.origin = {
-        x: Math.round(r.x + 4),
+        x: Math.round(rect.x + 4),
         y: Math.round(unflippedY)
       };
+    };
+    const renderTreeBars = (root, activeFrameId, bounds, isContainerFocused) => {
+      const rects = computeFrameRects(root, bounds, CONFIG.GAP);
+      const frames = getLeafFrames(root);
+      for (const f of frames) {
+        const baseRect = rects[f.id];
+        if (!baseRect) continue;
+        const isFocusedFrame = isContainerFocused && f.id === activeFrameId;
+        const effRect = isFocusedFrame ? getEffectiveFrameRect(f, baseRect, bounds, CONFIG.GAP) : baseRect;
+        const effectiveAlgo = STATE.wmMode === "herbstluftwm" ? f.layout || "vertical" : f.layout || "max";
+        const isMultiTiled = f.tabs.length > 1 && effectiveAlgo !== "max";
+        if (isMultiTiled) {
+          for (let i = 0; i < f.tabs.length; i++) {
+            const h = f.tabs[i];
+            const meta = STATE.windows[h];
+            if (!meta || !meta.win || STATE.parked.has(h)) continue;
+            let winRect = meta.lastAppliedRect ? meta.lastAppliedRect : null;
+            if (!winRect) {
+              try {
+                winRect = meta.win.frame();
+              } catch (e) {
+              }
+            }
+            if (!winRect || winRect.width < 80 || winRect.height < 40) continue;
+            const isWinFocused = isFocusedFrame && i === f.activeTab;
+            const pinBadge = STATE.pseudotiled.has(h) ? "◰" : "";
+            const tagBadge = STATE.tagged.has(h) ? "+" : "";
+            const name = getWindowShortName(h).slice(0, CONFIG.TAB_NAME_WIDTH || 14);
+            placeBar(`${isWinFocused ? "▶▓" : " ░"} ${f.id} │ ${i + 1}:${tagBadge}${pinBadge}${name}`, winRect);
+          }
+        } else {
+          let r = effRect;
+          const activeHash = f.tabs.length > 0 ? f.tabs[Math.min(f.activeTab, f.tabs.length - 1)] : null;
+          if (activeHash !== null && STATE.pseudotiled.has(activeHash)) {
+            const meta = STATE.windows[activeHash];
+            let pseudoRect = meta && meta.lastAppliedRect ? meta.lastAppliedRect : null;
+            if (!pseudoRect && meta && meta.win) {
+              try {
+                pseudoRect = meta.win.frame();
+              } catch (e) {
+              }
+            }
+            if (pseudoRect && pseudoRect.width >= 100 && pseudoRect.height >= 60) {
+              r = pseudoRect;
+            }
+          }
+          const tabsViewport = formatFixedWidthTabs(f, CONFIG.BAR_VISIBLE_TABS);
+          placeBar(`${isFocusedFrame ? "▶▓" : " ░"} ${f.id} │ ${tabsViewport}`, r);
+        }
+      }
+    };
+    const physWs = ss.workspaces[ss.activeWsIndex];
+    if (physWs && !physWs.floating) {
+      const physBounds = ss.physicalBox ? boxToRect(svf, ss.physicalBox) : svf;
+      renderTreeBars(physWs.root, physWs.activeFrameId, physBounds, !focusedVm && !spFocused);
+    }
+    for (const vm of ss.virtualMonitors) {
+      if (!vm.visible) continue;
+      const vmWs = ss.workspaces[vm.wsIndex];
+      if (!vmWs || vmWs.floating) continue;
+      const isVmFocused = Boolean(focusedVm && focusedVm.id === vm.id && !spFocused);
+      renderTreeBars(vmWs.root, vmWs.activeFrameId, boxToRect(svf, vm.box), isVmFocused);
+    }
+    if (sp.visible) {
+      renderTreeBars(sp.root, sp.activeFrameId, boxToRect(svf, sp.box), spFocused);
     }
     hideAllPooledFrameBars(slotIdx);
   }
@@ -1178,28 +1245,29 @@
   }
   function getWindowTargetRect(winHash, frameRect) {
     const h = Number(winHash);
-    if (STATE.shaded.has(h)) {
-      return {
-        x: frameRect.x,
-        y: frameRect.y,
-        width: frameRect.width,
-        height: CONFIG.SHADE_HEIGHT
-      };
-    }
+    let target = frameRect;
     if (STATE.pseudotiled.has(h)) {
       const meta = STATE.windows[h];
       const prefW = meta && meta.floatRect && meta.floatRect.width >= 100 ? meta.floatRect.width : Math.round(frameRect.width * 0.65);
       const prefH = meta && meta.floatRect && meta.floatRect.height >= 60 ? meta.floatRect.height : Math.round(frameRect.height * 0.65);
       const width = Math.min(prefW, frameRect.width);
       const height = Math.min(prefH, frameRect.height);
-      return {
+      target = {
         x: frameRect.x + Math.max(0, Math.round((frameRect.width - width) / 2)),
         y: frameRect.y + Math.max(0, Math.round((frameRect.height - height) / 2)),
         width,
         height
       };
     }
-    return frameRect;
+    if (STATE.shaded.has(h)) {
+      return {
+        x: target.x,
+        y: target.y,
+        width: target.width,
+        height: CONFIG.SHADE_HEIGHT
+      };
+    }
+    return target;
   }
   function computeFrameClientRects(frame, rect) {
     const n = frame.tabs.length;
@@ -3614,6 +3682,7 @@
     STATE.parked.delete(h);
     STATE.shaded.delete(h);
     STATE.pseudotiled.delete(h);
+    STATE.minimized = STATE.minimized.filter((m) => m.hash !== h);
     STATE.fullScreenWinHashes.delete(h);
     for (const [sHash, entry] of STATE.fullScreenSpaces.entries()) {
       if (entry.winHash === h) {
@@ -3729,6 +3798,7 @@
           STATE.parked.delete(h);
           STATE.shaded.delete(h);
           STATE.pseudotiled.delete(h);
+          STATE.minimized = STATE.minimized.filter((m) => m.hash !== h);
           STATE.fullScreenWinHashes.delete(h);
           delete STATE.windows[h];
           anyRemoved = true;
@@ -5097,6 +5167,114 @@
     applyLayout(ctx.screen, { forceResize: true, focusActive: false });
     return true;
   }
+  function hlwmMinimizeFocusedWindow() {
+    const ctx = getActiveTreeContext();
+    const win = getActiveContextWindow();
+    if (!win) return;
+    const h = registerWindow(win);
+    if (!h) return;
+    const wasFloating = STATE.floating.has(h);
+    const loc = findWindowLocation(h);
+    const screenId = ctx.screenState.screenId;
+    const isScratchpad = loc && loc.type === "scratchpad" ? true : loc && loc.type === "workspace" ? false : ctx.isScratchpad;
+    const wsIndex = loc && loc.type === "workspace" ? loc.workspace.index : ctx.workspace ? ctx.workspace.index : ctx.screenState.activeWsIndex;
+    const frameId = loc && loc.type !== "floating" ? loc.frame.id : ctx.activeFrameId;
+    const meta = STATE.windows[h];
+    if (meta && (wasFloating || ctx.workspace && ctx.workspace.floating)) {
+      try {
+        const live = win.frame();
+        if (live && live.width >= 100 && live.height >= 60) {
+          meta.floatRect = { ...live };
+        }
+      } catch (e) {
+      }
+    }
+    detachWindowEverywhere(h);
+    STATE.minimized = STATE.minimized.filter((m) => m.hash !== h);
+    STATE.minimized.push({
+      hash: h,
+      screenId,
+      isScratchpad,
+      wsIndex,
+      frameId,
+      wasFloating,
+      minimizedAt: nowMs()
+    });
+    parkWindow(h, ctx.screen);
+    applyLayout(ctx.screen, { forceResize: true, raiseActive: true, focusActive: true });
+    notifyToast(`⊟ Minimized: ${getWindowShortName(h).slice(0, 20)}`, 1.1);
+  }
+  function unminimizeWindowByHash(h) {
+    const idx = STATE.minimized.findIndex((m) => m.hash === h);
+    if (idx === -1) return false;
+    const entry = STATE.minimized.splice(idx, 1)[0];
+    const meta = STATE.windows[h];
+    if (!meta || !meta.win) return false;
+    const targetScr = Screen.all().find((s) => s.identifier() === entry.screenId) || currentScreen();
+    const ss = getScreenState(targetScr);
+    if (!targetScr || !ss) return false;
+    unparkWindow(h);
+    if (entry.wasFloating) {
+      STATE.floating.add(h);
+      meta.lastPlacement = {
+        screenId: ss.screenId,
+        isScratchpad: entry.isScratchpad,
+        wsIndex: entry.wsIndex,
+        frameId: entry.frameId
+      };
+      meta.lastAppliedRect = null;
+    } else {
+      let targetFrame = null;
+      if (entry.isScratchpad) {
+        ss.scratchpad.visible = true;
+        ss.scratchpad.focused = true;
+        targetFrame = findFrameById(ss.scratchpad.root, entry.frameId) || findFrameById(ss.scratchpad.root, ss.scratchpad.activeFrameId) || getLeafFrames(ss.scratchpad.root)[0] || null;
+        if (targetFrame) ss.scratchpad.activeFrameId = targetFrame.id;
+      } else {
+        const ws = ss.workspaces[entry.wsIndex] || ss.workspaces[ss.activeWsIndex];
+        if (ws) {
+          const vm = ss.virtualMonitors.find((v) => v.visible && v.wsIndex === ws.index);
+          if (vm) {
+            ss.activeVirtualMonitorId = vm.id;
+            ss.lastVirtualMonitorId = vm.id;
+          } else {
+            ss.activeWsIndex = ws.index;
+            ss.activeVirtualMonitorId = null;
+          }
+          ss.scratchpad.focused = false;
+          targetFrame = findFrameById(ws.root, entry.frameId) || findFrameById(ws.root, ws.activeFrameId) || getLeafFrames(ws.root)[0] || null;
+          if (targetFrame) ws.activeFrameId = targetFrame.id;
+        }
+      }
+      if (targetFrame) {
+        attachWindowToFrame(meta.win, targetFrame);
+      }
+    }
+    applyLayout(targetScr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+    return true;
+  }
+  function hlwmUnminimizeLastWindow() {
+    const ctx = getActiveTreeContext();
+    const sid = ctx.screenState.screenId;
+    const curWsIdx = ctx.workspace ? ctx.workspace.index : ctx.screenState.activeWsIndex;
+    for (let i = STATE.minimized.length - 1; i >= 0; i--) {
+      const entry = STATE.minimized[i];
+      if (entry.screenId !== sid) continue;
+      if (ctx.isScratchpad ? !entry.isScratchpad : entry.isScratchpad || entry.wsIndex !== curWsIdx) {
+        continue;
+      }
+      const meta = STATE.windows[entry.hash];
+      if (!meta || !meta.win) {
+        STATE.minimized.splice(i, 1);
+        continue;
+      }
+      if (unminimizeWindowByHash(entry.hash)) {
+        notifyToast(`⊞ Restored: ${getWindowShortName(entry.hash).slice(0, 20)}`, 1.1);
+        return;
+      }
+    }
+    notifyToast("No minimized windows in current workspace", 1.3);
+  }
 
   // src/virtualMonitors.ts
   var PHYSICAL_MONITOR_NODE_ID = "physical";
@@ -5913,6 +6091,12 @@
   function focusWindowByHash(h) {
     const meta = STATE.windows[h];
     if (!meta || !meta.win) return false;
+    if (STATE.minimized.some((m) => m.hash === h)) {
+      if (unminimizeWindowByHash(h)) {
+        recordWindowFocus(h);
+        return true;
+      }
+    }
     const loc = findWindowLocation(h);
     if (loc && loc.type === "workspace") {
       const matchingVm = loc.screenState.virtualMonitors.find(
@@ -6515,7 +6699,7 @@
     "META+F9 / ALTMETA+F9   : WS Menu (1-N, N:Name, cr [name], rm, prev) / Reset WS or Scratchpad",
     "ALTMETA+U / META+B     : Toggle Desktop Splits HUD / Toggle per-frame top Tab Bars",
     "META+G / ALTMETA+G     : Go to window (G:any, Enter:WS, Tab:other WS) / Pull window to frame",
-    "META+J (or ALTMETA+M)  : Run shell command query",
+    "META+J (or META+M)     : Run shell command query",
     "META+Return            : Launch / focus terminal emulator",
     "META+L / ALTMETA+L     : Sleep display (pmset) / Force re-apply layout (nudge)",
     "META+C / ALTMETA+C     : Close current window / Terminate app owning window",
@@ -6550,7 +6734,8 @@
     "META+F9 / ALTMETA+F9   : WS Menu (1-N, N:Name, cr [name], rm, prev) / Reset WS",
     "ALTMETA+U / META+B     : Toggle Desktop Splits HUD / Toggle per-frame top Tab Bars",
     "META+G / ALTMETA+G     : Go to window (G:any, Enter:WS, Tab:other WS) / Pull window to frame",
-    "META+Return / ALTMETA+M: Launch terminal emulator / Run shell command query",
+    "META+Return / META+M   : Launch terminal emulator / Run shell command query",
+    "ALTMETA+M / CTRL+META+M: Minimize window (reclaim tile) / Unminimize last (LIFO)",
     "META+/                 : Show searchable keybindings help (/ or ? to filter, Esc to close)"
   ];
   function clearHelpKeys() {
@@ -7346,7 +7531,7 @@ ${pct}`;
     bindKey("return", MOD, () => launchTerminal());
     bindKey("g", MOD, () => queryGoToWindow());
     bindKey("g", ALTMOD, () => queryPullWindowToActiveFrame());
-    bindKey("m", ALTMOD, () => queryShellCommand());
+    bindKey("m", MOD, () => queryShellCommand());
     bindKey("/", MOD, () => showKeybindingsHelp());
     bindKey("u", ALTMOD, () => {
       STATE.hudVisible = !STATE.hudVisible;
@@ -7404,6 +7589,8 @@ ${pct}`;
     bindKey("f", MOD, () => toggleNativeFullScreen());
     bindKey("f", ALTMOD, () => toggleFloatFocusedWindow());
     bindKey("p", MOD, () => hlwmTogglePseudotile());
+    bindKey("m", ALTMOD, () => hlwmMinimizeFocusedWindow());
+    bindKey("m", CTRLMOD, () => hlwmUnminimizeLastWindow());
     bindKey("tab", MOD, () => hlwmCycleAllWindows(1));
     bindKey("tab", ALTMOD, () => hlwmCycleAllWindows(-1));
     bindKey("c", MOD, () => switchTabInActiveFrame(1, true));

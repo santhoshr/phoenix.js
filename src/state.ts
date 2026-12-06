@@ -62,6 +62,7 @@ export const STATE: WMState = {
   parked: new Set(),
   shaded: new Set(),
   pseudotiled: new Set(),
+  minimized: [],
   fullScreenSpaces: new Map(),
   fullScreenWinHashes: new Set(),
   fullScreenScanAt: 0,

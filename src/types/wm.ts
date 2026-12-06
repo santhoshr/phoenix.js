@@ -304,6 +304,16 @@ export interface RestoreProgressState {
   skipped: number;
 }
 
+export interface MinimizedEntry {
+  hash: number;
+  screenId: string;
+  isScratchpad: boolean;
+  wsIndex: number;
+  frameId: string;
+  wasFloating: boolean;
+  minimizedAt: number;
+}
+
 export interface WMState {
   screens: Record<string, ScreenState>;
   windows: Record<number, WindowMeta>;
@@ -312,6 +322,7 @@ export interface WMState {
   parked: Set<number>;
   shaded: Set<number>;
   pseudotiled: Set<number>;
+  minimized: MinimizedEntry[];
   fullScreenSpaces: Map<number, FullScreenSpaceEntry>;
   fullScreenWinHashes: Set<number>;
   fullScreenScanAt: number;

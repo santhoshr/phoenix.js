@@ -1,14 +1,14 @@
 import { ALTMETA_SYM, CONFIG, META_SYM, OFFSCREEN_ORIGIN } from './config';
 import {
   STATE,
+  boxToRect,
   currentScreen,
-  getActiveTreeContext,
   getActiveWorkspace,
   getFocusedVirtualMonitor,
   getScreenState,
 } from './state';
 import { computeFrameRects, getEffectiveFrameRect, getLeafFrames } from './tree';
-import { formatFixedWidthTabs } from './windows';
+import { formatFixedWidthTabs, getWindowShortName } from './windows';
 import type { FrameNode, LayoutNode } from './types/wm';
 
 export function formatTreeDiagram(
@@ -204,6 +204,11 @@ export function renderPersistentHUD(screen?: Screen): void {
   if (STATE.shaded.size > 0) modeBadges.push(`▬ ${STATE.shaded.size}`);
   if (STATE.pseudotiled.size > 0) modeBadges.push(`◰ ${STATE.pseudotiled.size}`);
   if (STATE.floating.size > 0) modeBadges.push(`⧉ ${STATE.floating.size}`);
+  const wsMinimizedCount = STATE.minimized.filter((m) =>
+    m.screenId === ss.screenId &&
+    (sp.visible && sp.focused ? m.isScratchpad : !m.isScratchpad && m.wsIndex === ws.index)
+  ).length;
+  if (wsMinimizedCount > 0) modeBadges.push(`⊟ ${wsMinimizedCount}`);
   if (STATE.fullScreenSpaces.size > 0) {
     try {
       const curSpace = scr.currentSpace();
@@ -341,29 +346,106 @@ export function renderFrameTabBars(screen?: Screen): void {
   }
 
   const scr = screen || currentScreen();
-  if (!scr) return;
-  const ctx = getActiveTreeContext(scr);
-  const rects = computeFrameRects(ctx.root, ctx.bounds, CONFIG.GAP);
-  const frames = getLeafFrames(ctx.root);
+  const ss = getScreenState(scr);
+  if (!scr || !ss) return;
+
+  const svf = scr.flippedVisibleFrame();
   const primaryScreen = Screen.all()[0] || scr;
   const primaryH = primaryScreen.frame().height;
+  const focusedVm = getFocusedVirtualMonitor(ss);
+  const sp = ss.scratchpad;
+  const spFocused = Boolean(sp.visible && sp.focused);
 
   let slotIdx = 0;
-  for (const f of frames) {
-    const baseRect = rects[f.id];
-    if (!baseRect) continue;
-    const isFocused = f.id === ctx.activeFrameId;
-    const r = isFocused ? getEffectiveFrameRect(f, baseRect, ctx.bounds, CONFIG.GAP) : baseRect;
-    const tabsViewport = formatFixedWidthTabs(f, CONFIG.BAR_VISIBLE_TABS);
 
+  const placeBar = (text: string, rect: Rectangle) => {
     const bar = getPooledFrameBarModal(slotIdx++);
-    bar.text = `${isFocused ? '▶▓' : ' ░'} ${f.id} │ ${tabsViewport}`;
+    bar.text = text;
     const bf = bar.frame();
-    const unflippedY = primaryH - r.y - bf.height - 2;
+    const unflippedY = primaryH - rect.y - bf.height - 2;
     bar.origin = {
-      x: Math.round(r.x + 4),
+      x: Math.round(rect.x + 4),
       y: Math.round(unflippedY),
     };
+  };
+
+  const renderTreeBars = (
+    root: LayoutNode,
+    activeFrameId: string,
+    bounds: Rectangle,
+    isContainerFocused: boolean
+  ) => {
+    const rects = computeFrameRects(root, bounds, CONFIG.GAP);
+    const frames = getLeafFrames(root);
+
+    for (const f of frames) {
+      const baseRect = rects[f.id];
+      if (!baseRect) continue;
+      const isFocusedFrame = isContainerFocused && f.id === activeFrameId;
+      const effRect = isFocusedFrame ? getEffectiveFrameRect(f, baseRect, bounds, CONFIG.GAP) : baseRect;
+      const effectiveAlgo = STATE.wmMode === 'herbstluftwm' ? f.layout || 'vertical' : f.layout || 'max';
+      const isMultiTiled = f.tabs.length > 1 && effectiveAlgo !== 'max';
+
+      if (isMultiTiled) {
+        // Multi-tiled frame (vertical/horizontal/grid): place a bar on EACH visible window
+        for (let i = 0; i < f.tabs.length; i++) {
+          const h = f.tabs[i];
+          const meta = STATE.windows[h];
+          if (!meta || !meta.win || STATE.parked.has(h)) continue;
+          let winRect: Rectangle | null = meta.lastAppliedRect ? meta.lastAppliedRect : null;
+          if (!winRect) {
+            try {
+              winRect = meta.win.frame();
+            } catch (e) {}
+          }
+          if (!winRect || winRect.width < 80 || winRect.height < 40) continue;
+          const isWinFocused = isFocusedFrame && i === f.activeTab;
+          const pinBadge = STATE.pseudotiled.has(h) ? '◰' : '';
+          const tagBadge = STATE.tagged.has(h) ? '+' : '';
+          const name = getWindowShortName(h).slice(0, CONFIG.TAB_NAME_WIDTH || 14);
+          placeBar(`${isWinFocused ? '▶▓' : ' ░'} ${f.id} │ ${i + 1}:${tagBadge}${pinBadge}${name}`, winRect);
+        }
+      } else {
+        // Single-window or tabbed (max) frame: place 1 bar anchored to pseudotiled rect or frame rect
+        let r = effRect;
+        const activeHash = f.tabs.length > 0 ? f.tabs[Math.min(f.activeTab, f.tabs.length - 1)] : null;
+        if (activeHash !== null && STATE.pseudotiled.has(activeHash)) {
+          const meta = STATE.windows[activeHash];
+          let pseudoRect: Rectangle | null = meta && meta.lastAppliedRect ? meta.lastAppliedRect : null;
+          if (!pseudoRect && meta && meta.win) {
+            try {
+              pseudoRect = meta.win.frame();
+            } catch (e) {}
+          }
+          if (pseudoRect && pseudoRect.width >= 100 && pseudoRect.height >= 60) {
+            r = pseudoRect;
+          }
+        }
+        const tabsViewport = formatFixedWidthTabs(f, CONFIG.BAR_VISIBLE_TABS);
+        placeBar(`${isFocusedFrame ? '▶▓' : ' ░'} ${f.id} │ ${tabsViewport}`, r);
+      }
+    }
+  };
+
+  // 1. Physical monitor (skip if in workspace floating mode)
+  const physWs = ss.workspaces[ss.activeWsIndex];
+  if (physWs && !physWs.floating) {
+    const physBounds = ss.physicalBox ? boxToRect(svf, ss.physicalBox) : svf;
+    renderTreeBars(physWs.root, physWs.activeFrameId, physBounds, !focusedVm && !spFocused);
+  }
+
+  // 2. All visible Virtual Monitors (skip any VM whose workspace is in floating mode)
+  for (const vm of ss.virtualMonitors) {
+    if (!vm.visible) continue;
+    const vmWs = ss.workspaces[vm.wsIndex];
+    if (!vmWs || vmWs.floating) continue;
+    const isVmFocused = Boolean(focusedVm && focusedVm.id === vm.id && !spFocused);
+    renderTreeBars(vmWs.root, vmWs.activeFrameId, boxToRect(svf, vm.box), isVmFocused);
+  }
+
+  // 3. Scratchpad (if visible)
+  if (sp.visible) {
+    renderTreeBars(sp.root, sp.activeFrameId, boxToRect(svf, sp.box), spFocused);
   }
 
   // Park any unused modal slots off-screen immediately (zero residue!)

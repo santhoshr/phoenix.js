@@ -1,7 +1,7 @@
 import { getActiveContextWindow, switchTabInActiveFrame } from './actions';
 import { CONFIG } from './config';
 import { notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
-import { applyLayout } from './layout';
+import { applyLayout, parkWindow, unparkWindow } from './layout';
 import {
   STATE,
   createFrameNode,
@@ -23,7 +23,13 @@ import {
   normalizeFrameTabsAndScroll,
   rectAlmostEqual,
 } from './tree';
-import { attachWindowToFrame, findWindowLocation, getWindowShortName, registerWindow } from './windows';
+import {
+  attachWindowToFrame,
+  detachWindowEverywhere,
+  findWindowLocation,
+  getWindowShortName,
+  registerWindow,
+} from './windows';
 import type { CardinalDirection, FrameLayoutAlgorithm, FrameNode, SplitNode } from './types/wm';
 
 const HLWM_LAYOUT_CYCLE: FrameLayoutAlgorithm[] = ['vertical', 'horizontal', 'max', 'grid'];
@@ -989,4 +995,154 @@ export function resetFocusedPseudotileWindow(): boolean {
   meta.lastAppliedRect = null;
   applyLayout(ctx.screen, { forceResize: true, focusActive: false });
   return true;
+}
+
+/**
+ * herbstluftwm LIFO Minimize (`ALTMETA + M`):
+ * Hides the focused window, pushes it onto the workspace's minimized stack, and
+ * removes it from the active tile layout so remaining windows reclaim its space.
+ */
+export function hlwmMinimizeFocusedWindow(): void {
+  const ctx = getActiveTreeContext();
+  const win = getActiveContextWindow();
+  if (!win) return;
+  const h = registerWindow(win);
+  if (!h) return;
+
+  const wasFloating = STATE.floating.has(h);
+  const loc = findWindowLocation(h);
+  const screenId = ctx.screenState.screenId;
+  const isScratchpad =
+    loc && loc.type === 'scratchpad' ? true : loc && loc.type === 'workspace' ? false : ctx.isScratchpad;
+  const wsIndex =
+    loc && loc.type === 'workspace'
+      ? loc.workspace.index
+      : ctx.workspace
+      ? ctx.workspace.index
+      : ctx.screenState.activeWsIndex;
+  const frameId =
+    loc && loc.type !== 'floating' ? loc.frame.id : ctx.activeFrameId;
+
+  // Snapshot live floatRect before parking if floating or in a floating workspace
+  const meta = STATE.windows[h];
+  if (meta && (wasFloating || (ctx.workspace && ctx.workspace.floating))) {
+    try {
+      const live = win.frame();
+      if (live && live.width >= 100 && live.height >= 60) {
+        meta.floatRect = { ...live };
+      }
+    } catch (e) {}
+  }
+
+  detachWindowEverywhere(h);
+  STATE.minimized = STATE.minimized.filter((m) => m.hash !== h);
+  STATE.minimized.push({
+    hash: h,
+    screenId,
+    isScratchpad,
+    wsIndex,
+    frameId,
+    wasFloating,
+    minimizedAt: nowMs(),
+  });
+
+  parkWindow(h, ctx.screen);
+  applyLayout(ctx.screen, { forceResize: true, raiseActive: true, focusActive: true });
+  notifyToast(`⊟ Minimized: ${getWindowShortName(h).slice(0, 20)}`, 1.1);
+}
+
+/**
+ * Restores a specific minimized window by hash back into its original frame/floating state.
+ */
+export function unminimizeWindowByHash(h: number): boolean {
+  const idx = STATE.minimized.findIndex((m) => m.hash === h);
+  if (idx === -1) return false;
+  const entry = STATE.minimized.splice(idx, 1)[0];
+  const meta = STATE.windows[h];
+  if (!meta || !meta.win) return false;
+
+  const targetScr =
+    Screen.all().find((s) => s.identifier() === entry.screenId) || currentScreen();
+  const ss = getScreenState(targetScr);
+  if (!targetScr || !ss) return false;
+
+  unparkWindow(h);
+  if (entry.wasFloating) {
+    STATE.floating.add(h);
+    meta.lastPlacement = {
+      screenId: ss.screenId,
+      isScratchpad: entry.isScratchpad,
+      wsIndex: entry.wsIndex,
+      frameId: entry.frameId,
+    };
+    meta.lastAppliedRect = null;
+  } else {
+    let targetFrame: FrameNode | null = null;
+    if (entry.isScratchpad) {
+      ss.scratchpad.visible = true;
+      ss.scratchpad.focused = true;
+      targetFrame =
+        findFrameById(ss.scratchpad.root, entry.frameId) ||
+        findFrameById(ss.scratchpad.root, ss.scratchpad.activeFrameId) ||
+        getLeafFrames(ss.scratchpad.root)[0] ||
+        null;
+      if (targetFrame) ss.scratchpad.activeFrameId = targetFrame.id;
+    } else {
+      const ws = ss.workspaces[entry.wsIndex] || ss.workspaces[ss.activeWsIndex];
+      if (ws) {
+        const vm = ss.virtualMonitors.find((v) => v.visible && v.wsIndex === ws.index);
+        if (vm) {
+          ss.activeVirtualMonitorId = vm.id;
+          ss.lastVirtualMonitorId = vm.id;
+        } else {
+          ss.activeWsIndex = ws.index;
+          ss.activeVirtualMonitorId = null;
+        }
+        ss.scratchpad.focused = false;
+        targetFrame =
+          findFrameById(ws.root, entry.frameId) ||
+          findFrameById(ws.root, ws.activeFrameId) ||
+          getLeafFrames(ws.root)[0] ||
+          null;
+        if (targetFrame) ws.activeFrameId = targetFrame.id;
+      }
+    }
+    if (targetFrame) {
+      attachWindowToFrame(meta.win, targetFrame);
+    }
+  }
+
+  applyLayout(targetScr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+  return true;
+}
+
+/**
+ * herbstluftwm LIFO Unminimize (`CTRL + META + M`):
+ * Pops the most recently minimized window on the current workspace/Scratchpad
+ * back into its original frame and re-tiles.
+ */
+export function hlwmUnminimizeLastWindow(): void {
+  const ctx = getActiveTreeContext();
+  const sid = ctx.screenState.screenId;
+  const curWsIdx = ctx.workspace ? ctx.workspace.index : ctx.screenState.activeWsIndex;
+
+  // Search LIFO (from most recent to oldest) on the current workspace / Scratchpad
+  for (let i = STATE.minimized.length - 1; i >= 0; i--) {
+    const entry = STATE.minimized[i];
+    if (entry.screenId !== sid) continue;
+    if (ctx.isScratchpad ? !entry.isScratchpad : entry.isScratchpad || entry.wsIndex !== curWsIdx) {
+      continue;
+    }
+    const meta = STATE.windows[entry.hash];
+    if (!meta || !meta.win) {
+      STATE.minimized.splice(i, 1);
+      continue;
+    }
+    if (unminimizeWindowByHash(entry.hash)) {
+      notifyToast(`⊞ Restored: ${getWindowShortName(entry.hash).slice(0, 20)}`, 1.1);
+      return;
+    }
+  }
+
+  notifyToast('No minimized windows in current workspace', 1.3);
 }
