@@ -25,6 +25,8 @@ import type {
   SplitDirection,
   SplitNode,
   VirtualMonitor,
+  VmKeybind,
+  VmKeybindAction,
 } from './types/wm';
 import { CONFIG } from './config';
 
@@ -74,10 +76,13 @@ export function getActiveMonitorNodeId(ss: ScreenState): string {
 export function syncMonitorBoxesFromTree(ss: ScreenState): void {
   if (!ss.monitorTree) return;
 
-  const visibleVmIds = new Set(ss.virtualMonitors.filter((v) => v.visible).map((v) => v.id));
+  // Only prune permanently deleted VMs from monitorTree; keep hidden/tag-bound VMs in place
+  // so toggling/showing them restores their exact docked MLD slot (getEffectiveMonitorBoxes
+  // dynamically expands Physical while any docked VM is hidden).
+  const existingVmIds = new Set(ss.virtualMonitors.map((v) => v.id));
   let tree: LayoutNode | null = ss.monitorTree;
   for (const leaf of getLeafFrames(tree)) {
-    if (leaf.id !== PHYSICAL_MONITOR_NODE_ID && !visibleVmIds.has(leaf.id)) {
+    if (leaf.id !== PHYSICAL_MONITOR_NODE_ID && !existingVmIds.has(leaf.id)) {
       tree = removeLeafIdFromTree(tree, leaf.id);
     }
   }
@@ -157,12 +162,17 @@ function nextDefaultVmBox(count: number): ScratchpadBox {
 }
 
 function cleanupPhysicalBoxIfNoVisibleVMs(ss: ScreenState): void {
-  const hasVisible = ss.virtualMonitors.some((v) => v.visible);
-  if (!hasVisible) {
+  if (ss.virtualMonitors.length === 0) {
     ss.physicalBox = null;
     ss.monitorTree = null;
     ss.activeVirtualMonitorId = null;
-  } else if (ss.monitorTree) {
+    return;
+  }
+  const hasVisible = ss.virtualMonitors.some((v) => v.visible);
+  if (!hasVisible) {
+    ss.activeVirtualMonitorId = null;
+  }
+  if (ss.monitorTree) {
     syncMonitorBoxesFromTree(ss);
   }
 }
@@ -318,6 +328,7 @@ export function focusVirtualMonitor(vm: VirtualMonitor, scr?: Screen): void {
   ss.lastVirtualMonitorId = vm.id;
   ss.scratchpad.focused = false;
   invalidateAllWindowRects(ss);
+  syncVirtualMonitorKeybindings();
   applyLayout(targetScr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
 }
 
@@ -360,10 +371,11 @@ export function hideVirtualMonitor(vm: VirtualMonitor, scr?: Screen): void {
   if (!targetScr || !ss) return;
   vm.visible = false;
   if (ss.activeVirtualMonitorId === vm.id) {
-    const otherVisible = ss.virtualMonitors.find((v) => v.visible && v.id !== vm.id);
+    const otherVisible = ss.virtualMonitors.find(
+      (v) => isVirtualMonitorActiveForCurrentWs(v, ss) && v.id !== vm.id
+    );
     ss.activeVirtualMonitorId = otherVisible ? otherVisible.id : null;
   }
-  cleanupPhysicalBoxIfNoVisibleVMs(ss);
   invalidateAllWindowRects(ss);
   applyLayout(targetScr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
   notifyToast(`Hidden ${vm.name}`, 1.2);
@@ -382,8 +394,10 @@ export function removeVirtualMonitor(vm: VirtualMonitor, scr?: Screen): void {
   if (ss.lastVirtualMonitorId === vm.id) {
     ss.lastVirtualMonitorId = ss.virtualMonitors[0] ? ss.virtualMonitors[0].id : null;
   }
+  syncVirtualMonitorKeybindings();
   cleanupPhysicalBoxIfNoVisibleVMs(ss);
   invalidateAllWindowRects(ss);
+  syncVirtualMonitorKeybindings();
   applyLayout(targetScr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
   notifyToast(`Removed ${name}`, 1.2);
 }
@@ -634,9 +648,9 @@ export function createMonitorDraft(ss: ScreenState): MonitorLayoutDraft {
   let root: LayoutNode;
   if (ss.monitorTree) {
     let cloned: LayoutNode | null = cloneLayoutNode(ss.monitorTree);
-    const visibleVmIds = new Set(ss.virtualMonitors.filter((v) => v.visible).map((v) => v.id));
+    const existingVmIds = new Set(ss.virtualMonitors.map((v) => v.id));
     for (const leaf of getLeafFrames(cloned)) {
-      if (leaf.id !== PHYSICAL_MONITOR_NODE_ID && !visibleVmIds.has(leaf.id)) {
+      if (leaf.id !== PHYSICAL_MONITOR_NODE_ID && !existingVmIds.has(leaf.id)) {
         cloned = removeLeafIdFromTree(cloned, leaf.id);
       }
     }
@@ -985,6 +999,7 @@ export function commitMonitorDraft(draft: MonitorLayoutDraft, scr?: Screen): voi
   ss.scratchpad.focused = false;
 
   invalidateAllWindowRects(ss);
+  syncVirtualMonitorKeybindings();
   applyLayout(targetScr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
 
   const parts: string[] = ['Applied monitor layout'];
@@ -992,4 +1007,278 @@ export function commitMonitorDraft(draft: MonitorLayoutDraft, scr?: Screen): voi
   if (draft.removedVmIds.size > 0) parts.push(`-${draft.removedVmIds.size} VM`);
   if (skippedCount > 0) parts.push(`${skippedCount} skipped (no free WS)`);
   notifyToast(parts.join(' │ '), 1.6);
+}
+
+// ============================================================================
+// PER-VM VIM-STYLE KEYBINDINGS (show / hide / toggle)
+// ============================================================================
+
+const registeredVmHotkeys: number[] = [];
+
+const VIM_MOD_ALIASES: Record<string, ModifierKey> = {
+  c: 'ctrl',
+  ctrl: 'ctrl',
+  control: 'ctrl',
+  a: 'alt',
+  alt: 'alt',
+  opt: 'alt',
+  option: 'alt',
+  s: 'shift',
+  shift: 'shift',
+  m: 'cmd',
+  cmd: 'cmd',
+  command: 'cmd',
+  super: 'cmd',
+  meta: 'cmd',
+};
+
+const MOD_ORDER: ModifierKey[] = ['ctrl', 'alt', 'shift', 'cmd'];
+const MOD_TO_VIM_SHORT: Partial<Record<ModifierKey, string>> = {
+  ctrl: 'c',
+  alt: 'a',
+  shift: 's',
+  cmd: 'm',
+};
+
+const VIM_KEY_ALIASES: Record<string, string> = {
+  cr: 'return',
+  enter: 'return',
+  ret: 'return',
+  return: 'return',
+  esc: 'escape',
+  escape: 'escape',
+  bs: 'delete',
+  backspace: 'delete',
+  del: 'forwardDelete',
+  spc: 'space',
+  space: 'space',
+  tab: 'tab',
+  left: 'left',
+  right: 'right',
+  up: 'up',
+  down: 'down',
+  grave: '`',
+  backtick: '`',
+  minus: '-',
+  dash: '-',
+  equal: '=',
+  plus: '=',
+  comma: ',',
+  period: '.',
+  dot: '.',
+  slash: '/',
+  backslash: '\\',
+};
+
+/**
+ * Parses a vim-style key spec such as:
+ *   "c-s-f8" -> { mods: ['ctrl', 'shift'], key: 'f8', spec: 'c-s-f8' }
+ *   "a-a"    -> { mods: ['alt'], key: 'a', spec: 'a-a' }
+ *   "m-m"    -> { mods: ['cmd'], key: 'm', spec: 'm-m' }
+ * Also accepts angle brackets ("<c-s-f8>") and "+" separators ("ctrl+shift+f8").
+ */
+export function parseVimKeySpec(
+  rawSpec: string
+): { key: string; mods: ModifierKey[]; spec: string } | null {
+  const cleaned = (rawSpec || '').trim().replace(/^<|>$/g, '').toLowerCase();
+  if (!cleaned) return null;
+
+  // Handle trailing "-" as the literal minus key (e.g. "c--")
+  let tokens: string[];
+  if (cleaned.endsWith('--')) {
+    tokens = cleaned.slice(0, -2).split(/[-+]+/).filter(Boolean);
+    tokens.push('-');
+  } else {
+    tokens = cleaned.split(/[-+]+/).filter(Boolean);
+  }
+  if (tokens.length === 0) return null;
+
+  const rawKey = tokens[tokens.length - 1];
+  const modTokens = tokens.slice(0, -1);
+
+  const modSet = new Set<ModifierKey>();
+  for (const mt of modTokens) {
+    const mapped = VIM_MOD_ALIASES[mt];
+    if (!mapped) return null;
+    modSet.add(mapped);
+  }
+
+  const key = VIM_KEY_ALIASES[rawKey] || rawKey;
+  const isFunctionKey = /^f([1-9]|1[0-9])$/.test(key);
+  const isSingleChar = key.length === 1;
+  const isNamedKey = Object.values(VIM_KEY_ALIASES).includes(key);
+  if (!isFunctionKey && !isSingleChar && !isNamedKey) {
+    return null;
+  }
+
+  // Require at least one modifier for non-function keys so bare typing keys aren't hijacked
+  if (modSet.size === 0 && !isFunctionKey) {
+    return null;
+  }
+
+  const mods = MOD_ORDER.filter((m) => modSet.has(m));
+  const spec = [...mods.map((m) => MOD_TO_VIM_SHORT[m]), key].join('-');
+  return { key, mods, spec };
+}
+
+export function formatVmKeybindsSummary(vm: VirtualMonitor): string {
+  if (!vm.keybinds || vm.keybinds.length === 0) return '';
+  return vm.keybinds.map((kb) => `${kb.action}:${kb.spec}`).join(', ');
+}
+
+function executeVirtualMonitorKeybind(
+  screenId: string,
+  vmId: string,
+  action: VmKeybindAction
+): void {
+  if (STATE.wmPaused || STATE.hotkeysPassthrough) return;
+  const scr = Screen.all().find((s) => s.identifier() === screenId) || currentScreen();
+  const ss = getScreenState(scr);
+  if (!scr || !ss) return;
+
+  const vm = ss.virtualMonitors.find((v) => v.id === vmId);
+  if (!vm) return;
+
+  const isActiveHere = isVirtualMonitorActiveForCurrentWs(vm, ss);
+
+  if (action === 'hide') {
+    if (isActiveHere) {
+      hideVirtualMonitor(vm, scr);
+    }
+    return;
+  }
+
+  if (action === 'show') {
+    if (vm.boundWsIndex !== undefined && vm.boundWsIndex !== null && vm.boundWsIndex !== ss.activeWsIndex) {
+      ss.prevWsIndex = ss.activeWsIndex;
+      ss.activeWsIndex = vm.boundWsIndex;
+    }
+    focusVirtualMonitor(vm, scr);
+    return;
+  }
+
+  // Default: 'toggle'
+  if (isActiveHere) {
+    hideVirtualMonitor(vm, scr);
+  } else {
+    if (vm.boundWsIndex !== undefined && vm.boundWsIndex !== null && vm.boundWsIndex !== ss.activeWsIndex) {
+      ss.prevWsIndex = ss.activeWsIndex;
+      ss.activeWsIndex = vm.boundWsIndex;
+    }
+    focusVirtualMonitor(vm, scr);
+  }
+}
+
+export function syncVirtualMonitorKeybindings(restoreDefaultKeys = true): void {
+  const hadPrevVmKeys = registeredVmHotkeys.length > 0;
+  while (registeredVmHotkeys.length > 0) {
+    const kh = registeredVmHotkeys.pop();
+    if (kh) {
+      try {
+        Key.off(kh);
+      } catch (e) {}
+    }
+  }
+
+  if (STATE.wmPaused || STATE.hotkeysPassthrough) return;
+
+  // Re-register default managed hotkeys in Carbon so any default shortcut previously
+  // shadowed by a removed/changed VM keybind is immediately restored.
+  if (restoreDefaultKeys && hadPrevVmKeys) {
+    for (const kh of STATE.managedKeys) {
+      try {
+        kh.disable();
+        kh.enable();
+      } catch (e) {}
+    }
+  }
+
+  for (const sid of Object.keys(STATE.screens)) {
+    const ss = STATE.screens[sid];
+    if (!ss) continue;
+    for (const vm of ss.virtualMonitors) {
+      if (!vm.keybinds || vm.keybinds.length === 0) continue;
+      for (const kb of vm.keybinds) {
+        try {
+          const kh = Key.on(kb.key, kb.mods, () => {
+            executeVirtualMonitorKeybind(sid, vm.id, kb.action);
+          });
+          if (kh) registeredVmHotkeys.push(kh);
+        } catch (e) {}
+      }
+    }
+  }
+}
+
+export function setVirtualMonitorKeybind(
+  vm: VirtualMonitor,
+  action: VmKeybindAction,
+  rawSpec: string,
+  scr?: Screen
+): boolean {
+  const parsed = parseVimKeySpec(rawSpec);
+  if (!parsed) {
+    notifyToast(`Invalid key spec "${rawSpec}" (e.g. c-s-f8, a-a, m-m)`, 1.8);
+    return false;
+  }
+
+  const targetScr = scr || currentScreen();
+  const ss = getScreenState(targetScr);
+  if (!targetScr || !ss) return false;
+
+  // Deduplicate: remove any existing VM keybind with the same spec across VMs on this screen
+  for (const other of ss.virtualMonitors) {
+    if (!other.keybinds) continue;
+    other.keybinds = other.keybinds.filter((kb) => kb.spec !== parsed.spec);
+  }
+
+  if (!vm.keybinds) vm.keybinds = [];
+  const entry: VmKeybind = {
+    action,
+    key: parsed.key,
+    mods: parsed.mods,
+    spec: parsed.spec,
+  };
+  vm.keybinds.push(entry);
+
+  syncVirtualMonitorKeybindings();
+  applyLayout(targetScr, { forceResize: false, raiseActive: false, focusActive: false });
+  notifyToast(`Bound ${parsed.spec} → ${action} ${vm.name}`, 1.4);
+  return true;
+}
+
+export function clearVirtualMonitorKeybinds(
+  vm: VirtualMonitor,
+  rawSpec?: string,
+  scr?: Screen
+): boolean {
+  const targetScr = scr || currentScreen();
+  if (!targetScr) return false;
+
+  if (!vm.keybinds || vm.keybinds.length === 0) {
+    notifyToast(`${vm.name} has no keybinds`, 1.2);
+    return false;
+  }
+
+  if (rawSpec) {
+    const parsed = parseVimKeySpec(rawSpec);
+    const targetSpec = parsed ? parsed.spec : rawSpec.trim().toLowerCase();
+    const before = vm.keybinds.length;
+    vm.keybinds = vm.keybinds.filter((kb) => kb.spec !== targetSpec);
+    if (vm.keybinds.length === before) {
+      notifyToast(`No keybind "${targetSpec}" on ${vm.name}`, 1.3);
+      return false;
+    }
+    syncVirtualMonitorKeybindings();
+    applyLayout(targetScr, { forceResize: false, raiseActive: false, focusActive: false });
+    notifyToast(`Removed keybind ${targetSpec} from ${vm.name}`, 1.3);
+    return true;
+  }
+
+  const count = vm.keybinds.length;
+  vm.keybinds = [];
+  syncVirtualMonitorKeybindings();
+  applyLayout(targetScr, { forceResize: false, raiseActive: false, focusActive: false });
+  notifyToast(`Cleared ${count} keybind${count === 1 ? '' : 's'} on ${vm.name}`, 1.3);
+  return true;
 }

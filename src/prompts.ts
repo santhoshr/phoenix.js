@@ -26,13 +26,17 @@ import {
 import { findFrameById, getLeafFrames, normalizeFrameTabsAndScroll } from './tree';
 import {
   bindVirtualMonitorToWorkspace,
+  clearVirtualMonitorKeybinds,
   createVirtualMonitor,
   findVirtualMonitorByQuery,
   focusPhysicalMonitor,
   focusVirtualMonitor,
+  formatVmKeybindsSummary,
   hideVirtualMonitor,
+  parseVimKeySpec,
   removeVirtualMonitor,
   renameVirtualMonitor,
+  setVirtualMonitorKeybind,
   setVirtualMonitorPosition,
   setVirtualMonitorSize,
   toggleFocusBetweenPhysicalAndLastVM,
@@ -699,6 +703,8 @@ const VM_MENU_COMMANDS: string[] = [
   'pos <x%> <y%>            : Move overlapping VM box top-left (min 0, max 80)',
   'bind [ws#]               : Pin active VM visibility to host WS (default: current WS)',
   'unbind [name]            : Unbind VM from host WS (make Global again)',
+  'keybind [show|hide|toggle] [vm] <c-a-s-m-key> : Bind vim key to VM (default: toggle)',
+  'unkeybind [vm] [key]     : Remove one or all keybinds from VM',
   'hide [name]              : Hide active (or named) VM & park its workspace',
   'show [name]              : Show & focus hidden VM',
   'rm [name]                : Remove active (or named) VM',
@@ -739,7 +745,9 @@ function buildVirtualMonitorMenuPanel(query: string): string {
           : !activeHere
           ? `bound @WS${(vm.boundWsIndex ?? 0) + 1}`
           : `${isFocused ? 'focused' : 'visible'} · ${Math.round(vm.box.w * 100)}×${Math.round(vm.box.h * 100)}% @ ${Math.round(vm.box.x * 100)},${Math.round(vm.box.y * 100)}%`;
-        const entry = `${marker} ${idx + 1} │ ${(pinTag + vm.name + boundTag).padEnd(14, ' ')} (${wsName})  [${status}]`;
+        const kbSummary = formatVmKeybindsSummary(vm);
+        const kbPart = kbSummary ? `  ⌨ ${kbSummary}` : '';
+        const entry = `${marker} ${idx + 1} │ ${(pinTag + vm.name + boundTag).padEnd(14, ' ')} (${wsName})  [${status}]${kbPart}`;
         if (!q || entry.toLowerCase().includes(q)) {
           lines.push(entry);
         }
@@ -835,6 +843,112 @@ export function queryVirtualMonitor(): void {
           return;
         }
         setVirtualMonitorPosition(targetVm, nums[0], nums[1]);
+        return;
+      }
+
+      if (cmd === 'keybind' || cmd === 'kb') {
+        const args = parts.slice(1);
+        if (args.length === 0) {
+          notifyToast('Usage: keybind [show|hide|toggle] [vm] <key> (e.g. c-s-f8, a-a, m-m)', 1.9);
+          return;
+        }
+
+        const resolveDefaultVm = () =>
+          getFocusedVirtualMonitor(ss) ||
+          ss.virtualMonitors.find((v) => v.id === ss.lastVirtualMonitorId) ||
+          ss.virtualMonitors.find((v) => v.visible) ||
+          ss.virtualMonitors[0] ||
+          null;
+
+        const sub = args[0].toLowerCase();
+        if (sub === 'clear' || sub === 'rm' || sub === 'del' || sub === 'off') {
+          const restArgs = args.slice(1);
+          let targetVm: ReturnType<typeof findVirtualMonitorByQuery> = resolveDefaultVm();
+          let specToRemove: string | undefined;
+          if (restArgs.length >= 2) {
+            targetVm = findVirtualMonitorByQuery(ss, restArgs[0]);
+            specToRemove = restArgs[1];
+          } else if (restArgs.length === 1) {
+            const matchedVm = findVirtualMonitorByQuery(ss, restArgs[0]);
+            if (matchedVm) {
+              targetVm = matchedVm;
+            } else {
+              specToRemove = restArgs[0];
+            }
+          }
+          if (!targetVm) {
+            notifyToast('No matching Virtual Monitor found', 1.4);
+            return;
+          }
+          clearVirtualMonitorKeybinds(targetVm, specToRemove, scr);
+          return;
+        }
+
+        let action: 'toggle' | 'show' | 'hide' = 'toggle';
+        let idx = 0;
+        if (sub === 'show' || sub === 'hide' || sub === 'toggle') {
+          action = sub;
+          idx = 1;
+        }
+
+        const rem = args.slice(idx);
+        if (rem.length === 0) {
+          notifyToast(`Usage: keybind ${action} [vm] <key> (e.g. c-s-f8, a-a, m-m)`, 1.8);
+          return;
+        }
+
+        let targetVm: ReturnType<typeof findVirtualMonitorByQuery> = resolveDefaultVm();
+        let rawSpec = '';
+        if (rem.length === 1) {
+          rawSpec = rem[0];
+        } else {
+          // Support "<vm> <keyspec>" (e.g. "keybind hide VM1 a-a") and fallback "<keyspec> <vm>"
+          const vmFirst = findVirtualMonitorByQuery(ss, rem[0]);
+          if (vmFirst) {
+            targetVm = vmFirst;
+            rawSpec = rem[1];
+          } else if (parseVimKeySpec(rem[0])) {
+            rawSpec = rem[0];
+            targetVm = findVirtualMonitorByQuery(ss, rem.slice(1).join(' '));
+          } else {
+            notifyToast(`No Virtual Monitor matching "${rem[0]}"`, 1.5);
+            return;
+          }
+        }
+
+        if (!targetVm) {
+          notifyToast('No Virtual Monitor available to bind key', 1.4);
+          return;
+        }
+        setVirtualMonitorKeybind(targetVm, action, rawSpec, scr);
+        return;
+      }
+
+      if (cmd === 'unkeybind' || cmd === 'unkb') {
+        const args = parts.slice(1);
+        let targetVm: ReturnType<typeof findVirtualMonitorByQuery> =
+          getFocusedVirtualMonitor(ss) ||
+          ss.virtualMonitors.find((v) => v.id === ss.lastVirtualMonitorId) ||
+          ss.virtualMonitors.find((v) => v.keybinds && v.keybinds.length > 0) ||
+          ss.virtualMonitors[0] ||
+          null;
+        let specToRemove: string | undefined;
+        if (args.length >= 2) {
+          targetVm = findVirtualMonitorByQuery(ss, args[0]);
+          specToRemove = args[1];
+        } else if (args.length === 1) {
+          const matchedVm = findVirtualMonitorByQuery(ss, args[0]);
+          if (matchedVm) {
+            targetVm = matchedVm;
+          } else {
+            specToRemove = args[0];
+          }
+        }
+        if (!targetVm) {
+          notifyToast('No matching Virtual Monitor found', 1.4);
+          return;
+        }
+        clearVirtualMonitorKeybinds(targetVm, specToRemove, scr);
         return;
       }
 

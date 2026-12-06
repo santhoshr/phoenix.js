@@ -45,6 +45,7 @@ import {
   isDraftNewId,
   resizeFocusedVirtualMonitorBox,
   snapFocusedVirtualMonitorBox,
+  syncVirtualMonitorKeybindings,
 } from './virtualMonitors';
 import type { MonitorLayoutDraft } from './virtualMonitors';
 import type { CardinalDirection, SplitDirection } from './types/wm';
@@ -77,6 +78,7 @@ export function syncManagedHotkeysRegistration(): void {
       }
     } catch (e) {}
   }
+  syncVirtualMonitorKeybindings(false);
 }
 
 export function togglePauseWindowManagement(): void {

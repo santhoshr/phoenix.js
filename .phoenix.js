@@ -1159,14 +1159,15 @@
         const vmWsLabel = vmWs ? vmWs.name : `WS ${vm.wsIndex + 1}`;
         const pin = vm.pinned ? "📌" : "";
         const tagBind = vm.boundWsIndex !== void 0 && vm.boundWsIndex !== null ? ` @WS${vm.boundWsIndex + 1}` : "";
+        const kbStr = vm.keybinds && vm.keybinds.length > 0 ? ` ⌨ ${vm.keybinds.map((k) => `${k.action}:${k.spec}`).join(", ")}` : "";
         const isActiveHere = isVirtualMonitorActiveForCurrentWs(vm, ss);
         const isVmFocused = Boolean(focusedVm && focusedVm.id === vm.id && (!sp.visible || !sp.focused));
         if (!vm.visible) {
-          lines.push(` ▫ ${pin}${vm.name}${tagBind} (${vmWsLabel}) [hidden]`);
+          lines.push(` ▫ ${pin}${vm.name}${tagBind} (${vmWsLabel}) [hidden]${kbStr}`);
         } else if (!isActiveHere) {
-          lines.push(` ▫ ${pin}${vm.name}${tagBind} (${vmWsLabel}) [bound]`);
+          lines.push(` ▫ ${pin}${vm.name}${tagBind} (${vmWsLabel}) [bound]${kbStr}`);
         } else {
-          lines.push(`${isVmFocused ? "▶" : " "}▣ ${pin}${vm.name}${tagBind} (${vmWsLabel})`);
+          lines.push(`${isVmFocused ? "▶" : " "}▣ ${pin}${vm.name}${tagBind} (${vmWsLabel})${kbStr}`);
           if (vmWs) {
             lines.push(formatTreeDiagram(vmWs.root, isVmFocused ? vmWs.activeFrameId : null, "  "));
           }
@@ -4779,6 +4780,1016 @@
     notifyToast(`⤢ Zoom ON: ${getWindowShortName(activeHash).slice(0, 22)}`, 1.1);
   }
 
+  // src/virtualMonitors.ts
+  var PHYSICAL_MONITOR_NODE_ID = "physical";
+  function createMonitorLeaf(monitorId) {
+    return {
+      id: monitorId,
+      type: "frame",
+      tabs: [],
+      activeTab: 0,
+      tabScrollOffset: 0,
+      maxH: false,
+      maxV: false,
+      layout: "max"
+    };
+  }
+  function replaceNodeInTree(node, targetId, replacement) {
+    if (node.id === targetId) return replacement;
+    if (node.type === "frame") return node;
+    return {
+      ...node,
+      first: replaceNodeInTree(node.first, targetId, replacement),
+      second: replaceNodeInTree(node.second, targetId, replacement)
+    };
+  }
+  function removeLeafIdFromTree(node, targetId) {
+    if (!node) return null;
+    if (node.type === "frame") {
+      return node.id === targetId ? null : node;
+    }
+    const left = removeLeafIdFromTree(node.first, targetId);
+    const right = removeLeafIdFromTree(node.second, targetId);
+    if (!left && !right) return null;
+    if (!left) return right;
+    if (!right) return left;
+    return { ...node, first: left, second: right };
+  }
+  function getActiveMonitorNodeId(ss) {
+    const vm = getFocusedVirtualMonitor(ss);
+    return vm ? vm.id : PHYSICAL_MONITOR_NODE_ID;
+  }
+  function syncMonitorBoxesFromTree(ss) {
+    if (!ss.monitorTree) return;
+    const existingVmIds = new Set(ss.virtualMonitors.map((v) => v.id));
+    let tree = ss.monitorTree;
+    for (const leaf of getLeafFrames(tree)) {
+      if (leaf.id !== PHYSICAL_MONITOR_NODE_ID && !existingVmIds.has(leaf.id)) {
+        tree = removeLeafIdFromTree(tree, leaf.id);
+      }
+    }
+    if (!tree || tree.type === "frame" && tree.id === PHYSICAL_MONITOR_NODE_ID) {
+      ss.monitorTree = null;
+      ss.physicalBox = null;
+      return;
+    }
+    ss.monitorTree = tree;
+    const unitBounds = { x: 0, y: 0, width: 1e3, height: 1e3 };
+    const rects = computeFrameRects(tree, unitBounds, 0);
+    const physRect = rects[PHYSICAL_MONITOR_NODE_ID];
+    if (physRect) {
+      ss.physicalBox = {
+        x: physRect.x / 1e3,
+        y: physRect.y / 1e3,
+        w: physRect.width / 1e3,
+        h: physRect.height / 1e3
+      };
+    }
+    for (const vm of ss.virtualMonitors) {
+      const r = rects[vm.id];
+      if (r) {
+        vm.box = {
+          x: r.x / 1e3,
+          y: r.y / 1e3,
+          w: r.width / 1e3,
+          h: r.height / 1e3
+        };
+      }
+    }
+  }
+  function clampBox(box) {
+    const w = Math.min(1, Math.max(0.2, box.w));
+    const h = Math.min(1, Math.max(0.2, box.h));
+    const x = Math.min(1 - w, Math.max(0, box.x));
+    const y = Math.min(1 - h, Math.max(0, box.y));
+    return { x, y, w, h };
+  }
+  function invalidateAllWindowRects(ss) {
+    for (const ws of ss.workspaces) {
+      for (const f of getLeafFrames(ws.root)) {
+        for (const h of f.tabs) {
+          if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+        }
+      }
+    }
+  }
+  function findFirstFreeWorkspaceIndex(ss, excludeWsIndex) {
+    const visible = getVisibleWorkspaceIndices(ss);
+    if (excludeWsIndex !== void 0) visible.add(excludeWsIndex);
+    if (ss.prevWsIndex !== null && !visible.has(ss.prevWsIndex)) {
+      return ss.prevWsIndex;
+    }
+    for (let i = 0; i < ss.workspaces.length; i++) {
+      if (!visible.has(i)) return i;
+    }
+    return null;
+  }
+  function nextDefaultVmBox(count) {
+    const off = count * 0.04 % 0.16;
+    return clampBox({ x: 0.12 + off, y: 0.12 + off, w: 0.68, h: 0.72 });
+  }
+  function cleanupPhysicalBoxIfNoVisibleVMs(ss) {
+    if (ss.virtualMonitors.length === 0) {
+      ss.physicalBox = null;
+      ss.monitorTree = null;
+      ss.activeVirtualMonitorId = null;
+      return;
+    }
+    const hasVisible = ss.virtualMonitors.some((v) => v.visible);
+    if (!hasVisible) {
+      ss.activeVirtualMonitorId = null;
+    }
+    if (ss.monitorTree) {
+      syncMonitorBoxesFromTree(ss);
+    }
+  }
+  function createVirtualMonitor(requestedWsIndex, customName) {
+    const scr = currentScreen();
+    const ss = getScreenState(scr);
+    if (!scr || !ss) return null;
+    const visible = getVisibleWorkspaceIndices(ss);
+    let wsIndex = requestedWsIndex !== void 0 && requestedWsIndex >= 0 && requestedWsIndex < ss.workspaces.length ? requestedWsIndex : null;
+    if (wsIndex !== null && visible.has(wsIndex)) {
+      notifyToast(`Workspace ${ss.workspaces[wsIndex].name} is already visible (no mirroring)`, 1.6);
+      return null;
+    }
+    if (wsIndex === null) {
+      wsIndex = findFirstFreeWorkspaceIndex(ss);
+    }
+    if (wsIndex === null) {
+      notifyToast("All workspaces are already visible on monitors", 1.6);
+      return null;
+    }
+    const num = ss.virtualMonitors.length + 1;
+    const id = nextNodeId("VM");
+    const vm = {
+      id,
+      name: customName && customName.trim() || `VM${num}`,
+      wsIndex,
+      visible: true,
+      box: nextDefaultVmBox(ss.virtualMonitors.length)
+    };
+    ss.virtualMonitors.push(vm);
+    ss.activeVirtualMonitorId = vm.id;
+    ss.lastVirtualMonitorId = vm.id;
+    ss.scratchpad.focused = false;
+    invalidateAllWindowRects(ss);
+    applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+    notifyToast(`Created ${vm.name} → ${ss.workspaces[vm.wsIndex].name}`, 1.3);
+    return vm;
+  }
+  function virtualizeOrDockCurrentWorkspace() {
+    const scr = currentScreen();
+    const ss = getScreenState(scr);
+    if (!scr || !ss) return;
+    const focusedVm = getFocusedVirtualMonitor(ss);
+    if (focusedVm) {
+      const dockedWs = focusedVm.wsIndex;
+      const vmName = focusedVm.name;
+      ss.virtualMonitors = ss.virtualMonitors.filter((v) => v.id !== focusedVm.id);
+      if (ss.lastVirtualMonitorId === focusedVm.id) {
+        ss.lastVirtualMonitorId = ss.virtualMonitors[0] ? ss.virtualMonitors[0].id : null;
+      }
+      ss.activeVirtualMonitorId = null;
+      ss.prevWsIndex = ss.activeWsIndex;
+      ss.activeWsIndex = dockedWs;
+      ss.scratchpad.focused = false;
+      cleanupPhysicalBoxIfNoVisibleVMs(ss);
+      invalidateAllWindowRects(ss);
+      applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+      notifyToast(`Docked ${vmName} (${ss.workspaces[dockedWs].name}) back to physical monitor`, 1.4);
+      return;
+    }
+    const currentWs = ss.activeWsIndex;
+    const freeWsForPhysical = findFirstFreeWorkspaceIndex(ss, currentWs);
+    if (freeWsForPhysical === null) {
+      notifyToast("No free workspace available to leave on physical monitor", 1.6);
+      return;
+    }
+    const num = ss.virtualMonitors.length + 1;
+    const vm = {
+      id: nextNodeId("VM"),
+      name: `VM${num}`,
+      wsIndex: currentWs,
+      visible: true,
+      box: nextDefaultVmBox(ss.virtualMonitors.length)
+    };
+    ss.virtualMonitors.push(vm);
+    ss.prevWsIndex = currentWs;
+    ss.activeWsIndex = freeWsForPhysical;
+    ss.activeVirtualMonitorId = vm.id;
+    ss.lastVirtualMonitorId = vm.id;
+    ss.scratchpad.focused = false;
+    invalidateAllWindowRects(ss);
+    applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+    notifyToast(
+      `Virtualized ${ss.workspaces[currentWs].name} → ${vm.name} (physical: ${ss.workspaces[freeWsForPhysical].name})`,
+      1.6
+    );
+  }
+  function findVirtualMonitorByQuery(ss, query) {
+    const q = query.trim().toLowerCase();
+    if (!q) return null;
+    if (/^\d+$/.test(q)) {
+      const idx = parseInt(q, 10) - 1;
+      if (idx >= 0 && idx < ss.virtualMonitors.length) {
+        return ss.virtualMonitors[idx];
+      }
+    }
+    return ss.virtualMonitors.find((v) => v.name.toLowerCase() === q || v.id.toLowerCase() === q) || ss.virtualMonitors.find((v) => v.name.toLowerCase().startsWith(q)) || ss.virtualMonitors.find((v) => v.name.toLowerCase().includes(q)) || ss.virtualMonitors.find((v) => ss.workspaces[v.wsIndex]?.name.toLowerCase().includes(q)) || null;
+  }
+  function focusVirtualMonitor(vm, scr) {
+    const targetScr = scr || currentScreen();
+    const ss = getScreenState(targetScr);
+    if (!targetScr || !ss) return;
+    if (!vm.visible) {
+      const visible = getVisibleWorkspaceIndices(ss);
+      if (visible.has(vm.wsIndex)) {
+        const free = findFirstFreeWorkspaceIndex(ss);
+        if (free === null) {
+          notifyToast(`Cannot show ${vm.name}: ${ss.workspaces[vm.wsIndex].name} already in view`, 1.5);
+          return;
+        }
+        vm.wsIndex = free;
+      }
+      vm.visible = true;
+    }
+    ss.activeVirtualMonitorId = vm.id;
+    ss.lastVirtualMonitorId = vm.id;
+    ss.scratchpad.focused = false;
+    invalidateAllWindowRects(ss);
+    syncVirtualMonitorKeybindings();
+    applyLayout(targetScr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+  }
+  function focusPhysicalMonitor(scr) {
+    const targetScr = scr || currentScreen();
+    const ss = getScreenState(targetScr);
+    if (!targetScr || !ss) return;
+    ss.activeVirtualMonitorId = null;
+    ss.scratchpad.focused = false;
+    applyLayout(targetScr, { forceResize: false, raiseAll: true, raiseActive: true, focusActive: true });
+  }
+  function toggleFocusBetweenPhysicalAndLastVM() {
+    const scr = currentScreen();
+    const ss = getScreenState(scr);
+    if (!scr || !ss) return;
+    if (ss.virtualMonitors.length === 0) {
+      notifyToast('No Virtual Monitors (press META+F8 and type "cr" to create one)', 1.5);
+      return;
+    }
+    if (getFocusedVirtualMonitor(ss)) {
+      focusPhysicalMonitor(scr);
+      return;
+    }
+    const target = ss.virtualMonitors.find((v) => v.id === ss.lastVirtualMonitorId) || ss.virtualMonitors.find((v) => v.visible) || ss.virtualMonitors[0];
+    if (target) {
+      focusVirtualMonitor(target, scr);
+    }
+  }
+  function hideVirtualMonitor(vm, scr) {
+    const targetScr = scr || currentScreen();
+    const ss = getScreenState(targetScr);
+    if (!targetScr || !ss) return;
+    vm.visible = false;
+    if (ss.activeVirtualMonitorId === vm.id) {
+      const otherVisible = ss.virtualMonitors.find(
+        (v) => isVirtualMonitorActiveForCurrentWs(v, ss) && v.id !== vm.id
+      );
+      ss.activeVirtualMonitorId = otherVisible ? otherVisible.id : null;
+    }
+    invalidateAllWindowRects(ss);
+    applyLayout(targetScr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+    notifyToast(`Hidden ${vm.name}`, 1.2);
+  }
+  function removeVirtualMonitor(vm, scr) {
+    const targetScr = scr || currentScreen();
+    const ss = getScreenState(targetScr);
+    if (!targetScr || !ss) return;
+    const name = vm.name;
+    ss.virtualMonitors = ss.virtualMonitors.filter((v) => v.id !== vm.id);
+    if (ss.activeVirtualMonitorId === vm.id) {
+      const otherVisible = ss.virtualMonitors.find((v) => v.visible);
+      ss.activeVirtualMonitorId = otherVisible ? otherVisible.id : null;
+    }
+    if (ss.lastVirtualMonitorId === vm.id) {
+      ss.lastVirtualMonitorId = ss.virtualMonitors[0] ? ss.virtualMonitors[0].id : null;
+    }
+    syncVirtualMonitorKeybindings();
+    cleanupPhysicalBoxIfNoVisibleVMs(ss);
+    invalidateAllWindowRects(ss);
+    syncVirtualMonitorKeybindings();
+    applyLayout(targetScr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+    notifyToast(`Removed ${name}`, 1.2);
+  }
+  function renameVirtualMonitor(vm, newName, scr) {
+    const targetScr = scr || currentScreen();
+    const ss = getScreenState(targetScr);
+    if (!targetScr || !ss) return;
+    const idx = ss.virtualMonitors.indexOf(vm);
+    const trimmed = newName.trim();
+    vm.name = trimmed.length > 0 ? trimmed : `VM${idx + 1}`;
+    applyLayout(targetScr, { forceResize: false, raiseActive: false, focusActive: false });
+    notifyToast(`Renamed virtual monitor → ${vm.name}`, 1.2);
+  }
+  function setVirtualMonitorSize(vm, wPct, hPct) {
+    const scr = currentScreen();
+    const ss = getScreenState(scr);
+    if (!scr || !ss) return;
+    const w = Math.min(1, Math.max(0.2, wPct / 100));
+    const h = hPct !== void 0 ? Math.min(1, Math.max(0.2, hPct / 100)) : vm.box.h;
+    vm.box = clampBox({ x: vm.box.x, y: vm.box.y, w, h });
+    invalidateAllWindowRects(ss);
+    applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+    notifyToast(`Resized ${vm.name} → ${Math.round(vm.box.w * 100)}×${Math.round(vm.box.h * 100)}%`, 1.2);
+  }
+  function setVirtualMonitorPosition(vm, xPct, yPct) {
+    const scr = currentScreen();
+    const ss = getScreenState(scr);
+    if (!scr || !ss) return;
+    const x = Math.min(0.8, Math.max(0, xPct / 100));
+    const y = Math.min(0.8, Math.max(0, yPct / 100));
+    vm.box = clampBox({ x, y, w: vm.box.w, h: vm.box.h });
+    invalidateAllWindowRects(ss);
+    applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+    notifyToast(`Moved ${vm.name} → (${Math.round(vm.box.x * 100)}%, ${Math.round(vm.box.y * 100)}%)`, 1.2);
+  }
+  function snapFocusedVirtualMonitorBox(dir) {
+    const scr = currentScreen();
+    const ss = getScreenState(scr);
+    if (!scr || !ss) return false;
+    const vm = getFocusedVirtualMonitor(ss);
+    if (!vm) return false;
+    const b = { ...vm.box };
+    if (dir === "left") b.x = 0;
+    else if (dir === "right") b.x = Math.max(0, 1 - b.w);
+    else if (dir === "up") b.y = 0;
+    else b.y = Math.max(0, 1 - b.h);
+    vm.box = clampBox(b);
+    invalidateAllWindowRects(ss);
+    applyLayout(scr, { forceResize: true, focusActive: false });
+    return true;
+  }
+  function resizeFocusedVirtualMonitorBox(dir, step = 0.05) {
+    const scr = currentScreen();
+    const ss = getScreenState(scr);
+    if (!scr || !ss) return false;
+    const vm = getFocusedVirtualMonitor(ss);
+    if (!vm) return false;
+    const b = { ...vm.box };
+    if (dir === "right") b.w = Math.min(1 - b.x, b.w + step);
+    else if (dir === "left") b.w = Math.max(0.2, b.w - step);
+    else if (dir === "down") b.h = Math.min(1 - b.y, b.h + step);
+    else b.h = Math.max(0.2, b.h - step);
+    vm.box = clampBox(b);
+    invalidateAllWindowRects(ss);
+    applyLayout(scr, { forceResize: true, focusActive: false });
+    return true;
+  }
+  function bindVirtualMonitorToWorkspace(vm, boundWsIndex, scr) {
+    const targetScr = scr || currentScreen();
+    const ss = getScreenState(targetScr);
+    if (!targetScr || !ss) return;
+    if (boundWsIndex !== null) {
+      if (boundWsIndex < 0 || boundWsIndex >= ss.workspaces.length) {
+        notifyToast(`Workspace ${boundWsIndex + 1} does not exist`, 1.4);
+        return;
+      }
+      if (boundWsIndex === vm.wsIndex) {
+        notifyToast(`Cannot bind ${vm.name} to its own displayed workspace (${ss.workspaces[vm.wsIndex]?.name || `WS ${vm.wsIndex + 1}`})`, 1.6);
+        return;
+      }
+      vm.boundWsIndex = boundWsIndex;
+      if (ss.activeVirtualMonitorId === vm.id && ss.activeWsIndex !== boundWsIndex) {
+        ss.activeVirtualMonitorId = null;
+      }
+      invalidateAllWindowRects(ss);
+      applyLayout(targetScr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+      const hostName = ss.workspaces[boundWsIndex]?.name || `WS ${boundWsIndex + 1}`;
+      notifyToast(`Bound ${vm.name} → ${hostName}`, 1.3);
+    } else {
+      vm.boundWsIndex = null;
+      invalidateAllWindowRects(ss);
+      applyLayout(targetScr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+      notifyToast(`Unbound ${vm.name} (now Global)`, 1.2);
+    }
+  }
+  function cycleVirtualMonitorsOnScreen(delta) {
+    const scr = currentScreen();
+    const ss = getScreenState(scr);
+    if (!scr || !ss) return false;
+    const visibleVms = ss.virtualMonitors.filter((v) => isVirtualMonitorActiveForCurrentWs(v, ss));
+    if (visibleVms.length === 0) return false;
+    const ring = [null, ...visibleVms.map((v) => v.id)];
+    const focusedVm = getFocusedVirtualMonitor(ss);
+    const curId = focusedVm ? focusedVm.id : null;
+    const curIdx = ring.indexOf(curId);
+    const nextIdx = (curIdx + (delta >= 0 ? 1 : -1) + ring.length) % ring.length;
+    const nextId = ring[nextIdx];
+    if (nextId === null) {
+      focusPhysicalMonitor(scr);
+      notifyToast(`Monitor: Physical (${ss.workspaces[ss.activeWsIndex].name})`, 1);
+    } else {
+      const nextVm = visibleVms.find((v) => v.id === nextId);
+      if (nextVm) {
+        focusVirtualMonitor(nextVm, scr);
+        notifyToast(`Monitor: ${nextVm.name} (${ss.workspaces[nextVm.wsIndex].name})`, 1);
+      }
+    }
+    return true;
+  }
+  function findNeighborMonitorLeaf(root, currentId, dir) {
+    const unitBounds = { x: 0, y: 0, width: 1e3, height: 1e3 };
+    const rects = computeFrameRects(root, unitBounds, 0);
+    const curRect = rects[currentId];
+    if (!curRect) return null;
+    const curCx = curRect.x + curRect.width / 2;
+    const curCy = curRect.y + curRect.height / 2;
+    const leaves = getLeafFrames(root);
+    let best = null;
+    let bestScore = Infinity;
+    for (const leaf of leaves) {
+      if (leaf.id === currentId) continue;
+      const r = rects[leaf.id];
+      if (!r) continue;
+      const rCx = r.x + r.width / 2;
+      const rCy = r.y + r.height / 2;
+      let primaryDist = -1;
+      let overlap = 0;
+      if (dir === "left" && rCx < curCx - 1) {
+        primaryDist = Math.max(0, curRect.x - (r.x + r.width));
+        overlap = Math.min(curRect.y + curRect.height, r.y + r.height) - Math.max(curRect.y, r.y);
+      } else if (dir === "right" && rCx > curCx + 1) {
+        primaryDist = Math.max(0, r.x - (curRect.x + curRect.width));
+        overlap = Math.min(curRect.y + curRect.height, r.y + r.height) - Math.max(curRect.y, r.y);
+      } else if (dir === "up" && rCy < curCy - 1) {
+        primaryDist = Math.max(0, curRect.y - (r.y + r.height));
+        overlap = Math.min(curRect.x + curRect.width, r.x + r.width) - Math.max(curRect.x, r.x);
+      } else if (dir === "down" && rCy > curCy + 1) {
+        primaryDist = Math.max(0, r.y - (curRect.y + curRect.height));
+        overlap = Math.min(curRect.x + curRect.width, r.x + r.width) - Math.max(curRect.x, r.x);
+      }
+      if (primaryDist < 0) continue;
+      const perpPenalty = overlap > 0 ? 0 : 1e4;
+      const centerDist = Math.hypot(rCx - curCx, rCy - curCy);
+      const score = perpPenalty + primaryDist * 10 + centerDist;
+      if (score < bestScore) {
+        bestScore = score;
+        best = leaf;
+      }
+    }
+    return best;
+  }
+  function cloneLayoutNode(node) {
+    if (node.type === "frame") {
+      return {
+        ...node,
+        tabs: [...node.tabs]
+      };
+    }
+    return {
+      ...node,
+      first: cloneLayoutNode(node.first),
+      second: cloneLayoutNode(node.second)
+    };
+  }
+  function equalizeSplitsInTree(node) {
+    if (node.type === "frame") return;
+    node.ratio = 0.5;
+    equalizeSplitsInTree(node.first);
+    equalizeSplitsInTree(node.second);
+  }
+  function isDraftNewId(id) {
+    return id.startsWith("NEW");
+  }
+  function createMonitorDraft(ss) {
+    let root;
+    if (ss.monitorTree) {
+      let cloned = cloneLayoutNode(ss.monitorTree);
+      const existingVmIds = new Set(ss.virtualMonitors.map((v) => v.id));
+      for (const leaf of getLeafFrames(cloned)) {
+        if (leaf.id !== PHYSICAL_MONITOR_NODE_ID && !existingVmIds.has(leaf.id)) {
+          cloned = removeLeafIdFromTree(cloned, leaf.id);
+        }
+      }
+      root = cloned || createMonitorLeaf(PHYSICAL_MONITOR_NODE_ID);
+    } else {
+      root = createMonitorLeaf(PHYSICAL_MONITOR_NODE_ID);
+    }
+    const activeId = getActiveMonitorNodeId(ss);
+    const selectedId = findFrameById(root, activeId) ? activeId : PHYSICAL_MONITOR_NODE_ID;
+    const pinnedIds = new Set(
+      ss.virtualMonitors.filter((v) => v.pinned).map((v) => v.id)
+    );
+    const boundWsById = {};
+    for (const vm of ss.virtualMonitors) {
+      boundWsById[vm.id] = vm.boundWsIndex !== void 0 && vm.boundWsIndex !== null ? vm.boundWsIndex : null;
+    }
+    const pads = {
+      [PHYSICAL_MONITOR_NODE_ID]: {
+        top: ss.physicalPad?.top || 0,
+        right: ss.physicalPad?.right || 0,
+        bottom: ss.physicalPad?.bottom || 0,
+        left: ss.physicalPad?.left || 0
+      }
+    };
+    for (const vm of ss.virtualMonitors) {
+      pads[vm.id] = {
+        top: vm.pad?.top || 0,
+        right: vm.pad?.right || 0,
+        bottom: vm.pad?.bottom || 0,
+        left: vm.pad?.left || 0
+      };
+    }
+    return {
+      root,
+      selectedId,
+      removedVmIds: /* @__PURE__ */ new Set(),
+      floatedVmIds: /* @__PURE__ */ new Set(),
+      pinnedIds,
+      boundWsById,
+      pads,
+      gap: CONFIG.GAP,
+      newCounter: 0
+    };
+  }
+  function draftFocusDirection(draft, dir) {
+    const neighbor = findNeighborMonitorLeaf(draft.root, draft.selectedId, dir);
+    if (!neighbor) return false;
+    draft.selectedId = neighbor.id;
+    return true;
+  }
+  function draftCycleSelection(draft, delta) {
+    const leaves = getLeafFrames(draft.root);
+    if (leaves.length <= 1) return false;
+    const idx = leaves.findIndex((l) => l.id === draft.selectedId);
+    const nextIdx = (idx + (delta >= 0 ? 1 : -1) + leaves.length) % leaves.length;
+    draft.selectedId = leaves[nextIdx].id;
+    return true;
+  }
+  function draftSwapDirection(draft, dir) {
+    const curLeaf = findFrameById(draft.root, draft.selectedId);
+    const neighbor = findNeighborMonitorLeaf(draft.root, draft.selectedId, dir);
+    if (!curLeaf || !neighbor) return false;
+    const tmp = curLeaf.id;
+    curLeaf.id = neighbor.id;
+    neighbor.id = tmp;
+    return true;
+  }
+  function draftSplit(draft, dir) {
+    const targetLeaf = findFrameById(draft.root, draft.selectedId) || getLeafFrames(draft.root)[0];
+    if (!targetLeaf) return false;
+    const newId = `NEW${++draft.newCounter}`;
+    const newSplit = {
+      id: nextNodeId("MS"),
+      type: "split",
+      dir,
+      ratio: 0.5,
+      first: targetLeaf,
+      second: createMonitorLeaf(newId)
+    };
+    draft.root = replaceNodeInTree(draft.root, targetLeaf.id, newSplit);
+    draft.selectedId = newId;
+    return true;
+  }
+  function draftExplode(draft) {
+    const unitBounds = { x: 0, y: 0, width: 1e3, height: 1e3 };
+    const rects = computeFrameRects(draft.root, unitBounds, 0);
+    const curRect = rects[draft.selectedId];
+    const dir = !curRect || curRect.width >= curRect.height ? "v" : "h";
+    return draftSplit(draft, dir);
+  }
+  function draftResize(draft, dir) {
+    const axis = dir === "left" || dir === "right" ? "v" : "h";
+    const delta = dir === "left" || dir === "up" ? -CONFIG.RESIZE_STEP : CONFIG.RESIZE_STEP;
+    const match = findNearestAncestorSplit(draft.root, draft.selectedId, axis);
+    if (!match) return false;
+    match.split.ratio = Math.min(0.85, Math.max(0.15, (match.split.ratio || 0.5) + delta));
+    return true;
+  }
+  function draftResetSplit(draft) {
+    const match = findNearestAncestorSplit(draft.root, draft.selectedId, null);
+    if (!match) return false;
+    match.split.ratio = 0.5;
+    return true;
+  }
+  function draftEqualizeAll(draft) {
+    equalizeSplitsInTree(draft.root);
+  }
+  function draftRemoveSelected(draft) {
+    if (draft.selectedId === PHYSICAL_MONITOR_NODE_ID) {
+      return "Cannot remove Physical Monitor";
+    }
+    const removedId = draft.selectedId;
+    const nextRoot = removeLeafIdFromTree(draft.root, removedId);
+    if (!nextRoot) return "Cannot remove last tile";
+    draft.root = nextRoot;
+    if (!isDraftNewId(removedId)) {
+      draft.removedVmIds.add(removedId);
+      draft.floatedVmIds.delete(removedId);
+    }
+    const leaves = getLeafFrames(draft.root);
+    draft.selectedId = leaves[0] ? leaves[0].id : PHYSICAL_MONITOR_NODE_ID;
+    return null;
+  }
+  function draftFloatSelected(draft) {
+    if (draft.selectedId === PHYSICAL_MONITOR_NODE_ID) {
+      return "Physical Monitor cannot be floated";
+    }
+    if (isDraftNewId(draft.selectedId)) {
+      return "Press Enter to create VM first, or r to remove draft slot";
+    }
+    const floatedId = draft.selectedId;
+    const nextRoot = removeLeafIdFromTree(draft.root, floatedId);
+    if (!nextRoot) return "Cannot float last tile";
+    draft.root = nextRoot;
+    draft.floatedVmIds.add(floatedId);
+    draft.removedVmIds.delete(floatedId);
+    const leaves = getLeafFrames(draft.root);
+    draft.selectedId = leaves[0] ? leaves[0].id : PHYSICAL_MONITOR_NODE_ID;
+    return null;
+  }
+  function draftTogglePinSelected(draft) {
+    if (draft.selectedId === PHYSICAL_MONITOR_NODE_ID) {
+      return "Physical Monitor cannot be pinned (select a VM tile)";
+    }
+    if (draft.pinnedIds.has(draft.selectedId)) {
+      draft.pinnedIds.delete(draft.selectedId);
+    } else {
+      draft.pinnedIds.add(draft.selectedId);
+    }
+    return null;
+  }
+  function draftToggleBindTagSelected(draft, hostWsIndex, ss) {
+    if (draft.selectedId === PHYSICAL_MONITOR_NODE_ID) {
+      return "Physical Monitor cannot be bound to a workspace (select a VM tile)";
+    }
+    const cur = draft.boundWsById[draft.selectedId];
+    if (cur !== void 0 && cur !== null) {
+      draft.boundWsById[draft.selectedId] = null;
+      return null;
+    }
+    if (!isDraftNewId(draft.selectedId)) {
+      const vm = ss.virtualMonitors.find((v) => v.id === draft.selectedId);
+      if (vm && vm.wsIndex === hostWsIndex) {
+        return "Cannot bind VM to its own displayed workspace";
+      }
+    }
+    draft.boundWsById[draft.selectedId] = hostWsIndex;
+    return null;
+  }
+  function draftAdjustGap(draft, delta) {
+    draft.gap = Math.min(40, Math.max(0, draft.gap + delta));
+  }
+  function draftAdjustPad(draft, side, delta) {
+    const cur = draft.pads[draft.selectedId] || { top: 0, right: 0, bottom: 0, left: 0 };
+    cur[side] = Math.min(400, Math.max(0, (cur[side] || 0) + delta));
+    draft.pads[draft.selectedId] = cur;
+  }
+  var PAD_PRESETS = [0, 16, 40, 80];
+  function draftCyclePadPreset(draft) {
+    const cur = draft.pads[draft.selectedId] || { top: 0, right: 0, bottom: 0, left: 0 };
+    const maxVal = Math.max(cur.top, cur.right, cur.bottom, cur.left);
+    const nextVal = PAD_PRESETS.find((p) => p > maxVal) ?? 0;
+    draft.pads[draft.selectedId] = { top: nextVal, right: nextVal, bottom: nextVal, left: nextVal };
+  }
+  function draftClearPad(draft) {
+    draft.pads[draft.selectedId] = { top: 0, right: 0, bottom: 0, left: 0 };
+  }
+  function draftResetToPhysicalOnly(draft) {
+    for (const leaf of getLeafFrames(draft.root)) {
+      if (leaf.id !== PHYSICAL_MONITOR_NODE_ID && !isDraftNewId(leaf.id)) {
+        draft.floatedVmIds.add(leaf.id);
+      }
+    }
+    draft.root = createMonitorLeaf(PHYSICAL_MONITOR_NODE_ID);
+    draft.selectedId = PHYSICAL_MONITOR_NODE_ID;
+  }
+  function commitMonitorDraft(draft, scr) {
+    const targetScr = scr || currentScreen();
+    const ss = getScreenState(targetScr);
+    if (!targetScr || !ss) return;
+    if (draft.removedVmIds.size > 0) {
+      ss.virtualMonitors = ss.virtualMonitors.filter((v) => !draft.removedVmIds.has(v.id));
+      if (ss.activeVirtualMonitorId && draft.removedVmIds.has(ss.activeVirtualMonitorId)) {
+        ss.activeVirtualMonitorId = null;
+      }
+      if (ss.lastVirtualMonitorId && draft.removedVmIds.has(ss.lastVirtualMonitorId)) {
+        ss.lastVirtualMonitorId = ss.virtualMonitors[0] ? ss.virtualMonitors[0].id : null;
+      }
+    }
+    let floatIdx = 0;
+    for (const fid of draft.floatedVmIds) {
+      const vm = ss.virtualMonitors.find((v) => v.id === fid);
+      if (vm) {
+        vm.box = nextDefaultVmBox(floatIdx++);
+      }
+    }
+    let finalRoot = draft.root;
+    let createdCount = 0;
+    let skippedCount = 0;
+    let resolvedSelectedId = draft.selectedId;
+    const draftLeaves = getLeafFrames(finalRoot);
+    for (const leaf of draftLeaves) {
+      if (!isDraftNewId(leaf.id)) continue;
+      const freeWs = findFirstFreeWorkspaceIndex(ss);
+      if (freeWs === null) {
+        finalRoot = removeLeafIdFromTree(finalRoot, leaf.id);
+        skippedCount++;
+        continue;
+      }
+      const oldDraftId = leaf.id;
+      const isPinned = draft.pinnedIds.has(oldDraftId);
+      const rawBoundWs = draft.boundWsById[oldDraftId];
+      const boundWs = rawBoundWs !== void 0 && rawBoundWs !== null && rawBoundWs !== freeWs ? rawBoundWs : null;
+      const draftPad = draft.pads[oldDraftId];
+      const num = ss.virtualMonitors.length + 1;
+      const vm = {
+        id: nextNodeId("VM"),
+        name: `VM${num}`,
+        wsIndex: freeWs,
+        visible: true,
+        box: nextDefaultVmBox(ss.virtualMonitors.length),
+        pinned: isPinned,
+        boundWsIndex: boundWs,
+        pad: draftPad ? { ...draftPad } : { top: 0, right: 0, bottom: 0, left: 0 }
+      };
+      if (isPinned) {
+        draft.pinnedIds.delete(oldDraftId);
+        draft.pinnedIds.add(vm.id);
+      }
+      if (boundWs !== null) {
+        draft.boundWsById[vm.id] = boundWs;
+        delete draft.boundWsById[oldDraftId];
+      }
+      if (draftPad) {
+        draft.pads[vm.id] = { ...draftPad };
+        delete draft.pads[oldDraftId];
+      }
+      ss.virtualMonitors.push(vm);
+      if (resolvedSelectedId === oldDraftId) {
+        resolvedSelectedId = vm.id;
+      }
+      leaf.id = vm.id;
+      createdCount++;
+    }
+    CONFIG.GAP = draft.gap;
+    const physPad = draft.pads[PHYSICAL_MONITOR_NODE_ID];
+    if (physPad) {
+      ss.physicalPad = { ...physPad };
+    }
+    for (const vm of ss.virtualMonitors) {
+      if (findFrameById(finalRoot, vm.id)) {
+        vm.pinned = draft.pinnedIds.has(vm.id);
+        const bws = draft.boundWsById[vm.id];
+        vm.boundWsIndex = bws !== void 0 && bws !== null && bws !== vm.wsIndex ? bws : null;
+      }
+      if (draft.pads[vm.id]) {
+        vm.pad = { ...draft.pads[vm.id] };
+      }
+    }
+    if (!finalRoot || finalRoot.type === "frame" && finalRoot.id === PHYSICAL_MONITOR_NODE_ID) {
+      ss.monitorTree = null;
+      ss.physicalBox = null;
+    } else {
+      ss.monitorTree = finalRoot;
+      syncMonitorBoxesFromTree(ss);
+    }
+    if (resolvedSelectedId === PHYSICAL_MONITOR_NODE_ID) {
+      ss.activeVirtualMonitorId = null;
+    } else {
+      const selVm = ss.virtualMonitors.find((v) => v.id === resolvedSelectedId && v.visible);
+      if (selVm) {
+        ss.activeVirtualMonitorId = selVm.id;
+        ss.lastVirtualMonitorId = selVm.id;
+      } else {
+        ss.activeVirtualMonitorId = null;
+      }
+    }
+    ss.scratchpad.focused = false;
+    invalidateAllWindowRects(ss);
+    syncVirtualMonitorKeybindings();
+    applyLayout(targetScr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+    const parts = ["Applied monitor layout"];
+    if (createdCount > 0) parts.push(`+${createdCount} VM`);
+    if (draft.removedVmIds.size > 0) parts.push(`-${draft.removedVmIds.size} VM`);
+    if (skippedCount > 0) parts.push(`${skippedCount} skipped (no free WS)`);
+    notifyToast(parts.join(" │ "), 1.6);
+  }
+  var registeredVmHotkeys = [];
+  var VIM_MOD_ALIASES = {
+    c: "ctrl",
+    ctrl: "ctrl",
+    control: "ctrl",
+    a: "alt",
+    alt: "alt",
+    opt: "alt",
+    option: "alt",
+    s: "shift",
+    shift: "shift",
+    m: "cmd",
+    cmd: "cmd",
+    command: "cmd",
+    super: "cmd",
+    meta: "cmd"
+  };
+  var MOD_ORDER = ["ctrl", "alt", "shift", "cmd"];
+  var MOD_TO_VIM_SHORT = {
+    ctrl: "c",
+    alt: "a",
+    shift: "s",
+    cmd: "m"
+  };
+  var VIM_KEY_ALIASES = {
+    cr: "return",
+    enter: "return",
+    ret: "return",
+    return: "return",
+    esc: "escape",
+    escape: "escape",
+    bs: "delete",
+    backspace: "delete",
+    del: "forwardDelete",
+    spc: "space",
+    space: "space",
+    tab: "tab",
+    left: "left",
+    right: "right",
+    up: "up",
+    down: "down",
+    grave: "`",
+    backtick: "`",
+    minus: "-",
+    dash: "-",
+    equal: "=",
+    plus: "=",
+    comma: ",",
+    period: ".",
+    dot: ".",
+    slash: "/",
+    backslash: "\\"
+  };
+  function parseVimKeySpec(rawSpec) {
+    const cleaned = (rawSpec || "").trim().replace(/^<|>$/g, "").toLowerCase();
+    if (!cleaned) return null;
+    let tokens;
+    if (cleaned.endsWith("--")) {
+      tokens = cleaned.slice(0, -2).split(/[-+]+/).filter(Boolean);
+      tokens.push("-");
+    } else {
+      tokens = cleaned.split(/[-+]+/).filter(Boolean);
+    }
+    if (tokens.length === 0) return null;
+    const rawKey = tokens[tokens.length - 1];
+    const modTokens = tokens.slice(0, -1);
+    const modSet = /* @__PURE__ */ new Set();
+    for (const mt of modTokens) {
+      const mapped = VIM_MOD_ALIASES[mt];
+      if (!mapped) return null;
+      modSet.add(mapped);
+    }
+    const key = VIM_KEY_ALIASES[rawKey] || rawKey;
+    const isFunctionKey = /^f([1-9]|1[0-9])$/.test(key);
+    const isSingleChar = key.length === 1;
+    const isNamedKey = Object.values(VIM_KEY_ALIASES).includes(key);
+    if (!isFunctionKey && !isSingleChar && !isNamedKey) {
+      return null;
+    }
+    if (modSet.size === 0 && !isFunctionKey) {
+      return null;
+    }
+    const mods = MOD_ORDER.filter((m) => modSet.has(m));
+    const spec = [...mods.map((m) => MOD_TO_VIM_SHORT[m]), key].join("-");
+    return { key, mods, spec };
+  }
+  function formatVmKeybindsSummary(vm) {
+    if (!vm.keybinds || vm.keybinds.length === 0) return "";
+    return vm.keybinds.map((kb) => `${kb.action}:${kb.spec}`).join(", ");
+  }
+  function executeVirtualMonitorKeybind(screenId, vmId, action) {
+    if (STATE.wmPaused || STATE.hotkeysPassthrough) return;
+    const scr = Screen.all().find((s) => s.identifier() === screenId) || currentScreen();
+    const ss = getScreenState(scr);
+    if (!scr || !ss) return;
+    const vm = ss.virtualMonitors.find((v) => v.id === vmId);
+    if (!vm) return;
+    const isActiveHere = isVirtualMonitorActiveForCurrentWs(vm, ss);
+    if (action === "hide") {
+      if (isActiveHere) {
+        hideVirtualMonitor(vm, scr);
+      }
+      return;
+    }
+    if (action === "show") {
+      if (vm.boundWsIndex !== void 0 && vm.boundWsIndex !== null && vm.boundWsIndex !== ss.activeWsIndex) {
+        ss.prevWsIndex = ss.activeWsIndex;
+        ss.activeWsIndex = vm.boundWsIndex;
+      }
+      focusVirtualMonitor(vm, scr);
+      return;
+    }
+    if (isActiveHere) {
+      hideVirtualMonitor(vm, scr);
+    } else {
+      if (vm.boundWsIndex !== void 0 && vm.boundWsIndex !== null && vm.boundWsIndex !== ss.activeWsIndex) {
+        ss.prevWsIndex = ss.activeWsIndex;
+        ss.activeWsIndex = vm.boundWsIndex;
+      }
+      focusVirtualMonitor(vm, scr);
+    }
+  }
+  function syncVirtualMonitorKeybindings(restoreDefaultKeys = true) {
+    const hadPrevVmKeys = registeredVmHotkeys.length > 0;
+    while (registeredVmHotkeys.length > 0) {
+      const kh = registeredVmHotkeys.pop();
+      if (kh) {
+        try {
+          Key.off(kh);
+        } catch (e) {
+        }
+      }
+    }
+    if (STATE.wmPaused || STATE.hotkeysPassthrough) return;
+    if (restoreDefaultKeys && hadPrevVmKeys) {
+      for (const kh of STATE.managedKeys) {
+        try {
+          kh.disable();
+          kh.enable();
+        } catch (e) {
+        }
+      }
+    }
+    for (const sid of Object.keys(STATE.screens)) {
+      const ss = STATE.screens[sid];
+      if (!ss) continue;
+      for (const vm of ss.virtualMonitors) {
+        if (!vm.keybinds || vm.keybinds.length === 0) continue;
+        for (const kb of vm.keybinds) {
+          try {
+            const kh = Key.on(kb.key, kb.mods, () => {
+              executeVirtualMonitorKeybind(sid, vm.id, kb.action);
+            });
+            if (kh) registeredVmHotkeys.push(kh);
+          } catch (e) {
+          }
+        }
+      }
+    }
+  }
+  function setVirtualMonitorKeybind(vm, action, rawSpec, scr) {
+    const parsed = parseVimKeySpec(rawSpec);
+    if (!parsed) {
+      notifyToast(`Invalid key spec "${rawSpec}" (e.g. c-s-f8, a-a, m-m)`, 1.8);
+      return false;
+    }
+    const targetScr = scr || currentScreen();
+    const ss = getScreenState(targetScr);
+    if (!targetScr || !ss) return false;
+    for (const other of ss.virtualMonitors) {
+      if (!other.keybinds) continue;
+      other.keybinds = other.keybinds.filter((kb) => kb.spec !== parsed.spec);
+    }
+    if (!vm.keybinds) vm.keybinds = [];
+    const entry = {
+      action,
+      key: parsed.key,
+      mods: parsed.mods,
+      spec: parsed.spec
+    };
+    vm.keybinds.push(entry);
+    syncVirtualMonitorKeybindings();
+    applyLayout(targetScr, { forceResize: false, raiseActive: false, focusActive: false });
+    notifyToast(`Bound ${parsed.spec} → ${action} ${vm.name}`, 1.4);
+    return true;
+  }
+  function clearVirtualMonitorKeybinds(vm, rawSpec, scr) {
+    const targetScr = scr || currentScreen();
+    if (!targetScr) return false;
+    if (!vm.keybinds || vm.keybinds.length === 0) {
+      notifyToast(`${vm.name} has no keybinds`, 1.2);
+      return false;
+    }
+    if (rawSpec) {
+      const parsed = parseVimKeySpec(rawSpec);
+      const targetSpec = parsed ? parsed.spec : rawSpec.trim().toLowerCase();
+      const before = vm.keybinds.length;
+      vm.keybinds = vm.keybinds.filter((kb) => kb.spec !== targetSpec);
+      if (vm.keybinds.length === before) {
+        notifyToast(`No keybind "${targetSpec}" on ${vm.name}`, 1.3);
+        return false;
+      }
+      syncVirtualMonitorKeybindings();
+      applyLayout(targetScr, { forceResize: false, raiseActive: false, focusActive: false });
+      notifyToast(`Removed keybind ${targetSpec} from ${vm.name}`, 1.3);
+      return true;
+    }
+    const count = vm.keybinds.length;
+    vm.keybinds = [];
+    syncVirtualMonitorKeybindings();
+    applyLayout(targetScr, { forceResize: false, raiseActive: false, focusActive: false });
+    notifyToast(`Cleared ${count} keybind${count === 1 ? "" : "s"} on ${vm.name}`, 1.3);
+    return true;
+  }
+
   // src/persistence.ts
   function saveWMMode(mode) {
     if (typeof Storage === "undefined") return;
@@ -4908,6 +5919,14 @@
       const wsIdx = Math.max(0, Math.min(ss.workspaces.length - 1, svm.wsIndex));
       const box = clampSavedBox(svm.box) || { x: 0.14, y: 0.14, w: 0.72, h: 0.72 };
       const rawBound = typeof svm.boundWsIndex === "number" && svm.boundWsIndex >= 0 && svm.boundWsIndex < ss.workspaces.length && svm.boundWsIndex !== wsIdx ? svm.boundWsIndex : null;
+      const restoredKeybinds = Array.isArray(svm.keybinds) ? svm.keybinds.filter(
+        (kb) => kb && (kb.action === "toggle" || kb.action === "show" || kb.action === "hide") && typeof kb.key === "string" && Array.isArray(kb.mods) && typeof kb.spec === "string"
+      ).map((kb) => ({
+        action: kb.action,
+        key: kb.key,
+        mods: [...kb.mods],
+        spec: kb.spec
+      })) : [];
       restoredVms.push({
         id: svm.id || nextNodeId("VM"),
         name: svm.name && svm.name.trim() || `VM${i + 1}`,
@@ -4921,10 +5940,12 @@
           right: Math.max(0, Number(svm.pad.right) || 0),
           bottom: Math.max(0, Number(svm.pad.bottom) || 0),
           left: Math.max(0, Number(svm.pad.left) || 0)
-        } : { top: 0, right: 0, bottom: 0, left: 0 }
+        } : { top: 0, right: 0, bottom: 0, left: 0 },
+        keybinds: restoredKeybinds
       });
     }
     ss.virtualMonitors = restoredVms;
+    syncVirtualMonitorKeybindings();
     ss.physicalBox = clampSavedBox(savedScreen.physicalBox);
     if (savedScreen.physicalPad && typeof savedScreen.physicalPad === "object") {
       ss.physicalPad = {
@@ -5058,7 +6079,8 @@
         box: { ...vm.box },
         pinned: Boolean(vm.pinned),
         boundWsIndex: vm.boundWsIndex !== void 0 && vm.boundWsIndex !== null ? vm.boundWsIndex : null,
-        pad: vm.pad ? { ...vm.pad } : { top: 0, right: 0, bottom: 0, left: 0 }
+        pad: vm.pad ? { ...vm.pad } : { top: 0, right: 0, bottom: 0, left: 0 },
+        keybinds: vm.keybinds ? vm.keybinds.map((kb) => ({ ...kb, mods: [...kb.mods] })) : []
       }));
       totalVms += savedVms.length;
       serializedScreens[sid] = {
@@ -5095,7 +6117,9 @@
       notifyToast("Failed to save layout", 1.5);
       return false;
     }
-    saveWindowAssignments(true);
+    Timer.after(0.25, () => {
+      saveWindowAssignments(true);
+    });
     const ss = scr ? getScreenState(scr) : null;
     const ws = ss ? getActiveWorkspace(ss) : null;
     const wsSplits = ws ? getLeafFrames(ws.root).length : 1;
@@ -5880,792 +6904,6 @@
     return true;
   }
 
-  // src/virtualMonitors.ts
-  var PHYSICAL_MONITOR_NODE_ID = "physical";
-  function createMonitorLeaf(monitorId) {
-    return {
-      id: monitorId,
-      type: "frame",
-      tabs: [],
-      activeTab: 0,
-      tabScrollOffset: 0,
-      maxH: false,
-      maxV: false,
-      layout: "max"
-    };
-  }
-  function replaceNodeInTree(node, targetId, replacement) {
-    if (node.id === targetId) return replacement;
-    if (node.type === "frame") return node;
-    return {
-      ...node,
-      first: replaceNodeInTree(node.first, targetId, replacement),
-      second: replaceNodeInTree(node.second, targetId, replacement)
-    };
-  }
-  function removeLeafIdFromTree(node, targetId) {
-    if (!node) return null;
-    if (node.type === "frame") {
-      return node.id === targetId ? null : node;
-    }
-    const left = removeLeafIdFromTree(node.first, targetId);
-    const right = removeLeafIdFromTree(node.second, targetId);
-    if (!left && !right) return null;
-    if (!left) return right;
-    if (!right) return left;
-    return { ...node, first: left, second: right };
-  }
-  function getActiveMonitorNodeId(ss) {
-    const vm = getFocusedVirtualMonitor(ss);
-    return vm ? vm.id : PHYSICAL_MONITOR_NODE_ID;
-  }
-  function syncMonitorBoxesFromTree(ss) {
-    if (!ss.monitorTree) return;
-    const visibleVmIds = new Set(ss.virtualMonitors.filter((v) => v.visible).map((v) => v.id));
-    let tree = ss.monitorTree;
-    for (const leaf of getLeafFrames(tree)) {
-      if (leaf.id !== PHYSICAL_MONITOR_NODE_ID && !visibleVmIds.has(leaf.id)) {
-        tree = removeLeafIdFromTree(tree, leaf.id);
-      }
-    }
-    if (!tree || tree.type === "frame" && tree.id === PHYSICAL_MONITOR_NODE_ID) {
-      ss.monitorTree = null;
-      ss.physicalBox = null;
-      return;
-    }
-    ss.monitorTree = tree;
-    const unitBounds = { x: 0, y: 0, width: 1e3, height: 1e3 };
-    const rects = computeFrameRects(tree, unitBounds, 0);
-    const physRect = rects[PHYSICAL_MONITOR_NODE_ID];
-    if (physRect) {
-      ss.physicalBox = {
-        x: physRect.x / 1e3,
-        y: physRect.y / 1e3,
-        w: physRect.width / 1e3,
-        h: physRect.height / 1e3
-      };
-    }
-    for (const vm of ss.virtualMonitors) {
-      const r = rects[vm.id];
-      if (r) {
-        vm.box = {
-          x: r.x / 1e3,
-          y: r.y / 1e3,
-          w: r.width / 1e3,
-          h: r.height / 1e3
-        };
-      }
-    }
-  }
-  function clampBox(box) {
-    const w = Math.min(1, Math.max(0.2, box.w));
-    const h = Math.min(1, Math.max(0.2, box.h));
-    const x = Math.min(1 - w, Math.max(0, box.x));
-    const y = Math.min(1 - h, Math.max(0, box.y));
-    return { x, y, w, h };
-  }
-  function invalidateAllWindowRects(ss) {
-    for (const ws of ss.workspaces) {
-      for (const f of getLeafFrames(ws.root)) {
-        for (const h of f.tabs) {
-          if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
-        }
-      }
-    }
-  }
-  function findFirstFreeWorkspaceIndex(ss, excludeWsIndex) {
-    const visible = getVisibleWorkspaceIndices(ss);
-    if (excludeWsIndex !== void 0) visible.add(excludeWsIndex);
-    if (ss.prevWsIndex !== null && !visible.has(ss.prevWsIndex)) {
-      return ss.prevWsIndex;
-    }
-    for (let i = 0; i < ss.workspaces.length; i++) {
-      if (!visible.has(i)) return i;
-    }
-    return null;
-  }
-  function nextDefaultVmBox(count) {
-    const off = count * 0.04 % 0.16;
-    return clampBox({ x: 0.12 + off, y: 0.12 + off, w: 0.68, h: 0.72 });
-  }
-  function cleanupPhysicalBoxIfNoVisibleVMs(ss) {
-    const hasVisible = ss.virtualMonitors.some((v) => v.visible);
-    if (!hasVisible) {
-      ss.physicalBox = null;
-      ss.monitorTree = null;
-      ss.activeVirtualMonitorId = null;
-    } else if (ss.monitorTree) {
-      syncMonitorBoxesFromTree(ss);
-    }
-  }
-  function createVirtualMonitor(requestedWsIndex, customName) {
-    const scr = currentScreen();
-    const ss = getScreenState(scr);
-    if (!scr || !ss) return null;
-    const visible = getVisibleWorkspaceIndices(ss);
-    let wsIndex = requestedWsIndex !== void 0 && requestedWsIndex >= 0 && requestedWsIndex < ss.workspaces.length ? requestedWsIndex : null;
-    if (wsIndex !== null && visible.has(wsIndex)) {
-      notifyToast(`Workspace ${ss.workspaces[wsIndex].name} is already visible (no mirroring)`, 1.6);
-      return null;
-    }
-    if (wsIndex === null) {
-      wsIndex = findFirstFreeWorkspaceIndex(ss);
-    }
-    if (wsIndex === null) {
-      notifyToast("All workspaces are already visible on monitors", 1.6);
-      return null;
-    }
-    const num = ss.virtualMonitors.length + 1;
-    const id = nextNodeId("VM");
-    const vm = {
-      id,
-      name: customName && customName.trim() || `VM${num}`,
-      wsIndex,
-      visible: true,
-      box: nextDefaultVmBox(ss.virtualMonitors.length)
-    };
-    ss.virtualMonitors.push(vm);
-    ss.activeVirtualMonitorId = vm.id;
-    ss.lastVirtualMonitorId = vm.id;
-    ss.scratchpad.focused = false;
-    invalidateAllWindowRects(ss);
-    applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
-    notifyToast(`Created ${vm.name} → ${ss.workspaces[vm.wsIndex].name}`, 1.3);
-    return vm;
-  }
-  function virtualizeOrDockCurrentWorkspace() {
-    const scr = currentScreen();
-    const ss = getScreenState(scr);
-    if (!scr || !ss) return;
-    const focusedVm = getFocusedVirtualMonitor(ss);
-    if (focusedVm) {
-      const dockedWs = focusedVm.wsIndex;
-      const vmName = focusedVm.name;
-      ss.virtualMonitors = ss.virtualMonitors.filter((v) => v.id !== focusedVm.id);
-      if (ss.lastVirtualMonitorId === focusedVm.id) {
-        ss.lastVirtualMonitorId = ss.virtualMonitors[0] ? ss.virtualMonitors[0].id : null;
-      }
-      ss.activeVirtualMonitorId = null;
-      ss.prevWsIndex = ss.activeWsIndex;
-      ss.activeWsIndex = dockedWs;
-      ss.scratchpad.focused = false;
-      cleanupPhysicalBoxIfNoVisibleVMs(ss);
-      invalidateAllWindowRects(ss);
-      applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
-      notifyToast(`Docked ${vmName} (${ss.workspaces[dockedWs].name}) back to physical monitor`, 1.4);
-      return;
-    }
-    const currentWs = ss.activeWsIndex;
-    const freeWsForPhysical = findFirstFreeWorkspaceIndex(ss, currentWs);
-    if (freeWsForPhysical === null) {
-      notifyToast("No free workspace available to leave on physical monitor", 1.6);
-      return;
-    }
-    const num = ss.virtualMonitors.length + 1;
-    const vm = {
-      id: nextNodeId("VM"),
-      name: `VM${num}`,
-      wsIndex: currentWs,
-      visible: true,
-      box: nextDefaultVmBox(ss.virtualMonitors.length)
-    };
-    ss.virtualMonitors.push(vm);
-    ss.prevWsIndex = currentWs;
-    ss.activeWsIndex = freeWsForPhysical;
-    ss.activeVirtualMonitorId = vm.id;
-    ss.lastVirtualMonitorId = vm.id;
-    ss.scratchpad.focused = false;
-    invalidateAllWindowRects(ss);
-    applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
-    notifyToast(
-      `Virtualized ${ss.workspaces[currentWs].name} → ${vm.name} (physical: ${ss.workspaces[freeWsForPhysical].name})`,
-      1.6
-    );
-  }
-  function findVirtualMonitorByQuery(ss, query) {
-    const q = query.trim().toLowerCase();
-    if (!q) return null;
-    if (/^\d+$/.test(q)) {
-      const idx = parseInt(q, 10) - 1;
-      if (idx >= 0 && idx < ss.virtualMonitors.length) {
-        return ss.virtualMonitors[idx];
-      }
-    }
-    return ss.virtualMonitors.find((v) => v.name.toLowerCase() === q || v.id.toLowerCase() === q) || ss.virtualMonitors.find((v) => v.name.toLowerCase().startsWith(q)) || ss.virtualMonitors.find((v) => v.name.toLowerCase().includes(q)) || ss.virtualMonitors.find((v) => ss.workspaces[v.wsIndex]?.name.toLowerCase().includes(q)) || null;
-  }
-  function focusVirtualMonitor(vm, scr) {
-    const targetScr = scr || currentScreen();
-    const ss = getScreenState(targetScr);
-    if (!targetScr || !ss) return;
-    if (!vm.visible) {
-      const visible = getVisibleWorkspaceIndices(ss);
-      if (visible.has(vm.wsIndex)) {
-        const free = findFirstFreeWorkspaceIndex(ss);
-        if (free === null) {
-          notifyToast(`Cannot show ${vm.name}: ${ss.workspaces[vm.wsIndex].name} already in view`, 1.5);
-          return;
-        }
-        vm.wsIndex = free;
-      }
-      vm.visible = true;
-    }
-    ss.activeVirtualMonitorId = vm.id;
-    ss.lastVirtualMonitorId = vm.id;
-    ss.scratchpad.focused = false;
-    invalidateAllWindowRects(ss);
-    applyLayout(targetScr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
-  }
-  function focusPhysicalMonitor(scr) {
-    const targetScr = scr || currentScreen();
-    const ss = getScreenState(targetScr);
-    if (!targetScr || !ss) return;
-    ss.activeVirtualMonitorId = null;
-    ss.scratchpad.focused = false;
-    applyLayout(targetScr, { forceResize: false, raiseAll: true, raiseActive: true, focusActive: true });
-  }
-  function toggleFocusBetweenPhysicalAndLastVM() {
-    const scr = currentScreen();
-    const ss = getScreenState(scr);
-    if (!scr || !ss) return;
-    if (ss.virtualMonitors.length === 0) {
-      notifyToast('No Virtual Monitors (press META+F8 and type "cr" to create one)', 1.5);
-      return;
-    }
-    if (getFocusedVirtualMonitor(ss)) {
-      focusPhysicalMonitor(scr);
-      return;
-    }
-    const target = ss.virtualMonitors.find((v) => v.id === ss.lastVirtualMonitorId) || ss.virtualMonitors.find((v) => v.visible) || ss.virtualMonitors[0];
-    if (target) {
-      focusVirtualMonitor(target, scr);
-    }
-  }
-  function hideVirtualMonitor(vm, scr) {
-    const targetScr = scr || currentScreen();
-    const ss = getScreenState(targetScr);
-    if (!targetScr || !ss) return;
-    vm.visible = false;
-    if (ss.activeVirtualMonitorId === vm.id) {
-      const otherVisible = ss.virtualMonitors.find((v) => v.visible && v.id !== vm.id);
-      ss.activeVirtualMonitorId = otherVisible ? otherVisible.id : null;
-    }
-    cleanupPhysicalBoxIfNoVisibleVMs(ss);
-    invalidateAllWindowRects(ss);
-    applyLayout(targetScr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
-    notifyToast(`Hidden ${vm.name}`, 1.2);
-  }
-  function removeVirtualMonitor(vm, scr) {
-    const targetScr = scr || currentScreen();
-    const ss = getScreenState(targetScr);
-    if (!targetScr || !ss) return;
-    const name = vm.name;
-    ss.virtualMonitors = ss.virtualMonitors.filter((v) => v.id !== vm.id);
-    if (ss.activeVirtualMonitorId === vm.id) {
-      const otherVisible = ss.virtualMonitors.find((v) => v.visible);
-      ss.activeVirtualMonitorId = otherVisible ? otherVisible.id : null;
-    }
-    if (ss.lastVirtualMonitorId === vm.id) {
-      ss.lastVirtualMonitorId = ss.virtualMonitors[0] ? ss.virtualMonitors[0].id : null;
-    }
-    cleanupPhysicalBoxIfNoVisibleVMs(ss);
-    invalidateAllWindowRects(ss);
-    applyLayout(targetScr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
-    notifyToast(`Removed ${name}`, 1.2);
-  }
-  function renameVirtualMonitor(vm, newName, scr) {
-    const targetScr = scr || currentScreen();
-    const ss = getScreenState(targetScr);
-    if (!targetScr || !ss) return;
-    const idx = ss.virtualMonitors.indexOf(vm);
-    const trimmed = newName.trim();
-    vm.name = trimmed.length > 0 ? trimmed : `VM${idx + 1}`;
-    applyLayout(targetScr, { forceResize: false, raiseActive: false, focusActive: false });
-    notifyToast(`Renamed virtual monitor → ${vm.name}`, 1.2);
-  }
-  function setVirtualMonitorSize(vm, wPct, hPct) {
-    const scr = currentScreen();
-    const ss = getScreenState(scr);
-    if (!scr || !ss) return;
-    const w = Math.min(1, Math.max(0.2, wPct / 100));
-    const h = hPct !== void 0 ? Math.min(1, Math.max(0.2, hPct / 100)) : vm.box.h;
-    vm.box = clampBox({ x: vm.box.x, y: vm.box.y, w, h });
-    invalidateAllWindowRects(ss);
-    applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
-    notifyToast(`Resized ${vm.name} → ${Math.round(vm.box.w * 100)}×${Math.round(vm.box.h * 100)}%`, 1.2);
-  }
-  function setVirtualMonitorPosition(vm, xPct, yPct) {
-    const scr = currentScreen();
-    const ss = getScreenState(scr);
-    if (!scr || !ss) return;
-    const x = Math.min(0.8, Math.max(0, xPct / 100));
-    const y = Math.min(0.8, Math.max(0, yPct / 100));
-    vm.box = clampBox({ x, y, w: vm.box.w, h: vm.box.h });
-    invalidateAllWindowRects(ss);
-    applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
-    notifyToast(`Moved ${vm.name} → (${Math.round(vm.box.x * 100)}%, ${Math.round(vm.box.y * 100)}%)`, 1.2);
-  }
-  function snapFocusedVirtualMonitorBox(dir) {
-    const scr = currentScreen();
-    const ss = getScreenState(scr);
-    if (!scr || !ss) return false;
-    const vm = getFocusedVirtualMonitor(ss);
-    if (!vm) return false;
-    const b = { ...vm.box };
-    if (dir === "left") b.x = 0;
-    else if (dir === "right") b.x = Math.max(0, 1 - b.w);
-    else if (dir === "up") b.y = 0;
-    else b.y = Math.max(0, 1 - b.h);
-    vm.box = clampBox(b);
-    invalidateAllWindowRects(ss);
-    applyLayout(scr, { forceResize: true, focusActive: false });
-    return true;
-  }
-  function resizeFocusedVirtualMonitorBox(dir, step = 0.05) {
-    const scr = currentScreen();
-    const ss = getScreenState(scr);
-    if (!scr || !ss) return false;
-    const vm = getFocusedVirtualMonitor(ss);
-    if (!vm) return false;
-    const b = { ...vm.box };
-    if (dir === "right") b.w = Math.min(1 - b.x, b.w + step);
-    else if (dir === "left") b.w = Math.max(0.2, b.w - step);
-    else if (dir === "down") b.h = Math.min(1 - b.y, b.h + step);
-    else b.h = Math.max(0.2, b.h - step);
-    vm.box = clampBox(b);
-    invalidateAllWindowRects(ss);
-    applyLayout(scr, { forceResize: true, focusActive: false });
-    return true;
-  }
-  function bindVirtualMonitorToWorkspace(vm, boundWsIndex, scr) {
-    const targetScr = scr || currentScreen();
-    const ss = getScreenState(targetScr);
-    if (!targetScr || !ss) return;
-    if (boundWsIndex !== null) {
-      if (boundWsIndex < 0 || boundWsIndex >= ss.workspaces.length) {
-        notifyToast(`Workspace ${boundWsIndex + 1} does not exist`, 1.4);
-        return;
-      }
-      if (boundWsIndex === vm.wsIndex) {
-        notifyToast(`Cannot bind ${vm.name} to its own displayed workspace (${ss.workspaces[vm.wsIndex]?.name || `WS ${vm.wsIndex + 1}`})`, 1.6);
-        return;
-      }
-      vm.boundWsIndex = boundWsIndex;
-      if (ss.activeVirtualMonitorId === vm.id && ss.activeWsIndex !== boundWsIndex) {
-        ss.activeVirtualMonitorId = null;
-      }
-      invalidateAllWindowRects(ss);
-      applyLayout(targetScr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
-      const hostName = ss.workspaces[boundWsIndex]?.name || `WS ${boundWsIndex + 1}`;
-      notifyToast(`Bound ${vm.name} → ${hostName}`, 1.3);
-    } else {
-      vm.boundWsIndex = null;
-      invalidateAllWindowRects(ss);
-      applyLayout(targetScr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
-      notifyToast(`Unbound ${vm.name} (now Global)`, 1.2);
-    }
-  }
-  function cycleVirtualMonitorsOnScreen(delta) {
-    const scr = currentScreen();
-    const ss = getScreenState(scr);
-    if (!scr || !ss) return false;
-    const visibleVms = ss.virtualMonitors.filter((v) => isVirtualMonitorActiveForCurrentWs(v, ss));
-    if (visibleVms.length === 0) return false;
-    const ring = [null, ...visibleVms.map((v) => v.id)];
-    const focusedVm = getFocusedVirtualMonitor(ss);
-    const curId = focusedVm ? focusedVm.id : null;
-    const curIdx = ring.indexOf(curId);
-    const nextIdx = (curIdx + (delta >= 0 ? 1 : -1) + ring.length) % ring.length;
-    const nextId = ring[nextIdx];
-    if (nextId === null) {
-      focusPhysicalMonitor(scr);
-      notifyToast(`Monitor: Physical (${ss.workspaces[ss.activeWsIndex].name})`, 1);
-    } else {
-      const nextVm = visibleVms.find((v) => v.id === nextId);
-      if (nextVm) {
-        focusVirtualMonitor(nextVm, scr);
-        notifyToast(`Monitor: ${nextVm.name} (${ss.workspaces[nextVm.wsIndex].name})`, 1);
-      }
-    }
-    return true;
-  }
-  function findNeighborMonitorLeaf(root, currentId, dir) {
-    const unitBounds = { x: 0, y: 0, width: 1e3, height: 1e3 };
-    const rects = computeFrameRects(root, unitBounds, 0);
-    const curRect = rects[currentId];
-    if (!curRect) return null;
-    const curCx = curRect.x + curRect.width / 2;
-    const curCy = curRect.y + curRect.height / 2;
-    const leaves = getLeafFrames(root);
-    let best = null;
-    let bestScore = Infinity;
-    for (const leaf of leaves) {
-      if (leaf.id === currentId) continue;
-      const r = rects[leaf.id];
-      if (!r) continue;
-      const rCx = r.x + r.width / 2;
-      const rCy = r.y + r.height / 2;
-      let primaryDist = -1;
-      let overlap = 0;
-      if (dir === "left" && rCx < curCx - 1) {
-        primaryDist = Math.max(0, curRect.x - (r.x + r.width));
-        overlap = Math.min(curRect.y + curRect.height, r.y + r.height) - Math.max(curRect.y, r.y);
-      } else if (dir === "right" && rCx > curCx + 1) {
-        primaryDist = Math.max(0, r.x - (curRect.x + curRect.width));
-        overlap = Math.min(curRect.y + curRect.height, r.y + r.height) - Math.max(curRect.y, r.y);
-      } else if (dir === "up" && rCy < curCy - 1) {
-        primaryDist = Math.max(0, curRect.y - (r.y + r.height));
-        overlap = Math.min(curRect.x + curRect.width, r.x + r.width) - Math.max(curRect.x, r.x);
-      } else if (dir === "down" && rCy > curCy + 1) {
-        primaryDist = Math.max(0, r.y - (curRect.y + curRect.height));
-        overlap = Math.min(curRect.x + curRect.width, r.x + r.width) - Math.max(curRect.x, r.x);
-      }
-      if (primaryDist < 0) continue;
-      const perpPenalty = overlap > 0 ? 0 : 1e4;
-      const centerDist = Math.hypot(rCx - curCx, rCy - curCy);
-      const score = perpPenalty + primaryDist * 10 + centerDist;
-      if (score < bestScore) {
-        bestScore = score;
-        best = leaf;
-      }
-    }
-    return best;
-  }
-  function cloneLayoutNode(node) {
-    if (node.type === "frame") {
-      return {
-        ...node,
-        tabs: [...node.tabs]
-      };
-    }
-    return {
-      ...node,
-      first: cloneLayoutNode(node.first),
-      second: cloneLayoutNode(node.second)
-    };
-  }
-  function equalizeSplitsInTree(node) {
-    if (node.type === "frame") return;
-    node.ratio = 0.5;
-    equalizeSplitsInTree(node.first);
-    equalizeSplitsInTree(node.second);
-  }
-  function isDraftNewId(id) {
-    return id.startsWith("NEW");
-  }
-  function createMonitorDraft(ss) {
-    let root;
-    if (ss.monitorTree) {
-      let cloned = cloneLayoutNode(ss.monitorTree);
-      const visibleVmIds = new Set(ss.virtualMonitors.filter((v) => v.visible).map((v) => v.id));
-      for (const leaf of getLeafFrames(cloned)) {
-        if (leaf.id !== PHYSICAL_MONITOR_NODE_ID && !visibleVmIds.has(leaf.id)) {
-          cloned = removeLeafIdFromTree(cloned, leaf.id);
-        }
-      }
-      root = cloned || createMonitorLeaf(PHYSICAL_MONITOR_NODE_ID);
-    } else {
-      root = createMonitorLeaf(PHYSICAL_MONITOR_NODE_ID);
-    }
-    const activeId = getActiveMonitorNodeId(ss);
-    const selectedId = findFrameById(root, activeId) ? activeId : PHYSICAL_MONITOR_NODE_ID;
-    const pinnedIds = new Set(
-      ss.virtualMonitors.filter((v) => v.pinned).map((v) => v.id)
-    );
-    const boundWsById = {};
-    for (const vm of ss.virtualMonitors) {
-      boundWsById[vm.id] = vm.boundWsIndex !== void 0 && vm.boundWsIndex !== null ? vm.boundWsIndex : null;
-    }
-    const pads = {
-      [PHYSICAL_MONITOR_NODE_ID]: {
-        top: ss.physicalPad?.top || 0,
-        right: ss.physicalPad?.right || 0,
-        bottom: ss.physicalPad?.bottom || 0,
-        left: ss.physicalPad?.left || 0
-      }
-    };
-    for (const vm of ss.virtualMonitors) {
-      pads[vm.id] = {
-        top: vm.pad?.top || 0,
-        right: vm.pad?.right || 0,
-        bottom: vm.pad?.bottom || 0,
-        left: vm.pad?.left || 0
-      };
-    }
-    return {
-      root,
-      selectedId,
-      removedVmIds: /* @__PURE__ */ new Set(),
-      floatedVmIds: /* @__PURE__ */ new Set(),
-      pinnedIds,
-      boundWsById,
-      pads,
-      gap: CONFIG.GAP,
-      newCounter: 0
-    };
-  }
-  function draftFocusDirection(draft, dir) {
-    const neighbor = findNeighborMonitorLeaf(draft.root, draft.selectedId, dir);
-    if (!neighbor) return false;
-    draft.selectedId = neighbor.id;
-    return true;
-  }
-  function draftCycleSelection(draft, delta) {
-    const leaves = getLeafFrames(draft.root);
-    if (leaves.length <= 1) return false;
-    const idx = leaves.findIndex((l) => l.id === draft.selectedId);
-    const nextIdx = (idx + (delta >= 0 ? 1 : -1) + leaves.length) % leaves.length;
-    draft.selectedId = leaves[nextIdx].id;
-    return true;
-  }
-  function draftSwapDirection(draft, dir) {
-    const curLeaf = findFrameById(draft.root, draft.selectedId);
-    const neighbor = findNeighborMonitorLeaf(draft.root, draft.selectedId, dir);
-    if (!curLeaf || !neighbor) return false;
-    const tmp = curLeaf.id;
-    curLeaf.id = neighbor.id;
-    neighbor.id = tmp;
-    return true;
-  }
-  function draftSplit(draft, dir) {
-    const targetLeaf = findFrameById(draft.root, draft.selectedId) || getLeafFrames(draft.root)[0];
-    if (!targetLeaf) return false;
-    const newId = `NEW${++draft.newCounter}`;
-    const newSplit = {
-      id: nextNodeId("MS"),
-      type: "split",
-      dir,
-      ratio: 0.5,
-      first: targetLeaf,
-      second: createMonitorLeaf(newId)
-    };
-    draft.root = replaceNodeInTree(draft.root, targetLeaf.id, newSplit);
-    draft.selectedId = newId;
-    return true;
-  }
-  function draftExplode(draft) {
-    const unitBounds = { x: 0, y: 0, width: 1e3, height: 1e3 };
-    const rects = computeFrameRects(draft.root, unitBounds, 0);
-    const curRect = rects[draft.selectedId];
-    const dir = !curRect || curRect.width >= curRect.height ? "v" : "h";
-    return draftSplit(draft, dir);
-  }
-  function draftResize(draft, dir) {
-    const axis = dir === "left" || dir === "right" ? "v" : "h";
-    const delta = dir === "left" || dir === "up" ? -CONFIG.RESIZE_STEP : CONFIG.RESIZE_STEP;
-    const match = findNearestAncestorSplit(draft.root, draft.selectedId, axis);
-    if (!match) return false;
-    match.split.ratio = Math.min(0.85, Math.max(0.15, (match.split.ratio || 0.5) + delta));
-    return true;
-  }
-  function draftResetSplit(draft) {
-    const match = findNearestAncestorSplit(draft.root, draft.selectedId, null);
-    if (!match) return false;
-    match.split.ratio = 0.5;
-    return true;
-  }
-  function draftEqualizeAll(draft) {
-    equalizeSplitsInTree(draft.root);
-  }
-  function draftRemoveSelected(draft) {
-    if (draft.selectedId === PHYSICAL_MONITOR_NODE_ID) {
-      return "Cannot remove Physical Monitor";
-    }
-    const removedId = draft.selectedId;
-    const nextRoot = removeLeafIdFromTree(draft.root, removedId);
-    if (!nextRoot) return "Cannot remove last tile";
-    draft.root = nextRoot;
-    if (!isDraftNewId(removedId)) {
-      draft.removedVmIds.add(removedId);
-      draft.floatedVmIds.delete(removedId);
-    }
-    const leaves = getLeafFrames(draft.root);
-    draft.selectedId = leaves[0] ? leaves[0].id : PHYSICAL_MONITOR_NODE_ID;
-    return null;
-  }
-  function draftFloatSelected(draft) {
-    if (draft.selectedId === PHYSICAL_MONITOR_NODE_ID) {
-      return "Physical Monitor cannot be floated";
-    }
-    if (isDraftNewId(draft.selectedId)) {
-      return "Press Enter to create VM first, or r to remove draft slot";
-    }
-    const floatedId = draft.selectedId;
-    const nextRoot = removeLeafIdFromTree(draft.root, floatedId);
-    if (!nextRoot) return "Cannot float last tile";
-    draft.root = nextRoot;
-    draft.floatedVmIds.add(floatedId);
-    draft.removedVmIds.delete(floatedId);
-    const leaves = getLeafFrames(draft.root);
-    draft.selectedId = leaves[0] ? leaves[0].id : PHYSICAL_MONITOR_NODE_ID;
-    return null;
-  }
-  function draftTogglePinSelected(draft) {
-    if (draft.selectedId === PHYSICAL_MONITOR_NODE_ID) {
-      return "Physical Monitor cannot be pinned (select a VM tile)";
-    }
-    if (draft.pinnedIds.has(draft.selectedId)) {
-      draft.pinnedIds.delete(draft.selectedId);
-    } else {
-      draft.pinnedIds.add(draft.selectedId);
-    }
-    return null;
-  }
-  function draftToggleBindTagSelected(draft, hostWsIndex, ss) {
-    if (draft.selectedId === PHYSICAL_MONITOR_NODE_ID) {
-      return "Physical Monitor cannot be bound to a workspace (select a VM tile)";
-    }
-    const cur = draft.boundWsById[draft.selectedId];
-    if (cur !== void 0 && cur !== null) {
-      draft.boundWsById[draft.selectedId] = null;
-      return null;
-    }
-    if (!isDraftNewId(draft.selectedId)) {
-      const vm = ss.virtualMonitors.find((v) => v.id === draft.selectedId);
-      if (vm && vm.wsIndex === hostWsIndex) {
-        return "Cannot bind VM to its own displayed workspace";
-      }
-    }
-    draft.boundWsById[draft.selectedId] = hostWsIndex;
-    return null;
-  }
-  function draftAdjustGap(draft, delta) {
-    draft.gap = Math.min(40, Math.max(0, draft.gap + delta));
-  }
-  function draftAdjustPad(draft, side, delta) {
-    const cur = draft.pads[draft.selectedId] || { top: 0, right: 0, bottom: 0, left: 0 };
-    cur[side] = Math.min(400, Math.max(0, (cur[side] || 0) + delta));
-    draft.pads[draft.selectedId] = cur;
-  }
-  var PAD_PRESETS = [0, 16, 40, 80];
-  function draftCyclePadPreset(draft) {
-    const cur = draft.pads[draft.selectedId] || { top: 0, right: 0, bottom: 0, left: 0 };
-    const maxVal = Math.max(cur.top, cur.right, cur.bottom, cur.left);
-    const nextVal = PAD_PRESETS.find((p) => p > maxVal) ?? 0;
-    draft.pads[draft.selectedId] = { top: nextVal, right: nextVal, bottom: nextVal, left: nextVal };
-  }
-  function draftClearPad(draft) {
-    draft.pads[draft.selectedId] = { top: 0, right: 0, bottom: 0, left: 0 };
-  }
-  function draftResetToPhysicalOnly(draft) {
-    for (const leaf of getLeafFrames(draft.root)) {
-      if (leaf.id !== PHYSICAL_MONITOR_NODE_ID && !isDraftNewId(leaf.id)) {
-        draft.floatedVmIds.add(leaf.id);
-      }
-    }
-    draft.root = createMonitorLeaf(PHYSICAL_MONITOR_NODE_ID);
-    draft.selectedId = PHYSICAL_MONITOR_NODE_ID;
-  }
-  function commitMonitorDraft(draft, scr) {
-    const targetScr = scr || currentScreen();
-    const ss = getScreenState(targetScr);
-    if (!targetScr || !ss) return;
-    if (draft.removedVmIds.size > 0) {
-      ss.virtualMonitors = ss.virtualMonitors.filter((v) => !draft.removedVmIds.has(v.id));
-      if (ss.activeVirtualMonitorId && draft.removedVmIds.has(ss.activeVirtualMonitorId)) {
-        ss.activeVirtualMonitorId = null;
-      }
-      if (ss.lastVirtualMonitorId && draft.removedVmIds.has(ss.lastVirtualMonitorId)) {
-        ss.lastVirtualMonitorId = ss.virtualMonitors[0] ? ss.virtualMonitors[0].id : null;
-      }
-    }
-    let floatIdx = 0;
-    for (const fid of draft.floatedVmIds) {
-      const vm = ss.virtualMonitors.find((v) => v.id === fid);
-      if (vm) {
-        vm.box = nextDefaultVmBox(floatIdx++);
-      }
-    }
-    let finalRoot = draft.root;
-    let createdCount = 0;
-    let skippedCount = 0;
-    let resolvedSelectedId = draft.selectedId;
-    const draftLeaves = getLeafFrames(finalRoot);
-    for (const leaf of draftLeaves) {
-      if (!isDraftNewId(leaf.id)) continue;
-      const freeWs = findFirstFreeWorkspaceIndex(ss);
-      if (freeWs === null) {
-        finalRoot = removeLeafIdFromTree(finalRoot, leaf.id);
-        skippedCount++;
-        continue;
-      }
-      const oldDraftId = leaf.id;
-      const isPinned = draft.pinnedIds.has(oldDraftId);
-      const rawBoundWs = draft.boundWsById[oldDraftId];
-      const boundWs = rawBoundWs !== void 0 && rawBoundWs !== null && rawBoundWs !== freeWs ? rawBoundWs : null;
-      const draftPad = draft.pads[oldDraftId];
-      const num = ss.virtualMonitors.length + 1;
-      const vm = {
-        id: nextNodeId("VM"),
-        name: `VM${num}`,
-        wsIndex: freeWs,
-        visible: true,
-        box: nextDefaultVmBox(ss.virtualMonitors.length),
-        pinned: isPinned,
-        boundWsIndex: boundWs,
-        pad: draftPad ? { ...draftPad } : { top: 0, right: 0, bottom: 0, left: 0 }
-      };
-      if (isPinned) {
-        draft.pinnedIds.delete(oldDraftId);
-        draft.pinnedIds.add(vm.id);
-      }
-      if (boundWs !== null) {
-        draft.boundWsById[vm.id] = boundWs;
-        delete draft.boundWsById[oldDraftId];
-      }
-      if (draftPad) {
-        draft.pads[vm.id] = { ...draftPad };
-        delete draft.pads[oldDraftId];
-      }
-      ss.virtualMonitors.push(vm);
-      if (resolvedSelectedId === oldDraftId) {
-        resolvedSelectedId = vm.id;
-      }
-      leaf.id = vm.id;
-      createdCount++;
-    }
-    CONFIG.GAP = draft.gap;
-    const physPad = draft.pads[PHYSICAL_MONITOR_NODE_ID];
-    if (physPad) {
-      ss.physicalPad = { ...physPad };
-    }
-    for (const vm of ss.virtualMonitors) {
-      if (findFrameById(finalRoot, vm.id)) {
-        vm.pinned = draft.pinnedIds.has(vm.id);
-        const bws = draft.boundWsById[vm.id];
-        vm.boundWsIndex = bws !== void 0 && bws !== null && bws !== vm.wsIndex ? bws : null;
-      }
-      if (draft.pads[vm.id]) {
-        vm.pad = { ...draft.pads[vm.id] };
-      }
-    }
-    if (!finalRoot || finalRoot.type === "frame" && finalRoot.id === PHYSICAL_MONITOR_NODE_ID) {
-      ss.monitorTree = null;
-      ss.physicalBox = null;
-    } else {
-      ss.monitorTree = finalRoot;
-      syncMonitorBoxesFromTree(ss);
-    }
-    if (resolvedSelectedId === PHYSICAL_MONITOR_NODE_ID) {
-      ss.activeVirtualMonitorId = null;
-    } else {
-      const selVm = ss.virtualMonitors.find((v) => v.id === resolvedSelectedId && v.visible);
-      if (selVm) {
-        ss.activeVirtualMonitorId = selVm.id;
-        ss.lastVirtualMonitorId = selVm.id;
-      } else {
-        ss.activeVirtualMonitorId = null;
-      }
-    }
-    ss.scratchpad.focused = false;
-    invalidateAllWindowRects(ss);
-    applyLayout(targetScr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
-    const parts = ["Applied monitor layout"];
-    if (createdCount > 0) parts.push(`+${createdCount} VM`);
-    if (draft.removedVmIds.size > 0) parts.push(`-${draft.removedVmIds.size} VM`);
-    if (skippedCount > 0) parts.push(`${skippedCount} skipped (no free WS)`);
-    notifyToast(parts.join(" │ "), 1.6);
-  }
-
   // src/prompts.ts
   var activePromptKind = null;
   var promptSubModal = null;
@@ -7208,6 +7446,8 @@
     "pos <x%> <y%>            : Move overlapping VM box top-left (min 0, max 80)",
     "bind [ws#]               : Pin active VM visibility to host WS (default: current WS)",
     "unbind [name]            : Unbind VM from host WS (make Global again)",
+    "keybind [show|hide|toggle] [vm] <c-a-s-m-key> : Bind vim key to VM (default: toggle)",
+    "unkeybind [vm] [key]     : Remove one or all keybinds from VM",
     "hide [name]              : Hide active (or named) VM & park its workspace",
     "show [name]              : Show & focus hidden VM",
     "rm [name]                : Remove active (or named) VM",
@@ -7238,7 +7478,9 @@
           const boundTag = vm.boundWsIndex !== void 0 && vm.boundWsIndex !== null ? ` @WS${vm.boundWsIndex + 1}` : "";
           const activeHere = isVirtualMonitorActiveForCurrentWs(vm, ss);
           const status = !vm.visible ? "hidden" : !activeHere ? `bound @WS${(vm.boundWsIndex ?? 0) + 1}` : `${isFocused ? "focused" : "visible"} · ${Math.round(vm.box.w * 100)}×${Math.round(vm.box.h * 100)}% @ ${Math.round(vm.box.x * 100)},${Math.round(vm.box.y * 100)}%`;
-          const entry = `${marker} ${idx + 1} │ ${(pinTag + vm.name + boundTag).padEnd(14, " ")} (${wsName})  [${status}]`;
+          const kbSummary = formatVmKeybindsSummary(vm);
+          const kbPart = kbSummary ? `  ⌨ ${kbSummary}` : "";
+          const entry = `${marker} ${idx + 1} │ ${(pinTag + vm.name + boundTag).padEnd(14, " ")} (${wsName})  [${status}]${kbPart}`;
           if (!q || entry.toLowerCase().includes(q)) {
             lines.push(entry);
           }
@@ -7313,6 +7555,93 @@
             return;
           }
           setVirtualMonitorPosition(targetVm, nums[0], nums[1]);
+          return;
+        }
+        if (cmd === "keybind" || cmd === "kb") {
+          const args = parts.slice(1);
+          if (args.length === 0) {
+            notifyToast("Usage: keybind [show|hide|toggle] [vm] <key> (e.g. c-s-f8, a-a, m-m)", 1.9);
+            return;
+          }
+          const resolveDefaultVm = () => getFocusedVirtualMonitor(ss) || ss.virtualMonitors.find((v) => v.id === ss.lastVirtualMonitorId) || ss.virtualMonitors.find((v) => v.visible) || ss.virtualMonitors[0] || null;
+          const sub = args[0].toLowerCase();
+          if (sub === "clear" || sub === "rm" || sub === "del" || sub === "off") {
+            const restArgs = args.slice(1);
+            let targetVm2 = resolveDefaultVm();
+            let specToRemove;
+            if (restArgs.length >= 2) {
+              targetVm2 = findVirtualMonitorByQuery(ss, restArgs[0]);
+              specToRemove = restArgs[1];
+            } else if (restArgs.length === 1) {
+              const matchedVm = findVirtualMonitorByQuery(ss, restArgs[0]);
+              if (matchedVm) {
+                targetVm2 = matchedVm;
+              } else {
+                specToRemove = restArgs[0];
+              }
+            }
+            if (!targetVm2) {
+              notifyToast("No matching Virtual Monitor found", 1.4);
+              return;
+            }
+            clearVirtualMonitorKeybinds(targetVm2, specToRemove, scr);
+            return;
+          }
+          let action = "toggle";
+          let idx = 0;
+          if (sub === "show" || sub === "hide" || sub === "toggle") {
+            action = sub;
+            idx = 1;
+          }
+          const rem = args.slice(idx);
+          if (rem.length === 0) {
+            notifyToast(`Usage: keybind ${action} [vm] <key> (e.g. c-s-f8, a-a, m-m)`, 1.8);
+            return;
+          }
+          let targetVm = resolveDefaultVm();
+          let rawSpec = "";
+          if (rem.length === 1) {
+            rawSpec = rem[0];
+          } else {
+            const vmFirst = findVirtualMonitorByQuery(ss, rem[0]);
+            if (vmFirst) {
+              targetVm = vmFirst;
+              rawSpec = rem[1];
+            } else if (parseVimKeySpec(rem[0])) {
+              rawSpec = rem[0];
+              targetVm = findVirtualMonitorByQuery(ss, rem.slice(1).join(" "));
+            } else {
+              notifyToast(`No Virtual Monitor matching "${rem[0]}"`, 1.5);
+              return;
+            }
+          }
+          if (!targetVm) {
+            notifyToast("No Virtual Monitor available to bind key", 1.4);
+            return;
+          }
+          setVirtualMonitorKeybind(targetVm, action, rawSpec, scr);
+          return;
+        }
+        if (cmd === "unkeybind" || cmd === "unkb") {
+          const args = parts.slice(1);
+          let targetVm = getFocusedVirtualMonitor(ss) || ss.virtualMonitors.find((v) => v.id === ss.lastVirtualMonitorId) || ss.virtualMonitors.find((v) => v.keybinds && v.keybinds.length > 0) || ss.virtualMonitors[0] || null;
+          let specToRemove;
+          if (args.length >= 2) {
+            targetVm = findVirtualMonitorByQuery(ss, args[0]);
+            specToRemove = args[1];
+          } else if (args.length === 1) {
+            const matchedVm = findVirtualMonitorByQuery(ss, args[0]);
+            if (matchedVm) {
+              targetVm = matchedVm;
+            } else {
+              specToRemove = args[0];
+            }
+          }
+          if (!targetVm) {
+            notifyToast("No matching Virtual Monitor found", 1.4);
+            return;
+          }
+          clearVirtualMonitorKeybinds(targetVm, specToRemove, scr);
           return;
         }
         if (cmd === "bind") {
@@ -7866,6 +8195,7 @@
       } catch (e) {
       }
     }
+    syncVirtualMonitorKeybindings(false);
   }
   function togglePauseWindowManagement() {
     STATE.wmPaused = !STATE.wmPaused;

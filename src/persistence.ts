@@ -18,6 +18,7 @@ import {
   nowMs,
 } from './state';
 import { findNodeById, getLeafFrames, normalizeFrameTabsAndScroll } from './tree';
+import { syncVirtualMonitorKeybindings } from './virtualMonitors';
 import {
   attachWindowToFrame,
   detachWindowEverywhere,
@@ -204,6 +205,23 @@ function applySavedVirtualMonitorsToScreenState(ss: ScreenState, savedScreen: Sa
       svm.boundWsIndex !== wsIdx
         ? svm.boundWsIndex
         : null;
+    const restoredKeybinds = Array.isArray(svm.keybinds)
+      ? svm.keybinds
+          .filter(
+            (kb) =>
+              kb &&
+              (kb.action === 'toggle' || kb.action === 'show' || kb.action === 'hide') &&
+              typeof kb.key === 'string' &&
+              Array.isArray(kb.mods) &&
+              typeof kb.spec === 'string'
+          )
+          .map((kb) => ({
+            action: kb.action,
+            key: kb.key,
+            mods: [...kb.mods],
+            spec: kb.spec,
+          }))
+      : [];
     restoredVms.push({
       id: svm.id || nextNodeId('VM'),
       name: (svm.name && svm.name.trim()) || `VM${i + 1}`,
@@ -220,10 +238,12 @@ function applySavedVirtualMonitorsToScreenState(ss: ScreenState, savedScreen: Sa
             left: Math.max(0, Number(svm.pad.left) || 0),
           }
         : { top: 0, right: 0, bottom: 0, left: 0 },
+      keybinds: restoredKeybinds,
     });
   }
 
   ss.virtualMonitors = restoredVms;
+  syncVirtualMonitorKeybindings();
   ss.physicalBox = clampSavedBox(savedScreen.physicalBox);
   if (savedScreen.physicalPad && typeof savedScreen.physicalPad === 'object') {
     ss.physicalPad = {
@@ -399,6 +419,7 @@ export function saveCurrentLayout(): boolean {
       boundWsIndex:
         vm.boundWsIndex !== undefined && vm.boundWsIndex !== null ? vm.boundWsIndex : null,
       pad: vm.pad ? { ...vm.pad } : { top: 0, right: 0, bottom: 0, left: 0 },
+      keybinds: vm.keybinds ? vm.keybinds.map((kb) => ({ ...kb, mods: [...kb.mods] })) : [],
     }));
     totalVms += savedVms.length;
     serializedScreens[sid] = {
@@ -438,8 +459,11 @@ export function saveCurrentLayout(): boolean {
     return false;
   }
 
-  // Unified save: also snapshot window-to-frame assignments for F6/F7 restore
-  saveWindowAssignments(true);
+  // Unified save: defer window-to-frame snapshot slightly so two back-to-back Storage.set()
+  // calls never race inside Phoenix's PHStorage background NSJSONSerialization pass.
+  Timer.after(0.25, () => {
+    saveWindowAssignments(true);
+  });
 
   const ss = scr ? getScreenState(scr) : null;
   const ws = ss ? getActiveWorkspace(ss) : null;

@@ -49,7 +49,7 @@ A **`herbstluftwm`-first (with optional NotionWM mode) manual tiling, tabbed, sc
 
 ### 2. Virtual Monitors (VMs) & HUD Monitor Layout Designer (`CTRL + META + F8`)
 - **Strict 1-to-1 Monitor-to-Workspace Ownership**: Physical monitor and every Virtual Monitor each own a distinct workspace (no mirroring), rendered with strict bottom-to-top z-order layering (`bringToFront`).
-- **VM Menu (`META + F8`)**: Live-filtering sub-panel below the prompt (`Enter`/`Tab` toggles Physical↔last VM, `cr [name]`, `<name/#>/physical`, `size <w%> [h%]` 20–100, `pos <x%> <y%>` 0–80, `bind [ws#]`, `unbind`, `hide`, `show`, `rm`, `<#>:Name` / `rename`, `restore`).
+- **VM Menu (`META + F8`)**: Live-filtering sub-panel below the prompt (`Enter`/`Tab` toggles Physical↔last VM, `cr [name]`, `<name/#>/physical`, `size <w%> [h%]` 20–100, `pos <x%> <y%>` 0–80, `bind [ws#]`, `unbind`, `keybind [show|hide|toggle] [vm] <c-a-s-m-key>`, `unkeybind [vm] [key]`, `hide`, `show`, `rm`, `<#>:Name` / `rename`, `restore`).
 - **Virtualize / Dock (`ALTMETA + F8`)**: Promotes the current physical workspace into a VM, or docks a VM back to the physical monitor.
 - **Monitor Layout Designer (`CTRL + META + F8`)**:
   - Oversized centered `64 × 18` **draft-only** HUD that mutates no real windows/VMs until **`Enter`** (**`Esc`** cancels).

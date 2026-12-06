@@ -272,14 +272,18 @@ export function renderPersistentHUD(screen?: Screen): void {
       const pin = vm.pinned ? '📌' : '';
       const tagBind =
         vm.boundWsIndex !== undefined && vm.boundWsIndex !== null ? ` @WS${vm.boundWsIndex + 1}` : '';
+      const kbStr =
+        vm.keybinds && vm.keybinds.length > 0
+          ? ` ⌨ ${vm.keybinds.map((k) => `${k.action}:${k.spec}`).join(', ')}`
+          : '';
       const isActiveHere = isVirtualMonitorActiveForCurrentWs(vm, ss);
       const isVmFocused = Boolean(focusedVm && focusedVm.id === vm.id && (!sp.visible || !sp.focused));
       if (!vm.visible) {
-        lines.push(` ▫ ${pin}${vm.name}${tagBind} (${vmWsLabel}) [hidden]`);
+        lines.push(` ▫ ${pin}${vm.name}${tagBind} (${vmWsLabel}) [hidden]${kbStr}`);
       } else if (!isActiveHere) {
-        lines.push(` ▫ ${pin}${vm.name}${tagBind} (${vmWsLabel}) [bound]`);
+        lines.push(` ▫ ${pin}${vm.name}${tagBind} (${vmWsLabel}) [bound]${kbStr}`);
       } else {
-        lines.push(`${isVmFocused ? '▶' : ' '}▣ ${pin}${vm.name}${tagBind} (${vmWsLabel})`);
+        lines.push(`${isVmFocused ? '▶' : ' '}▣ ${pin}${vm.name}${tagBind} (${vmWsLabel})${kbStr}`);
         if (vmWs) {
           lines.push(formatTreeDiagram(vmWs.root, isVmFocused ? vmWs.activeFrameId : null, '  '));
         }

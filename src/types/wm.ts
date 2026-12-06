@@ -59,6 +59,15 @@ export interface MonitorPadding {
   left: number;
 }
 
+export type VmKeybindAction = 'toggle' | 'show' | 'hide';
+
+export interface VmKeybind {
+  action: VmKeybindAction;
+  key: string;
+  mods: ModifierKey[];
+  spec: string;
+}
+
 export interface VirtualMonitor {
   id: string;
   name: string;
@@ -68,6 +77,7 @@ export interface VirtualMonitor {
   pinned?: boolean;
   boundWsIndex?: number | null;
   pad?: MonitorPadding;
+  keybinds?: VmKeybind[];
 }
 
 export type PrevSpaceTarget =
@@ -257,6 +267,7 @@ export interface SavedVirtualMonitor {
   pinned?: boolean;
   boundWsIndex?: number | null;
   pad?: MonitorPadding;
+  keybinds?: VmKeybind[];
 }
 
 export interface SavedScreen {
