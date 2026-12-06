@@ -542,6 +542,60 @@
     }
     return null;
   }
+  function findNativeTabGroupOwnerHash(win) {
+    if (!win) return null;
+    try {
+      const app = win.app();
+      const pid = app ? app.processIdentifier() : null;
+      const newRect = win.frame();
+      if (!pid || !newRect || newRect.width < 80 || newRect.height < 40) return null;
+      let visibleAppWins = null;
+      try {
+        visibleAppWins = app.windows({ visible: true }) || null;
+      } catch (e) {
+      }
+      for (const hStr of Object.keys(STATE.windows)) {
+        const h = Number(hStr);
+        if (STATE.parked.has(h) || STATE.fullScreenWinHashes.has(h)) continue;
+        const meta = STATE.windows[h];
+        if (!meta || !meta.win || meta.pid !== pid) continue;
+        try {
+          if (win.isEqual(meta.win)) return h;
+          const oldLive = meta.win.frame();
+          const oldApplied = meta.lastAppliedRect;
+          const sameLive = Boolean(oldLive && rectAlmostEqual(oldLive, newRect, 6));
+          const sameApplied = Boolean(oldApplied && rectAlmostEqual(oldApplied, newRect, 6));
+          if (sameLive || sameApplied) {
+            return h;
+          }
+          if (visibleAppWins && !visibleAppWins.some((vw) => {
+            try {
+              return vw.isEqual(meta.win);
+            } catch (e) {
+              return false;
+            }
+          }) && (oldLive && rectAlmostEqual(oldLive, newRect, 14) || oldApplied && rectAlmostEqual(oldApplied, newRect, 14))) {
+            return h;
+          }
+        } catch (e) {
+        }
+      }
+    } catch (e) {
+    }
+    return null;
+  }
+  function adoptNativeTabIntoExistingEntry(existingHash, win) {
+    const meta = STATE.windows[existingHash];
+    if (!meta || !win) return false;
+    try {
+      meta.win = win;
+      meta.rawTitle = (win.title() || "").trim();
+      meta.title = safeWindowTitle(win);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
   function registerWindow(win) {
     if (!win) return null;
     try {
@@ -728,7 +782,7 @@
           const mwRect = mw.frame();
           if (!curRect || !mwRect || !rectAlmostEqual(curRect, mwRect, 12)) continue;
           const mwHash = findExistingRegisteredHash(mw);
-          if (mwHash && frame.tabs.includes(mwHash)) {
+          if (mwHash && mwHash !== h && frame.tabs.includes(mwHash)) {
             if (activePid && meta.pid === activePid) {
               const mwIdx = frame.tabs.indexOf(mwHash);
               if (frame.activeTab !== mwIdx) {
@@ -1307,8 +1361,18 @@
     if (STATE.parked.has(h)) return;
     const meta = STATE.windows[h];
     if (!meta || !meta.win) return;
-    const win = meta.win;
+    let win = meta.win;
     try {
+      const app = win.app();
+      const mw = app ? app.mainWindow() : null;
+      if (mw && !mw.isEqual(win)) {
+        const curRect = meta.lastAppliedRect || win.frame();
+        const mwRect = mw.frame();
+        if (curRect && mwRect && rectAlmostEqual(curRect, mwRect, 12)) {
+          meta.win = mw;
+          win = mw;
+        }
+      }
       if (CONFIG.HIDE_STRATEGY === "minimize") {
         if (!win.isMinimized()) win.minimize();
         STATE.parked.add(h);
@@ -3731,6 +3795,13 @@
     if (STATE.wmPaused || !win) return false;
     const opts = options || {};
     if (!isManageableWindow(win, Boolean(opts.allowUntitled))) return false;
+    const tabOwnerHash = findNativeTabGroupOwnerHash(win);
+    if (tabOwnerHash && !findExistingRegisteredHash(win)) {
+      adoptNativeTabIntoExistingEntry(tabOwnerHash, win);
+      renderPersistentHUD();
+      renderFrameTabBars();
+      return true;
+    }
     const h = registerWindow(win);
     if (!h) return false;
     const existingLoc = findWindowLocation(h);
@@ -3788,6 +3859,27 @@
     } catch (e) {
     }
     if (!h) return;
+    const closingMeta = STATE.windows[h];
+    if (closingMeta && closingMeta.pid) {
+      try {
+        const app = App.all().find((a) => a.processIdentifier() === closingMeta.pid);
+        const survivor = app ? app.mainWindow() : null;
+        if (survivor && !survivor.isEqual(win) && survivor.isVisible()) {
+          const survHash = findExistingRegisteredHash(survivor);
+          if (!survHash || survHash === h) {
+            const prevRect = closingMeta.lastAppliedRect;
+            const survRect = survivor.frame();
+            if (!prevRect || !survRect || Math.abs(prevRect.x - survRect.x) <= 12 && Math.abs(prevRect.y - survRect.y) <= 12 && Math.abs(prevRect.width - survRect.width) <= 12 && Math.abs(prevRect.height - survRect.height) <= 12) {
+              adoptNativeTabIntoExistingEntry(h, survivor);
+              renderPersistentHUD();
+              renderFrameTabBars();
+              return;
+            }
+          }
+        }
+      } catch (e) {
+      }
+    }
     const loc = findWindowLocation(h);
     detachWindowEverywhere(h);
     STATE.tagged.delete(h);
@@ -4016,7 +4108,12 @@
     Event.on("windowDidFocus", (win) => {
       if (STATE.wmPaused || isEventGuarded() || !win) return;
       if (!isManageableWindow(win, false)) return;
-      const h = registerWindow(win);
+      const existingDirect = findExistingRegisteredHash(win);
+      const tabOwnerHash = existingDirect ? null : findNativeTabGroupOwnerHash(win);
+      if (tabOwnerHash) {
+        adoptNativeTabIntoExistingEntry(tabOwnerHash, win);
+      }
+      const h = tabOwnerHash || registerWindow(win);
       if (!h) return;
       const ctx = getActiveTreeContext();
       const isExplicitlyArmed = Boolean(

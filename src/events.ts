@@ -15,9 +15,11 @@ import {
 } from './state';
 import { findFrameById, getLeafFrames, normalizeFrameTabsAndScroll } from './tree';
 import {
+  adoptNativeTabIntoExistingEntry,
   attachWindowToFrame,
   detachWindowEverywhere,
   findExistingRegisteredHash,
+  findNativeTabGroupOwnerHash,
   findWindowLocation,
   isManageableWindow,
   registerWindow,
@@ -196,6 +198,17 @@ export function routeWindowToActiveSplit(win: Window | null | undefined, options
   if (STATE.wmPaused || !win) return false;
   const opts = options || {};
   if (!isManageableWindow(win, Boolean(opts.allowUntitled))) return false;
+
+  // If this is a new native macOS tab (Cmd+T in Ghostty/Finder/Safari) inside an already-tracked
+  // NSWindowTabGroup, adopt it into the existing window entry instead of creating a phantom tile!
+  const tabOwnerHash = findNativeTabGroupOwnerHash(win);
+  if (tabOwnerHash && !findExistingRegisteredHash(win)) {
+    adoptNativeTabIntoExistingEntry(tabOwnerHash, win);
+    renderPersistentHUD();
+    renderFrameTabBars();
+    return true;
+  }
+
   const h = registerWindow(win);
   if (!h) return false;
 
@@ -262,6 +275,37 @@ export function handleClosedWindow(win: Window | null | undefined): void {
     h = findExistingRegisteredHash(win) || Number(win.hash());
   } catch (e) {}
   if (!h) return;
+
+  // If the closed window was a single native macOS tab (Cmd+W) and another tab of the same
+  // NSWindowTabGroup is still open at the same frame, swap meta.win to that surviving tab
+  // instead of removing the tile from the workspace!
+  const closingMeta = STATE.windows[h];
+  if (closingMeta && closingMeta.pid) {
+    try {
+      const app = App.all().find((a) => a.processIdentifier() === closingMeta.pid);
+      const survivor = app ? app.mainWindow() : null;
+      if (survivor && !survivor.isEqual(win) && survivor.isVisible()) {
+        const survHash = findExistingRegisteredHash(survivor);
+        if (!survHash || survHash === h) {
+          const prevRect = closingMeta.lastAppliedRect;
+          const survRect = survivor.frame();
+          if (
+            !prevRect ||
+            !survRect ||
+            (Math.abs(prevRect.x - survRect.x) <= 12 &&
+              Math.abs(prevRect.y - survRect.y) <= 12 &&
+              Math.abs(prevRect.width - survRect.width) <= 12 &&
+              Math.abs(prevRect.height - survRect.height) <= 12)
+          ) {
+            adoptNativeTabIntoExistingEntry(h, survivor);
+            renderPersistentHUD();
+            renderFrameTabBars();
+            return;
+          }
+        }
+      }
+    } catch (e) {}
+  }
 
   const loc = findWindowLocation(h);
   detachWindowEverywhere(h);
@@ -518,7 +562,15 @@ export function registerEvents(): void {
   Event.on('windowDidFocus', (win: Window) => {
     if (STATE.wmPaused || isEventGuarded() || !win) return;
     if (!isManageableWindow(win, false)) return;
-    const h = registerWindow(win);
+
+    // If user switched native macOS tabs (e.g. Cmd+1..9 in Ghostty/Finder), update the existing
+    // tracked entry in-place instead of registering a duplicate window.
+    const existingDirect = findExistingRegisteredHash(win);
+    const tabOwnerHash = existingDirect ? null : findNativeTabGroupOwnerHash(win);
+    if (tabOwnerHash) {
+      adoptNativeTabIntoExistingEntry(tabOwnerHash, win);
+    }
+    const h = tabOwnerHash || registerWindow(win);
     if (!h) return;
 
     const ctx = getActiveTreeContext();

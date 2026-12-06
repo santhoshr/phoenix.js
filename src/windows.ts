@@ -80,6 +80,76 @@ export function findExistingRegisteredHash(win: Window | null | undefined): numb
   return null;
 }
 
+/**
+ * Detects if `win` is a native macOS tab (NSWindowTabGroup sibling, e.g. Cmd+T in Ghostty/Finder)
+ * belonging to an already-tracked window: same PID, non-parked, and exact same frame
+ * (within 6px on x, y, width, height). Real Cmd+N windows open at default/cascaded geometry,
+ * whereas native macOS tabs share the exact NSWindowTabGroup frame pixel-for-pixel.
+ */
+export function findNativeTabGroupOwnerHash(win: Window | null | undefined): number | null {
+  if (!win) return null;
+  try {
+    const app = win.app();
+    const pid = app ? app.processIdentifier() : null;
+    const newRect = win.frame();
+    if (!pid || !newRect || newRect.width < 80 || newRect.height < 40) return null;
+
+    let visibleAppWins: Window[] | null = null;
+    try {
+      visibleAppWins = app.windows({ visible: true }) || null;
+    } catch (e) {}
+
+    for (const hStr of Object.keys(STATE.windows)) {
+      const h = Number(hStr);
+      if (STATE.parked.has(h) || STATE.fullScreenWinHashes.has(h)) continue;
+      const meta = STATE.windows[h];
+      if (!meta || !meta.win || meta.pid !== pid) continue;
+      try {
+        if (win.isEqual(meta.win)) return h;
+        const oldLive = meta.win.frame();
+        const oldApplied = meta.lastAppliedRect;
+        const sameLive = Boolean(oldLive && rectAlmostEqual(oldLive, newRect, 6));
+        const sameApplied = Boolean(oldApplied && rectAlmostEqual(oldApplied, newRect, 6));
+        if (sameLive || sameApplied) {
+          return h;
+        }
+        // Also catch tab-group switches where the old tab handle disappeared from visibleAppWins
+        if (
+          visibleAppWins &&
+          !visibleAppWins.some((vw) => {
+            try {
+              return vw.isEqual(meta.win);
+            } catch (e) {
+              return false;
+            }
+          }) &&
+          ((oldLive && rectAlmostEqual(oldLive, newRect, 14)) ||
+            (oldApplied && rectAlmostEqual(oldApplied, newRect, 14)))
+        ) {
+          return h;
+        }
+      } catch (e) {}
+    }
+  } catch (e) {}
+  return null;
+}
+
+/**
+ * Updates an existing tracked NSWindowTabGroup entry in-place to point to its newly active native tab.
+ */
+export function adoptNativeTabIntoExistingEntry(existingHash: number, win: Window): boolean {
+  const meta = STATE.windows[existingHash];
+  if (!meta || !win) return false;
+  try {
+    meta.win = win;
+    meta.rawTitle = (win.title() || '').trim();
+    meta.title = safeWindowTitle(win);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
 export function registerWindow(win: Window | null | undefined): number | null {
   if (!win) return null;
   try {
@@ -299,7 +369,7 @@ export function syncNativeTabsInFrames(frames: FrameNode[]): void {
 
         // `mw` is the currently selected native tab in the same NSWindowTabGroup!
         const mwHash = findExistingRegisteredHash(mw);
-        if (mwHash && frame.tabs.includes(mwHash)) {
+        if (mwHash && mwHash !== h && frame.tabs.includes(mwHash)) {
           // ONLY update frame.activeTab when this PID owns the frame's currently active tab!
           // Otherwise an inactive app (e.g. Finder) in the same frame would steal activeTab!
           if (activePid && meta.pid === activePid) {
@@ -310,7 +380,8 @@ export function syncNativeTabsInFrames(frames: FrameNode[]): void {
             }
           }
         } else if (!mw.isEqual(meta.win)) {
-          // Replace the stale tab AXWindow handle with the currently active native tab
+          // Always refresh meta.win to the currently active native tab handle (even when mwHash === h!)
+          // so parkWindow / setFrame never operates on a stale inactive NSWindowTabGroup handle.
           meta.win = mw;
           meta.rawTitle = (mw.title() || '').trim();
           meta.title = safeWindowTitle(mw);

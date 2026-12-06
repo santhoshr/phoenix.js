@@ -130,8 +130,21 @@ export function parkWindow(winHash: number, screen?: Screen): void {
   if (STATE.parked.has(h)) return;
   const meta = STATE.windows[h];
   if (!meta || !meta.win) return;
-  const win = meta.win;
+  let win = meta.win;
   try {
+    // For multi-tabbed apps (NSWindowTabGroup), macOS ignores setTopLeft on an inactive tab handle.
+    // Refresh `meta.win` to `app.mainWindow()` if it shares the same frame before parking.
+    const app = win.app();
+    const mw = app ? app.mainWindow() : null;
+    if (mw && !mw.isEqual(win)) {
+      const curRect = meta.lastAppliedRect || win.frame();
+      const mwRect = mw.frame();
+      if (curRect && mwRect && rectAlmostEqual(curRect, mwRect, 12)) {
+        meta.win = mw;
+        win = mw;
+      }
+    }
+
     if (CONFIG.HIDE_STRATEGY === 'minimize') {
       if (!win.isMinimized()) win.minimize();
       STATE.parked.add(h);
