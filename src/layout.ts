@@ -21,6 +21,110 @@ import {
 } from './tree';
 import type { ApplyFrameOptions, ApplyLayoutOptions, FrameNode, WorkspaceState } from './types/wm';
 
+let pendingFocusAssertTimer: number | null = null;
+let pendingFocusAssertHash: number | null = null;
+
+function focusWindowReliably(win: Window): void {
+  try {
+    const app = win.app();
+    if (app) {
+      let curPid = 0;
+      let targetPid = 0;
+      try {
+        const curApp = App.focused();
+        curPid = curApp ? curApp.processIdentifier() : 0;
+        targetPid = app.processIdentifier();
+      } catch (e) {}
+      // On macOS, win.focus() (AXMain) can return true without switching the frontmost
+      // NSRunningApplication away from Finder/another app. Always activate the owning app
+      // first when switching across PIDs (skipped for same-PID to preserve native tab groups).
+      if (!curPid || !targetPid || curPid !== targetPid) {
+        try {
+          app.activate();
+        } catch (e) {}
+      }
+    }
+    win.focus();
+    win.raise();
+  } catch (e) {}
+}
+
+function scheduleFinalFocusAssert(winHash: number | null): void {
+  if (pendingFocusAssertTimer !== null) {
+    Timer.off(pendingFocusAssertTimer);
+    pendingFocusAssertTimer = null;
+  }
+  pendingFocusAssertHash = winHash;
+  if (!winHash) return;
+
+  // On macOS, cross-process AppKit activation is asynchronous: when applyLayout raises
+  // multiple apps in one pass, a slower app (e.g. Electron/Chrome) raised earlier can finish
+  // activating 20-50ms later and steal focus from the true active window. Re-asserting focus
+  // once after 65ms guarantees the intended window always wins keyboard focus.
+  pendingFocusAssertTimer = Timer.after(0.065, () => {
+    pendingFocusAssertTimer = null;
+    const h = pendingFocusAssertHash;
+    pendingFocusAssertHash = null;
+    if (!h || STATE.wmPaused || STATE.isApplyingLayout || STATE.promptModal || STATE.helpOpen || STATE.monitorLayoutMode) {
+      return;
+    }
+    if (STATE.parked.has(h)) return;
+    const meta = STATE.windows[h];
+    if (!meta || !meta.win) return;
+    setEventGuard(180);
+    focusWindowReliably(meta.win);
+  });
+}
+
+function getWorkspacePreferredFocusHash(ws: WorkspaceState, screenId: string): number | null {
+  const activeFrame = findFrameById(ws.root, ws.activeFrameId);
+  let tiledHash: number | null = null;
+  if (activeFrame && activeFrame.tabs.length > 0) {
+    normalizeFrameTabsAndScroll(activeFrame);
+    const candidate = activeFrame.tabs[activeFrame.activeTab];
+    if (candidate && STATE.windows[candidate]?.win) {
+      tiledHash = candidate;
+    }
+  }
+  if (!tiledHash) {
+    for (const f of getLeafFrames(ws.root)) {
+      normalizeFrameTabsAndScroll(f);
+      if (f.tabs.length > 0 && STATE.windows[f.tabs[f.activeTab]]?.win) {
+        ws.activeFrameId = f.id;
+        tiledHash = f.tabs[f.activeTab];
+        break;
+      }
+    }
+  }
+
+  // Also check if a client-floating window (STATE.floating) belonging to this workspace
+  // was focused MORE recently than the workspace's active tiled window.
+  let bestFloatHash: number | null = null;
+  let bestFloatRank = Infinity;
+  for (const fh of STATE.floating) {
+    const meta = STATE.windows[fh];
+    if (!meta || !meta.win) continue;
+    const lp = meta.lastPlacement;
+    if (lp && !lp.isScratchpad && (!lp.screenId || lp.screenId === screenId) && lp.wsIndex === ws.index) {
+      const rank = STATE.focusHistory.indexOf(fh);
+      if (rank !== -1 && rank < bestFloatRank) {
+        bestFloatRank = rank;
+        bestFloatHash = fh;
+      }
+    }
+  }
+
+  if (bestFloatHash !== null) {
+    if (tiledHash === null) return bestFloatHash;
+    const tiledRank = STATE.focusHistory.indexOf(tiledHash);
+    if (tiledRank === -1 || bestFloatRank < tiledRank) {
+      return bestFloatHash;
+    }
+  }
+
+  return tiledHash;
+}
+
 export function parkWindow(winHash: number, screen?: Screen): void {
   const h = Number(winHash);
   if (STATE.parked.has(h)) return;
@@ -262,20 +366,8 @@ export function applyFrameTabsGeometry(
     if (opts.focusActive) {
       recordWindowFocus(activeHash);
     }
-    try {
-      let focused = Boolean(activeMeta.win.focus());
-      if (!focused) {
-        const app = activeMeta.win.app();
-        if (app) {
-          focused = Boolean(app.focus()) || Boolean(app.activate());
-        }
-        if (focused) {
-          activeMeta.win.focus();
-        }
-      }
-    } catch (e) {}
-  }
-  if (opts.raiseActive || opts.focusActive || opts.bringToFront || anyMovedOrUnparked) {
+    focusWindowReliably(activeMeta.win);
+  } else if (opts.raiseActive || anyMovedOrUnparked) {
     try {
       activeMeta.win.raise();
     } catch (e) {}
@@ -301,12 +393,6 @@ function layoutWorkspaceInBounds(
   if (!workspaceHasAnyWindow(ws)) return;
 
   if (ws.floating) {
-    const activeWsFrame = findFrameById(ws.root, ws.activeFrameId);
-    const activeWinHash =
-      activeWsFrame && activeWsFrame.tabs.length > 0
-        ? activeWsFrame.tabs[activeWsFrame.activeTab]
-        : null;
-
     let cascadeIdx = 0;
     const allWsHashes: number[] = [];
     for (const f of wsFrames) {
@@ -314,6 +400,18 @@ function layoutWorkspaceInBounds(
       for (const h of f.tabs) {
         if (!allWsHashes.includes(h)) allWsHashes.push(h);
       }
+    }
+
+    const activeWsFrame = findFrameById(ws.root, ws.activeFrameId);
+    let activeWinHash: number | null =
+      activeWsFrame && activeWsFrame.tabs.length > 0
+        ? activeWsFrame.tabs[activeWsFrame.activeTab]
+        : null;
+    if (!activeWinHash || !STATE.windows[activeWinHash]?.win) {
+      activeWinHash =
+        STATE.focusHistory.find((h) => allWsHashes.includes(h) && Boolean(STATE.windows[h]?.win)) ||
+        allWsHashes[0] ||
+        null;
     }
 
     const placeFloatingWsWin = (h: number, isActive: boolean) => {
@@ -578,6 +676,33 @@ export function applyLayout(screen?: Screen, options?: ApplyLayoutOptions): void
             meta.win.raise();
           } catch (e) {}
         }
+      }
+    }
+
+    // 5. Final focus guarantee: resolve the exact last-focused window (tiled, workspace-floating,
+    //    or client-floating) for the active monitor/Scratchpad, focus it last, and schedule a 65ms
+    //    re-assert so slower apps raised earlier in this pass cannot asynchronously steal focus.
+    if (opts.focusActive) {
+      let finalFocusHash: number | null = null;
+      if (spFocused) {
+        const spFrame = findFrameById(sp.root, sp.activeFrameId);
+        if (spFrame && spFrame.tabs.length > 0) {
+          normalizeFrameTabsAndScroll(spFrame);
+          finalFocusHash = spFrame.tabs[spFrame.activeTab] || null;
+        }
+      } else {
+        const activeWs = focusedVm ? ss.workspaces[focusedVm.wsIndex] : physWs;
+        if (activeWs) {
+          finalFocusHash = getWorkspacePreferredFocusHash(activeWs, ss.screenId);
+        }
+      }
+
+      if (finalFocusHash && STATE.windows[finalFocusHash]?.win && !STATE.parked.has(finalFocusHash)) {
+        recordWindowFocus(finalFocusHash);
+        focusWindowReliably(STATE.windows[finalFocusHash].win);
+        scheduleFinalFocusAssert(finalFocusHash);
+      } else {
+        scheduleFinalFocusAssert(null);
       }
     }
   } finally {

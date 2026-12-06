@@ -1,5 +1,5 @@
 import { CONFIG } from './config';
-import { STATE, getVisibleWorkspaceIndices } from './state';
+import { STATE, getVisibleWorkspaceIndices, recordWindowFocus } from './state';
 import { getLeafFrames, normalizeFrameTabsAndScroll, rectAlmostEqual } from './tree';
 import type { FrameNode, WindowLocation } from './types/wm';
 
@@ -278,6 +278,10 @@ export function detachWindowEverywhere(winHash: number): void {
 export function syncNativeTabsInFrames(frames: FrameNode[]): void {
   const checkedPids = new Set<number>();
   for (const frame of frames) {
+    const activeHash =
+      frame.tabs.length > 0 ? frame.tabs[Math.min(frame.activeTab, frame.tabs.length - 1)] : null;
+    const activePid = activeHash && STATE.windows[activeHash] ? STATE.windows[activeHash].pid : null;
+
     for (let i = 0; i < frame.tabs.length; i++) {
       const h = frame.tabs[i];
       const meta = STATE.windows[h];
@@ -296,10 +300,14 @@ export function syncNativeTabsInFrames(frames: FrameNode[]): void {
         // `mw` is the currently selected native tab in the same NSWindowTabGroup!
         const mwHash = findExistingRegisteredHash(mw);
         if (mwHash && frame.tabs.includes(mwHash)) {
-          const mwIdx = frame.tabs.indexOf(mwHash);
-          if (frame.activeTab !== mwIdx) {
-            frame.activeTab = mwIdx;
-            normalizeFrameTabsAndScroll(frame);
+          // ONLY update frame.activeTab when this PID owns the frame's currently active tab!
+          // Otherwise an inactive app (e.g. Finder) in the same frame would steal activeTab!
+          if (activePid && meta.pid === activePid) {
+            const mwIdx = frame.tabs.indexOf(mwHash);
+            if (frame.activeTab !== mwIdx) {
+              frame.activeTab = mwIdx;
+              normalizeFrameTabsAndScroll(frame);
+            }
           }
         } else if (!mw.isEqual(meta.win)) {
           // Replace the stale tab AXWindow handle with the currently active native tab
@@ -319,17 +327,23 @@ export function syncActiveTabFromFocusedWindow(): void {
     const h = findExistingRegisteredHash(fw);
     if (h) {
       const loc = findWindowLocation(h);
-      if (loc && loc.type !== 'floating') {
+      if (loc && loc.type === 'floating') {
+        recordWindowFocus(h);
+        return;
+      }
+      if (loc) {
         if (loc.type === 'scratchpad') {
           if (loc.screenState.scratchpad.visible) {
             loc.screenState.scratchpad.activeFrameId = loc.frame.id;
             loc.frame.activeTab = loc.tabIndex;
             normalizeFrameTabsAndScroll(loc.frame);
+            recordWindowFocus(h);
           }
         } else if (getVisibleWorkspaceIndices(loc.screenState).has(loc.workspace.index)) {
           loc.workspace.activeFrameId = loc.frame.id;
           loc.frame.activeTab = loc.tabIndex;
           normalizeFrameTabsAndScroll(loc.frame);
+          recordWindowFocus(h);
         }
         return;
       }
@@ -359,7 +373,7 @@ export function syncActiveTabFromFocusedWindow(): void {
           } else if (
             loc &&
             loc.type === 'workspace' &&
-            loc.workspace.index === loc.screenState.activeWsIndex
+            getVisibleWorkspaceIndices(loc.screenState).has(loc.workspace.index)
           ) {
             loc.workspace.activeFrameId = loc.frame.id;
             loc.frame.activeTab = loc.tabIndex;

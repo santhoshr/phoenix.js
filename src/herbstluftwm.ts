@@ -872,6 +872,28 @@ export function hlwmTogglePseudotile(): void {
     return;
   }
 
+  // Ensure the workspace/scratchpad activeFrameId & activeTab point directly to this window
+  // so applyLayout(..., { focusActive: true }) always keeps focus on the pseudotiled window.
+  const loc = findWindowLocation(h);
+  if (loc && loc.type === 'scratchpad') {
+    loc.screenState.scratchpad.focused = true;
+    loc.screenState.scratchpad.activeFrameId = loc.frame.id;
+    loc.frame.activeTab = loc.tabIndex;
+    normalizeFrameTabsAndScroll(loc.frame);
+  } else if (loc && loc.type === 'workspace') {
+    const vm = loc.screenState.virtualMonitors.find((v) => v.visible && v.wsIndex === loc.workspace.index);
+    loc.screenState.scratchpad.focused = false;
+    if (vm) {
+      loc.screenState.activeVirtualMonitorId = vm.id;
+      loc.screenState.lastVirtualMonitorId = vm.id;
+    } else if (loc.workspace.index === loc.screenState.activeWsIndex) {
+      loc.screenState.activeVirtualMonitorId = null;
+    }
+    loc.workspace.activeFrameId = loc.frame.id;
+    loc.frame.activeTab = loc.tabIndex;
+    normalizeFrameTabsAndScroll(loc.frame);
+  }
+
   const meta = STATE.windows[h];
   // Collect sibling native tabs in the same NSWindowTabGroup (same PID + same live frame)
   const siblingTabHashes: number[] = [h];

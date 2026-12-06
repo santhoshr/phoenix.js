@@ -711,6 +711,8 @@
   function syncNativeTabsInFrames(frames) {
     const checkedPids = /* @__PURE__ */ new Set();
     for (const frame of frames) {
+      const activeHash = frame.tabs.length > 0 ? frame.tabs[Math.min(frame.activeTab, frame.tabs.length - 1)] : null;
+      const activePid = activeHash && STATE.windows[activeHash] ? STATE.windows[activeHash].pid : null;
       for (let i = 0; i < frame.tabs.length; i++) {
         const h = frame.tabs[i];
         const meta = STATE.windows[h];
@@ -727,10 +729,12 @@
           if (!curRect || !mwRect || !rectAlmostEqual(curRect, mwRect, 12)) continue;
           const mwHash = findExistingRegisteredHash(mw);
           if (mwHash && frame.tabs.includes(mwHash)) {
-            const mwIdx = frame.tabs.indexOf(mwHash);
-            if (frame.activeTab !== mwIdx) {
-              frame.activeTab = mwIdx;
-              normalizeFrameTabsAndScroll(frame);
+            if (activePid && meta.pid === activePid) {
+              const mwIdx = frame.tabs.indexOf(mwHash);
+              if (frame.activeTab !== mwIdx) {
+                frame.activeTab = mwIdx;
+                normalizeFrameTabsAndScroll(frame);
+              }
             }
           } else if (!mw.isEqual(meta.win)) {
             meta.win = mw;
@@ -749,17 +753,23 @@
       const h = findExistingRegisteredHash(fw);
       if (h) {
         const loc = findWindowLocation(h);
-        if (loc && loc.type !== "floating") {
+        if (loc && loc.type === "floating") {
+          recordWindowFocus(h);
+          return;
+        }
+        if (loc) {
           if (loc.type === "scratchpad") {
             if (loc.screenState.scratchpad.visible) {
               loc.screenState.scratchpad.activeFrameId = loc.frame.id;
               loc.frame.activeTab = loc.tabIndex;
               normalizeFrameTabsAndScroll(loc.frame);
+              recordWindowFocus(h);
             }
           } else if (getVisibleWorkspaceIndices(loc.screenState).has(loc.workspace.index)) {
             loc.workspace.activeFrameId = loc.frame.id;
             loc.frame.activeTab = loc.tabIndex;
             normalizeFrameTabsAndScroll(loc.frame);
+            recordWindowFocus(h);
           }
           return;
         }
@@ -782,7 +792,7 @@
               loc.screenState.scratchpad.activeFrameId = loc.frame.id;
               loc.frame.activeTab = loc.tabIndex;
               normalizeFrameTabsAndScroll(loc.frame);
-            } else if (loc && loc.type === "workspace" && loc.workspace.index === loc.screenState.activeWsIndex) {
+            } else if (loc && loc.type === "workspace" && getVisibleWorkspaceIndices(loc.screenState).has(loc.workspace.index)) {
               loc.workspace.activeFrameId = loc.frame.id;
               loc.frame.activeTab = loc.tabIndex;
               normalizeFrameTabsAndScroll(loc.frame);
@@ -1202,6 +1212,96 @@
   }
 
   // src/layout.ts
+  var pendingFocusAssertTimer = null;
+  var pendingFocusAssertHash = null;
+  function focusWindowReliably(win) {
+    try {
+      const app = win.app();
+      if (app) {
+        let curPid = 0;
+        let targetPid = 0;
+        try {
+          const curApp = App.focused();
+          curPid = curApp ? curApp.processIdentifier() : 0;
+          targetPid = app.processIdentifier();
+        } catch (e) {
+        }
+        if (!curPid || !targetPid || curPid !== targetPid) {
+          try {
+            app.activate();
+          } catch (e) {
+          }
+        }
+      }
+      win.focus();
+      win.raise();
+    } catch (e) {
+    }
+  }
+  function scheduleFinalFocusAssert(winHash) {
+    if (pendingFocusAssertTimer !== null) {
+      Timer.off(pendingFocusAssertTimer);
+      pendingFocusAssertTimer = null;
+    }
+    pendingFocusAssertHash = winHash;
+    if (!winHash) return;
+    pendingFocusAssertTimer = Timer.after(0.065, () => {
+      pendingFocusAssertTimer = null;
+      const h = pendingFocusAssertHash;
+      pendingFocusAssertHash = null;
+      if (!h || STATE.wmPaused || STATE.isApplyingLayout || STATE.promptModal || STATE.helpOpen || STATE.monitorLayoutMode) {
+        return;
+      }
+      if (STATE.parked.has(h)) return;
+      const meta = STATE.windows[h];
+      if (!meta || !meta.win) return;
+      setEventGuard(180);
+      focusWindowReliably(meta.win);
+    });
+  }
+  function getWorkspacePreferredFocusHash(ws, screenId) {
+    const activeFrame = findFrameById(ws.root, ws.activeFrameId);
+    let tiledHash = null;
+    if (activeFrame && activeFrame.tabs.length > 0) {
+      normalizeFrameTabsAndScroll(activeFrame);
+      const candidate = activeFrame.tabs[activeFrame.activeTab];
+      if (candidate && STATE.windows[candidate]?.win) {
+        tiledHash = candidate;
+      }
+    }
+    if (!tiledHash) {
+      for (const f of getLeafFrames(ws.root)) {
+        normalizeFrameTabsAndScroll(f);
+        if (f.tabs.length > 0 && STATE.windows[f.tabs[f.activeTab]]?.win) {
+          ws.activeFrameId = f.id;
+          tiledHash = f.tabs[f.activeTab];
+          break;
+        }
+      }
+    }
+    let bestFloatHash = null;
+    let bestFloatRank = Infinity;
+    for (const fh of STATE.floating) {
+      const meta = STATE.windows[fh];
+      if (!meta || !meta.win) continue;
+      const lp = meta.lastPlacement;
+      if (lp && !lp.isScratchpad && (!lp.screenId || lp.screenId === screenId) && lp.wsIndex === ws.index) {
+        const rank = STATE.focusHistory.indexOf(fh);
+        if (rank !== -1 && rank < bestFloatRank) {
+          bestFloatRank = rank;
+          bestFloatHash = fh;
+        }
+      }
+    }
+    if (bestFloatHash !== null) {
+      if (tiledHash === null) return bestFloatHash;
+      const tiledRank = STATE.focusHistory.indexOf(tiledHash);
+      if (tiledRank === -1 || bestFloatRank < tiledRank) {
+        return bestFloatHash;
+      }
+    }
+    return tiledHash;
+  }
   function parkWindow(winHash, screen) {
     const h = Number(winHash);
     if (STATE.parked.has(h)) return;
@@ -1387,21 +1487,8 @@
       if (opts.focusActive) {
         recordWindowFocus(activeHash);
       }
-      try {
-        let focused = Boolean(activeMeta.win.focus());
-        if (!focused) {
-          const app = activeMeta.win.app();
-          if (app) {
-            focused = Boolean(app.focus()) || Boolean(app.activate());
-          }
-          if (focused) {
-            activeMeta.win.focus();
-          }
-        }
-      } catch (e) {
-      }
-    }
-    if (opts.raiseActive || opts.focusActive || opts.bringToFront || anyMovedOrUnparked) {
+      focusWindowReliably(activeMeta.win);
+    } else if (opts.raiseActive || anyMovedOrUnparked) {
       try {
         activeMeta.win.raise();
       } catch (e) {
@@ -1419,8 +1506,6 @@
     }
     if (!workspaceHasAnyWindow(ws)) return;
     if (ws.floating) {
-      const activeWsFrame2 = findFrameById(ws.root, ws.activeFrameId);
-      const activeWinHash = activeWsFrame2 && activeWsFrame2.tabs.length > 0 ? activeWsFrame2.tabs[activeWsFrame2.activeTab] : null;
       let cascadeIdx = 0;
       const allWsHashes = [];
       for (const f of wsFrames) {
@@ -1428,6 +1513,11 @@
         for (const h of f.tabs) {
           if (!allWsHashes.includes(h)) allWsHashes.push(h);
         }
+      }
+      const activeWsFrame2 = findFrameById(ws.root, ws.activeFrameId);
+      let activeWinHash = activeWsFrame2 && activeWsFrame2.tabs.length > 0 ? activeWsFrame2.tabs[activeWsFrame2.activeTab] : null;
+      if (!activeWinHash || !STATE.windows[activeWinHash]?.win) {
+        activeWinHash = STATE.focusHistory.find((h) => allWsHashes.includes(h) && Boolean(STATE.windows[h]?.win)) || allWsHashes[0] || null;
       }
       const placeFloatingWsWin = (h, isActive) => {
         const meta = STATE.windows[h];
@@ -1657,6 +1747,28 @@
             } catch (e) {
             }
           }
+        }
+      }
+      if (opts.focusActive) {
+        let finalFocusHash = null;
+        if (spFocused) {
+          const spFrame = findFrameById(sp.root, sp.activeFrameId);
+          if (spFrame && spFrame.tabs.length > 0) {
+            normalizeFrameTabsAndScroll(spFrame);
+            finalFocusHash = spFrame.tabs[spFrame.activeTab] || null;
+          }
+        } else {
+          const activeWs = focusedVm ? ss.workspaces[focusedVm.wsIndex] : physWs;
+          if (activeWs) {
+            finalFocusHash = getWorkspacePreferredFocusHash(activeWs, ss.screenId);
+          }
+        }
+        if (finalFocusHash && STATE.windows[finalFocusHash]?.win && !STATE.parked.has(finalFocusHash)) {
+          recordWindowFocus(finalFocusHash);
+          focusWindowReliably(STATE.windows[finalFocusHash].win);
+          scheduleFinalFocusAssert(finalFocusHash);
+        } else {
+          scheduleFinalFocusAssert(null);
         }
       }
     } finally {
@@ -5052,6 +5164,25 @@
     if (STATE.floating.has(h)) {
       notifyToast("Window is floating (tile it first to pseudotile)", 1.3);
       return;
+    }
+    const loc = findWindowLocation(h);
+    if (loc && loc.type === "scratchpad") {
+      loc.screenState.scratchpad.focused = true;
+      loc.screenState.scratchpad.activeFrameId = loc.frame.id;
+      loc.frame.activeTab = loc.tabIndex;
+      normalizeFrameTabsAndScroll(loc.frame);
+    } else if (loc && loc.type === "workspace") {
+      const vm = loc.screenState.virtualMonitors.find((v) => v.visible && v.wsIndex === loc.workspace.index);
+      loc.screenState.scratchpad.focused = false;
+      if (vm) {
+        loc.screenState.activeVirtualMonitorId = vm.id;
+        loc.screenState.lastVirtualMonitorId = vm.id;
+      } else if (loc.workspace.index === loc.screenState.activeWsIndex) {
+        loc.screenState.activeVirtualMonitorId = null;
+      }
+      loc.workspace.activeFrameId = loc.frame.id;
+      loc.frame.activeTab = loc.tabIndex;
+      normalizeFrameTabsAndScroll(loc.frame);
     }
     const meta = STATE.windows[h];
     const siblingTabHashes = [h];
