@@ -7,7 +7,12 @@ import { ALTMETA_LABEL, CONFIG, META_LABEL, OFFSCREEN_ORIGIN } from './config';
 import { unminimizeWindowByHash } from './herbstluftwm';
 import { notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
 import { applyLayout } from './layout';
-import { restoreSavedVirtualMonitors } from './persistence';
+import {
+  restoreAndLaunchWindowAssignments,
+  restoreSavedLayout,
+  restoreSavedVirtualMonitors,
+  restoreWindowAssignments,
+} from './persistence';
 import {
   STATE,
   currentScreen,
@@ -994,6 +999,111 @@ function clearHelpKeys(): void {
   STATE.helpKeys = [];
 }
 
+interface HelpPaletteCommand {
+  name: string;
+  aliases?: string[];
+  desc: string;
+  run: () => void;
+}
+
+const HELP_PALETTE_COMMANDS: HelpPaletteCommand[] = [
+  {
+    name: 'debug',
+    desc: 'Copy startup timing debug log to clipboard (pbcopy)',
+    run: () => {
+      const logText = STATE.startupDebugLog || '(No startup debug log captured yet)';
+      try {
+        Task.run('/bin/zsh', ['-c', 'printf %s "$1" | /usr/bin/pbcopy', '_', logText]);
+      } catch (e) {}
+      notifyToast('📋 Copied startup debug log to clipboard', 1.8);
+    },
+  },
+  {
+    name: 're',
+    aliases: ['restart', 'reload'],
+    desc: 'Reload Phoenix configuration (Phoenix.reload)',
+    run: () => {
+      notifyToast('⟳ Reloading Phoenix...', 1.5);
+      Timer.after(0.1, () => {
+        try {
+          Phoenix.reload();
+        } catch (e) {}
+      });
+    },
+  },
+  {
+    name: 'quit',
+    aliases: ['exit'],
+    desc: 'Quit Phoenix application',
+    run: () => {
+      try {
+        const app = App.get('Phoenix');
+        if (app) {
+          app.terminate({ force: false });
+          return;
+        }
+      } catch (e) {}
+      try {
+        Task.run('/usr/bin/killall', ['Phoenix']);
+      } catch (e) {}
+    },
+  },
+  {
+    name: 'rl',
+    aliases: ['restore-layout'],
+    desc: 'Restore saved layouts only (workspaces, splits, floating)',
+    run: () => {
+      restoreSavedLayout(false);
+    },
+  },
+  {
+    name: 'rv',
+    aliases: ['restore-vms', 'restore-vm'],
+    desc: 'Restore saved Virtual Monitors & monitor layout',
+    run: () => {
+      restoreSavedVirtualMonitors();
+    },
+  },
+  {
+    name: 'rf',
+    aliases: ['restore-frames', 'restore-frames-to-apps'],
+    desc: 'Restore / place currently open apps into saved frames',
+    run: () => {
+      restoreWindowAssignments(false);
+    },
+  },
+  {
+    name: 'r',
+    aliases: ['ra', 'restore-all'],
+    desc: 'Restore ALL (layouts + VMs + launch & place apps)',
+    run: () => {
+      restoreSavedLayout(true);
+      restoreAndLaunchWindowAssignments(false);
+    },
+  },
+];
+
+let helpCommandMode = false;
+
+function findHelpPaletteCommand(query: string): HelpPaletteCommand | null {
+  const q = query.trim().toLowerCase();
+  if (!q) return null;
+  return (
+    HELP_PALETTE_COMMANDS.find(
+      (c) => c.name === q || (c.aliases && c.aliases.includes(q))
+    ) || null
+  );
+}
+
+function filterHelpPaletteCommands(query: string): HelpPaletteCommand[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return HELP_PALETTE_COMMANDS;
+  return HELP_PALETTE_COMMANDS.filter((c) => {
+    const hay = `${c.name} ${(c.aliases || []).join(' ')} ${c.desc}`.toLowerCase();
+    return hay.includes(q);
+  });
+}
+
 function bindHelpKeys(includeSearchTriggers: boolean): void {
   clearHelpKeys();
   const bindTemp = (key: string, mods: ModifierKey[], fn: () => void) => {
@@ -1002,8 +1112,9 @@ function bindHelpKeys(includeSearchTriggers: boolean): void {
   };
   bindTemp('escape', [], () => closeHelpOverlay());
   if (includeSearchTriggers) {
-    bindTemp('/', [], () => openHelpSearchInput());
-    bindTemp('/', ['shift'], () => openHelpSearchInput());
+    bindTemp('/', [], () => openHelpSearchInput(false));
+    bindTemp('/', ['shift'], () => openHelpSearchInput(false));
+    bindTemp('space', [], () => openHelpSearchInput(true));
   }
 }
 
@@ -1031,20 +1142,37 @@ function renderHelpOverlay(filterQuery?: string): void {
     STATE.helpFilter = String(filterQuery || '');
   }
 
+  const isCmdMode = helpCommandMode || STATE.helpFilter.startsWith(' ');
+  const cmdQuery = (helpCommandMode ? STATE.helpFilter : STATE.helpFilter.slice(1)).trim().toLowerCase();
+  const isDebugCmd = isCmdMode && cmdQuery === 'debug';
   const allLines = activeHelpLines();
-  const matched = filterHelpLines(STATE.helpFilter);
+  const matched = isCmdMode ? [] : filterHelpLines(STATE.helpFilter);
+  const matchedCmds = isCmdMode ? filterHelpPaletteCommands(cmdQuery) : [];
   const hasFilter = STATE.helpFilter.trim().length > 0;
   const wmTitle = STATE.wmMode === 'herbstluftwm' ? 'herbstluftwm' : 'NotionWM';
-  const header = hasFilter
+  const header = isDebugCmd
+    ? `─── ${wmTitle} Startup Debug (Press Enter to copy to clipboard) ───`
+    : isCmdMode
+    ? `─── ${wmTitle} Commands (<space>cmd) ───`
+    : hasFilter
     ? `─── ${wmTitle} Keybindings │ Filter: "${STATE.helpFilter.trim()}" (${matched.length}/${allLines.length}) ───`
     : `─── ${wmTitle} Keybindings (META = ${META_LABEL}, ALTMETA = ${ALTMETA_LABEL}) ───`;
-  const body =
-    matched.length > 0
-      ? matched
-      : [`  (No matching keybindings for "${STATE.helpFilter.trim()}")`];
-  const footer = STATE.helpSearching
-    ? '─── Type to filter  │  Enter: keep results  │  Esc: close ───'
-    : '─── Press / or ? to filter search  │  Esc: close ───';
+  const body = isDebugCmd
+    ? (STATE.startupDebugLog || '(No startup debug log captured yet)').split('\n')
+    : isCmdMode
+    ? matchedCmds.length > 0
+      ? matchedCmds.map((c) => `  <space>${c.name}`.padEnd(18, ' ') + `: ${c.desc}`)
+      : [`  (No command matching "${cmdQuery}")`]
+    : matched.length > 0
+    ? matched
+    : [`  (No matching keybindings for "${STATE.helpFilter.trim()}")`];
+  const footer = isDebugCmd
+    ? '─── Press Enter to copy debug log to clipboard  │  Esc: close ───'
+    : isCmdMode
+    ? '─── Type command + Enter to run  │  Esc: close ───'
+    : STATE.helpSearching
+    ? '─── Type to filter  │  Leading Space for commands  │  Enter: keep  │  Esc: close ───'
+    : '─── Press / or ? to filter  │  Space for commands  │  Esc: close ───';
 
   const text = [header].concat(body, [footer]).join('\n');
 
@@ -1091,6 +1219,7 @@ function renderHelpOverlay(filterQuery?: string): void {
 
 function closeHelpSearchInputOnly(): void {
   STATE.helpSearching = false;
+  helpCommandMode = false;
   if (STATE.helpSearchModal) {
     try {
       STATE.helpSearchModal.origin = OFFSCREEN_ORIGIN;
@@ -1100,11 +1229,16 @@ function closeHelpSearchInputOnly(): void {
   }
 }
 
-function openHelpSearchInput(): void {
+function openHelpSearchInput(asCommandMode = false): void {
   if (!STATE.helpOpen) return;
   closeHelpSearchInputOnly();
   STATE.helpSearching = true;
+  helpCommandMode = asCommandMode;
   bindHelpKeys(false);
+
+  if (asCommandMode) {
+    STATE.helpFilter = '';
+  }
 
   const scr = currentScreen();
   if (!scr) return;
@@ -1117,8 +1251,10 @@ function openHelpSearchInput(): void {
   m.animationDuration = 0;
   m.hasShadow = true;
   m.isInput = true;
-  m.inputPlaceholder = 'Filter help (e.g. split, scratchpad, tab, F5)... [Esc to close]';
-  if (STATE.helpFilter) {
+  m.inputPlaceholder = asCommandMode
+    ? 'Command (debug, re, quit, rl, rv, rf, r)... [Enter: run, Esc: close]'
+    : 'Filter help, or start with Space for commands (debug, re, quit, rl, rv, rf, r)...';
+  if (!asCommandMode && STATE.helpFilter) {
     m.text = STATE.helpFilter;
   }
   m.textDidChange = (value: string) => {
@@ -1127,7 +1263,25 @@ function openHelpSearchInput(): void {
   };
   m.textDidCommit = (value: string) => {
     if (!STATE.helpOpen) return;
-    STATE.helpFilter = String(value || '');
+    const rawVal = String(value || '');
+    if (helpCommandMode || rawVal.startsWith(' ')) {
+      const cmdQuery = (helpCommandMode ? rawVal : rawVal.slice(1)).trim();
+      const exact = findHelpPaletteCommand(cmdQuery);
+      const filtered = filterHelpPaletteCommands(cmdQuery);
+      const targetCmd = exact || (cmdQuery.length > 0 && filtered.length === 1 ? filtered[0] : null);
+      if (targetCmd) {
+        closeHelpOverlay();
+        targetCmd.run();
+        return;
+      }
+      notifyToast(
+        cmdQuery ? `Unknown command "${cmdQuery}"` : 'Type a command (debug, re, quit, rl, rv, rf, r)',
+        1.5
+      );
+      closeHelpOverlay();
+      return;
+    }
+    STATE.helpFilter = rawVal;
     closeHelpSearchInputOnly();
     if (STATE.helpOpen) {
       bindHelpKeys(true);

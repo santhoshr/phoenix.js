@@ -1,7 +1,5 @@
-import { getLayoutStorageKey } from './config';
 import { renderFrameTabBars, renderPersistentHUD } from './hud';
 import { applyLayout } from './layout';
-import { applySavedLayoutToScreen, findSavedScreenEntry } from './persistence';
 import {
   STATE,
   currentScreen,
@@ -30,30 +28,19 @@ import {
   recordFullScreenSpace,
   recordSpaceTransition,
 } from './workspaces';
-import type { FrameNode, RouteWindowOptions, SavedLayoutPayload } from './types/wm';
+import type { FrameNode, RouteWindowOptions } from './types/wm';
 
-export function syncExistingWindows(): void {
+export function syncExistingWindows(): string {
+  const t0 = Date.now();
   const allScreens = Screen.all();
   const curSpaceByScreen: Record<string, Space> = {};
   const fsSpaceByHash = new Map<number, Space>();
   const screenByFsHash = new Map<number, Screen>();
 
-  let savedLayout: SavedLayoutPayload | undefined;
-  if (typeof Storage !== 'undefined') {
-    try {
-      savedLayout = Storage.get<SavedLayoutPayload>(getLayoutStorageKey(STATE.wmMode));
-    } catch (e) {}
-  }
-
   for (let sIdx = 0; sIdx < allScreens.length; sIdx++) {
     const scr = allScreens[sIdx];
     const sid = scr.identifier();
     getScreenState(scr);
-
-    const savedScr = findSavedScreenEntry(savedLayout, scr, sIdx);
-    if (savedScr) {
-      applySavedLayoutToScreen(scr, savedScr);
-    }
 
     try {
       const curSp = scr.currentSpace();
@@ -80,19 +67,29 @@ export function syncExistingWindows(): void {
     if (focusedWin) focusedHash = Number(focusedWin.hash()) || 0;
   } catch (e) {}
 
+  const tScreensMs = Date.now() - t0;
+  const tApps0 = Date.now();
   let guiApps: App[] = [];
   try {
     guiApps = App.all().filter(isLikelyGuiApp);
   } catch (e) {}
+  const tAppListMs = Date.now() - tApps0;
 
   const byScreen: Record<string, { screen: Screen; wins: Window[] }> = {};
   const seenWinHashes = new Set<number>();
+  const appTimings: { name: string; ms: number; wins: number }[] = [];
 
   for (const app of guiApps) {
+    const tAppStart = Date.now();
+    let appName = '?';
+    try {
+      appName = app.name() || '?';
+    } catch (e) {}
     let wins: Window[] = [];
     try {
       wins = app.windows() || [];
     } catch (e) {
+      appTimings.push({ name: appName, ms: Date.now() - tAppStart, wins: -1 });
       continue;
     }
     for (const w of wins) {
@@ -160,7 +157,12 @@ export function syncExistingWindows(): void {
         byScreen[sid].wins.push(w);
       }
     }
+    const appMs = Date.now() - tAppStart;
+    if (appMs >= 10) {
+      appTimings.push({ name: appName, ms: appMs, wins: wins.length });
+    }
   }
+  const tScanAppsMs = Date.now() - tApps0;
 
   for (const sid of Object.keys(byScreen)) {
     const { screen, wins } = byScreen[sid];
@@ -185,9 +187,21 @@ export function syncExistingWindows(): void {
     ws.activeFrameId = firstFrame.id;
   }
 
+  const tApply0 = Date.now();
   for (const scr of allScreens) {
     applyLayout(scr, { forceResize: false, raiseAll: false, raiseActive: true, focusActive: false });
   }
+  const tApplyMs = Date.now() - tApply0;
+
+  appTimings.sort((a, b) => b.ms - a.ms);
+  const topSlow = appTimings
+    .slice(0, 8)
+    .map((a) => `${a.name}:${a.ms}ms(${a.wins}w)`)
+    .join(', ');
+  return [
+    `syncBreakdown: screens=${tScreensMs}ms, appList=${tAppListMs}ms (${guiApps.length} guiApps), scanApps=${tScanAppsMs}ms, applyLayout=${tApplyMs}ms`,
+    `slowApps(>=10ms): ${topSlow || 'none'}`,
+  ].join('\n');
 }
 
 /**

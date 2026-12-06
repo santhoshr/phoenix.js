@@ -99,6 +99,7 @@ export const STATE: WMState = {
   isApplyingLayout: false,
   ignoreEventsUntil: 0,
   restoreProgress: null,
+  startupDebugLog: '',
 };
 
 export function nowMs(): number {

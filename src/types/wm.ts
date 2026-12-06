@@ -359,4 +359,5 @@ export interface WMState {
   isApplyingLayout: boolean;
   ignoreEventsUntil: number;
   restoreProgress: RestoreProgressState | null;
+  startupDebugLog: string;
 }
