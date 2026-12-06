@@ -1034,6 +1034,7 @@
     if (STATE.resizeMode) modeBadges.push("⇄ RESIZE");
     if (STATE.monitorLayoutMode) modeBadges.push("◫ MONITOR-MODE");
     if (ws.floating) modeBadges.push("☁ FLOAT-WS");
+    if (sp.visible && sp.focused ? sp.zoomed : ws.zoomed) modeBadges.push("⤢ ZOOM");
     if (sp.visible) modeBadges.push(sp.focused ? "▣ SCRATCH*" : "▢ SCRATCH");
     for (const vm of ss.virtualMonitors) {
       const vmWsName = ss.workspaces[vm.wsIndex]?.name || `WS ${vm.wsIndex + 1}`;
@@ -1184,7 +1185,22 @@
         y: Math.round(unflippedY)
       };
     };
-    const renderTreeBars = (root, activeFrameId, bounds, isContainerFocused) => {
+    const renderTreeBars = (root, activeFrameId, bounds, isContainerFocused, isZoomed) => {
+      if (isZoomed) {
+        const activeFrame = findFrameById(root, activeFrameId);
+        if (activeFrame && activeFrame.tabs.length > 0) {
+          const gap = CONFIG.GAP;
+          const zoomRect = {
+            x: Math.round(bounds.x + gap),
+            y: Math.round(bounds.y + gap),
+            width: Math.max(200, Math.round(bounds.width - gap * 2)),
+            height: Math.max(140, Math.round(bounds.height - gap * 2))
+          };
+          const tabsViewport = formatFixedWidthTabs(activeFrame, CONFIG.BAR_VISIBLE_TABS);
+          placeBar(`${isContainerFocused ? "▶▓" : " ░"} ⤢ ${activeFrame.id} │ ${tabsViewport}`, zoomRect);
+          return;
+        }
+      }
       const rects = computeFrameRects(root, bounds, CONFIG.GAP);
       const frames = getLeafFrames(root);
       for (const f of frames) {
@@ -1240,7 +1256,7 @@
         ss.physicalBox ? boxToRect(svf, ss.physicalBox) : svf,
         ss.physicalPad
       );
-      renderTreeBars(physWs.root, physWs.activeFrameId, physBounds, !focusedVm && !spFocused);
+      renderTreeBars(physWs.root, physWs.activeFrameId, physBounds, !focusedVm && !spFocused, physWs.zoomed);
     }
     for (const vm of ss.virtualMonitors) {
       if (!vm.visible) continue;
@@ -1251,11 +1267,12 @@
         vmWs.root,
         vmWs.activeFrameId,
         applyMonitorPadding(boxToRect(svf, vm.box), vm.pad),
-        isVmFocused
+        isVmFocused,
+        vmWs.zoomed
       );
     }
     if (sp.visible) {
-      renderTreeBars(sp.root, sp.activeFrameId, boxToRect(svf, sp.box), spFocused);
+      renderTreeBars(sp.root, sp.activeFrameId, boxToRect(svf, sp.box), spFocused, sp.zoomed);
     }
     hideAllPooledFrameBars(slotIdx);
   }
@@ -1595,12 +1612,61 @@
     if (!ws) return false;
     return getLeafFrames(ws.root).some((f) => f.tabs.some((h) => Boolean(STATE.windows[h]?.win)));
   }
-  function layoutWorkspaceInBounds(ws, bounds, shouldFocusWs, bringLayerToFront, opts) {
+  function computeZoomRect(bounds) {
+    const gap = CONFIG.GAP;
+    return {
+      x: Math.round(bounds.x + gap),
+      y: Math.round(bounds.y + gap),
+      width: Math.max(200, Math.round(bounds.width - gap * 2)),
+      height: Math.max(140, Math.round(bounds.height - gap * 2))
+    };
+  }
+  function layoutZoomedContainer(root, activeFrameId, bounds, scr, shouldFocus, bringLayerToFront, opts) {
+    const activeFrame = findFrameById(root, activeFrameId);
+    if (!activeFrame) return false;
+    normalizeFrameTabsAndScroll(activeFrame);
+    if (activeFrame.tabs.length === 0) return false;
+    const activeHash = activeFrame.tabs[activeFrame.activeTab];
+    const activeMeta = STATE.windows[activeHash];
+    if (!activeMeta || !activeMeta.win) return false;
+    const allFrames = getLeafFrames(root);
+    for (const f of allFrames) {
+      for (const h of f.tabs) {
+        if (h === activeHash) continue;
+        parkWindow(h, scr);
+      }
+    }
+    const zoomRect = computeZoomRect(bounds);
+    const targetRect = STATE.shaded.has(activeHash) ? {
+      x: zoomRect.x,
+      y: zoomRect.y,
+      width: zoomRect.width,
+      height: CONFIG.SHADE_HEIGHT
+    } : zoomRect;
+    const wasParked = unparkWindow(activeHash);
+    const moved = applyWindowFrameIfNeeded(activeMeta, targetRect, Boolean(opts.forceResize), wasParked);
+    if (shouldFocus || bringLayerToFront) {
+      if (shouldFocus) {
+        recordWindowFocus(activeHash);
+      }
+      focusWindowReliably(activeMeta.win);
+    } else if (opts.raiseActive || moved) {
+      try {
+        activeMeta.win.raise();
+      } catch (e) {
+      }
+    }
+    return true;
+  }
+  function layoutWorkspaceInBounds(ws, bounds, scr, shouldFocusWs, bringLayerToFront, opts) {
     const wsFrames = getLeafFrames(ws.root);
     if (!findNodeById(ws.root, ws.activeFrameId) && wsFrames.length > 0) {
       ws.activeFrameId = wsFrames[0].id;
     }
-    if (!workspaceHasAnyWindow(ws)) return;
+    if (!workspaceHasAnyWindow(ws)) {
+      if (ws.zoomed) ws.zoomed = false;
+      return;
+    }
     if (ws.floating) {
       let cascadeIdx = 0;
       const allWsHashes = [];
@@ -1614,6 +1680,29 @@
       let activeWinHash = activeWsFrame2 && activeWsFrame2.tabs.length > 0 ? activeWsFrame2.tabs[activeWsFrame2.activeTab] : null;
       if (!activeWinHash || !STATE.windows[activeWinHash]?.win) {
         activeWinHash = STATE.focusHistory.find((h) => allWsHashes.includes(h) && Boolean(STATE.windows[h]?.win)) || allWsHashes[0] || null;
+      }
+      if (ws.zoomed && activeWinHash !== null && STATE.windows[activeWinHash]?.win) {
+        for (const h of allWsHashes) {
+          if (h === activeWinHash) continue;
+          parkWindow(h, scr);
+        }
+        const meta = STATE.windows[activeWinHash];
+        const zoomRect = computeZoomRect(bounds);
+        const targetRect = STATE.shaded.has(activeWinHash) ? { x: zoomRect.x, y: zoomRect.y, width: zoomRect.width, height: CONFIG.SHADE_HEIGHT } : zoomRect;
+        const wasParked = unparkWindow(activeWinHash);
+        const moved = applyWindowFrameIfNeeded(meta, targetRect, Boolean(opts.forceResize), wasParked);
+        if (shouldFocusWs || bringLayerToFront) {
+          if (shouldFocusWs) recordWindowFocus(activeWinHash);
+          focusWindowReliably(meta.win);
+        } else if (opts.raiseActive || moved) {
+          try {
+            meta.win.raise();
+          } catch (e) {
+          }
+        }
+        return;
+      } else if (ws.zoomed) {
+        ws.zoomed = false;
       }
       const placeFloatingWsWin = (h, isActive) => {
         const meta = STATE.windows[h];
@@ -1674,6 +1763,12 @@
         placeFloatingWsWin(activeWinHash, true);
       }
       return;
+    }
+    if (ws.zoomed) {
+      if (layoutZoomedContainer(ws.root, ws.activeFrameId, bounds, scr, shouldFocusWs, bringLayerToFront, opts)) {
+        return;
+      }
+      ws.zoomed = false;
     }
     const wsRects = computeFrameRects(ws.root, bounds, CONFIG.GAP);
     for (const f of wsFrames) {
@@ -1741,7 +1836,7 @@
       didRestackLayers = shouldRestackAll || shouldRaiseFocusedLayer;
       if (focusedVm) {
         if (physWs) {
-          layoutWorkspaceInBounds(physWs, physBounds, false, shouldRestackAll, {
+          layoutWorkspaceInBounds(physWs, physBounds, scr, false, shouldRestackAll, {
             ...opts,
             raiseActive: false
           });
@@ -1750,7 +1845,7 @@
           if (vm.id === focusedVm.id) continue;
           const vmWs = ss.workspaces[vm.wsIndex];
           if (!vmWs) continue;
-          layoutWorkspaceInBounds(vmWs, applyMonitorPadding(boxToRect(svf, vm.box), vm.pad), false, shouldRestackAll, {
+          layoutWorkspaceInBounds(vmWs, applyMonitorPadding(boxToRect(svf, vm.box), vm.pad), scr, false, shouldRestackAll, {
             ...opts,
             raiseActive: false
           });
@@ -1760,6 +1855,7 @@
           layoutWorkspaceInBounds(
             focusedVmWs,
             applyMonitorPadding(boxToRect(svf, focusedVm.box), focusedVm.pad),
+            scr,
             Boolean(opts.focusActive) && !spFocused,
             shouldRaiseFocusedLayer && !spFocused,
             opts
@@ -1769,7 +1865,7 @@
         for (const vm of visibleVms) {
           const vmWs = ss.workspaces[vm.wsIndex];
           if (!vmWs) continue;
-          layoutWorkspaceInBounds(vmWs, applyMonitorPadding(boxToRect(svf, vm.box), vm.pad), false, shouldRestackAll, {
+          layoutWorkspaceInBounds(vmWs, applyMonitorPadding(boxToRect(svf, vm.box), vm.pad), scr, false, shouldRestackAll, {
             ...opts,
             raiseActive: false
           });
@@ -1778,6 +1874,7 @@
           layoutWorkspaceInBounds(
             physWs,
             physBounds,
+            scr,
             Boolean(opts.focusActive) && !spFocused,
             shouldRaiseFocusedLayer && !spFocused,
             opts
@@ -1789,27 +1886,39 @@
       }
       if (sp.visible) {
         const spBounds = boxToRect(svf, sp.box);
-        const spRects = computeFrameRects(sp.root, spBounds, CONFIG.GAP);
         const bringSpToFront = spFocused && Boolean(opts.focusActive) && spHasWindow;
-        for (const f of spFrames) {
-          if (f.id === sp.activeFrameId) continue;
-          const effRect = getEffectiveFrameRect(f, spRects[f.id], spBounds, CONFIG.GAP);
-          applyFrameTabsGeometry(f, effRect, {
-            forceResize: opts.forceResize,
-            raiseActive: bringSpToFront,
-            bringToFront: bringSpToFront,
-            focusActive: false
-          });
-        }
-        const activeSpFrame = findFrameById(sp.root, sp.activeFrameId);
-        if (activeSpFrame) {
-          const effRect = getEffectiveFrameRect(activeSpFrame, spRects[activeSpFrame.id], spBounds, CONFIG.GAP);
-          applyFrameTabsGeometry(activeSpFrame, effRect, {
-            forceResize: opts.forceResize,
-            raiseActive: bringSpToFront || spFocused,
-            bringToFront: bringSpToFront,
-            focusActive: Boolean(opts.focusActive) && spFocused
-          });
+        const spZoomHandled = Boolean(sp.zoomed) && layoutZoomedContainer(
+          sp.root,
+          sp.activeFrameId,
+          spBounds,
+          scr,
+          Boolean(opts.focusActive) && spFocused,
+          bringSpToFront,
+          opts
+        );
+        if (!spZoomHandled) {
+          if (sp.zoomed) sp.zoomed = false;
+          const spRects = computeFrameRects(sp.root, spBounds, CONFIG.GAP);
+          for (const f of spFrames) {
+            if (f.id === sp.activeFrameId) continue;
+            const effRect = getEffectiveFrameRect(f, spRects[f.id], spBounds, CONFIG.GAP);
+            applyFrameTabsGeometry(f, effRect, {
+              forceResize: opts.forceResize,
+              raiseActive: bringSpToFront,
+              bringToFront: bringSpToFront,
+              focusActive: false
+            });
+          }
+          const activeSpFrame = findFrameById(sp.root, sp.activeFrameId);
+          if (activeSpFrame) {
+            const effRect = getEffectiveFrameRect(activeSpFrame, spRects[activeSpFrame.id], spBounds, CONFIG.GAP);
+            applyFrameTabsGeometry(activeSpFrame, effRect, {
+              forceResize: opts.forceResize,
+              raiseActive: bringSpToFront || spFocused,
+              bringToFront: bringSpToFront,
+              focusActive: Boolean(opts.focusActive) && spFocused
+            });
+          }
         }
       } else {
         for (const f of spFrames) {
@@ -3163,6 +3272,11 @@
   // src/actions.ts
   function splitActiveFrame(dir) {
     const ctx = getActiveTreeContext();
+    if (ctx.isScratchpad) {
+      ctx.screenState.scratchpad.zoomed = false;
+    } else if (ctx.workspace) {
+      ctx.workspace.zoomed = false;
+    }
     const target = findFrameById(ctx.root, ctx.activeFrameId);
     if (!target) return;
     const firstFrame = createFrameNode(ctx.isScratchpad ? "SP" : "F");
@@ -3194,6 +3308,11 @@
   }
   function destroyActiveFrame() {
     const ctx = getActiveTreeContext();
+    if (ctx.isScratchpad) {
+      ctx.screenState.scratchpad.zoomed = false;
+    } else if (ctx.workspace) {
+      ctx.workspace.zoomed = false;
+    }
     const targetId = ctx.activeFrameId;
     const parent = findParentOfNode(ctx.root, targetId, null);
     if (!parent) {
@@ -3578,8 +3697,16 @@
     applyLayout(ctx.screen, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
     notifyToast(`Frame ${frame.id} layout: ${next}`, 1);
   }
+  function clearContextZoom(ctx) {
+    if (ctx.isScratchpad) {
+      if (ctx.screenState.scratchpad.zoomed) ctx.screenState.scratchpad.zoomed = false;
+    } else if (ctx.workspace && ctx.workspace.zoomed) {
+      ctx.workspace.zoomed = false;
+    }
+  }
   function hlwmSplitExplode() {
     const ctx = getActiveTreeContext();
+    clearContextZoom(ctx);
     const target = findFrameById(ctx.root, ctx.activeFrameId);
     if (!target) return;
     normalizeFrameTabsAndScroll(target);
@@ -4091,6 +4218,7 @@
     if (!frame) return;
     const innerIdx = findNeighborTabIndexInFrame(frame, dir);
     if (innerIdx !== null) {
+      clearContextZoom(ctx);
       switchTabInActiveFrame(innerIdx, false);
       return;
     }
@@ -4098,6 +4226,7 @@
     const rects = computeFrameRects(ctx.root, ctx.bounds, CONFIG.GAP);
     const neighbor = findNeighborFrameInDirection(frames, rects, frame.id, dir);
     if (!neighbor) return;
+    clearContextZoom(ctx);
     const currentWin = Window.focused() || getActiveContextWindow();
     const originWinHash = currentWin ? registerWindow(currentWin) : null;
     if (originWinHash) recordWindowFocus(originWinHash);
@@ -4122,6 +4251,7 @@
     if (!frame || frame.tabs.length === 0) return;
     const innerIdx = findNeighborTabIndexInFrame(frame, dir);
     if (innerIdx !== null) {
+      clearContextZoom(ctx);
       const cur = frame.activeTab;
       const tmp = frame.tabs[cur];
       frame.tabs[cur] = frame.tabs[innerIdx];
@@ -4141,6 +4271,7 @@
     const activeHash = frame.tabs[frame.activeTab];
     const meta = STATE.windows[activeHash];
     if (!meta || !meta.win) return;
+    clearContextZoom(ctx);
     attachWindowToFrame(meta.win, neighbor);
     ctx.activeFrameId = neighbor.id;
     normalizeFrameTabsAndScroll(frame);
@@ -4478,6 +4609,56 @@
       }
     }
     notifyToast("No minimized windows in current workspace", 1.3);
+  }
+  function hlwmToggleWorkspaceZoom() {
+    const ctx = getActiveTreeContext();
+    const focused = Window.focused();
+    const focusedHash = focused ? registerWindow(focused) : null;
+    if (focusedHash && STATE.floating.has(focusedHash)) {
+      notifyToast("Window is floating (unfloat with Ctrl+META+F to zoom)", 1.4);
+      return;
+    }
+    const targetContainer = ctx.isScratchpad ? ctx.screenState.scratchpad : ctx.workspace;
+    if (!targetContainer) return;
+    const containerLabel = ctx.isScratchpad ? "Scratchpad" : ctx.workspace.name;
+    if (targetContainer.zoomed) {
+      targetContainer.zoomed = false;
+      for (const f of getLeafFrames(ctx.root)) {
+        for (const h of f.tabs) {
+          if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+        }
+      }
+      applyLayout(ctx.screen, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+      notifyToast(`⤢ Zoom OFF: ${containerLabel}`, 1.1);
+      return;
+    }
+    const activeFrame = findFrameById(ctx.root, ctx.activeFrameId);
+    if (activeFrame) normalizeFrameTabsAndScroll(activeFrame);
+    let activeHash = activeFrame && activeFrame.tabs.length > 0 ? activeFrame.tabs[activeFrame.activeTab] : null;
+    if (!activeHash && !ctx.isScratchpad && ctx.workspace?.floating) {
+      const allWsHashes = getLeafFrames(ctx.root).reduce((acc, f) => acc.concat(f.tabs), []);
+      activeHash = STATE.focusHistory.find((h) => allWsHashes.includes(h) && Boolean(STATE.windows[h]?.win)) || allWsHashes[0] || null;
+    }
+    if (!activeHash || !STATE.windows[activeHash]?.win) {
+      notifyToast("No active window to zoom", 1.1);
+      return;
+    }
+    if (!ctx.isScratchpad && ctx.workspace?.floating) {
+      const meta = STATE.windows[activeHash];
+      if (meta && meta.win && !STATE.parked.has(activeHash)) {
+        try {
+          const live = meta.win.frame();
+          if (live && live.width >= 100 && live.height >= 60) {
+            meta.floatRect = { ...live };
+          }
+        } catch (e) {
+        }
+      }
+    }
+    targetContainer.zoomed = true;
+    if (STATE.windows[activeHash]) STATE.windows[activeHash].lastAppliedRect = null;
+    applyLayout(ctx.screen, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+    notifyToast(`⤢ Zoom ON: ${getWindowShortName(activeHash).slice(0, 22)}`, 1.1);
   }
 
   // src/persistence.ts
@@ -7069,7 +7250,8 @@
     "META+Space             : Cycle frame layout (vertical -> horizontal -> max -> grid)",
     "META+Tab / ALTMETA+Tab : Cycle all windows forward / backward in current workspace",
     "META+C / ALTMETA+C     : Cycle windows in active frame / Close focused window",
-    "META+F / ALTMETA+F     : Toggle native full-screen / Toggle floating window",
+    "META+F / ALTMETA+F     : Toggle tmux-style Workspace Zoom / Toggle native full-screen",
+    "CTRL+META+F            : Toggle client window floating ↔ tiled",
     "META+P                 : Toggle pseudotile (keep preferred size centered inside tile)",
     "META+S / ALTMETA+Space : Toggle Scratchpad / Move focused window into or out of Scratchpad",
     "ALTMETA+S              : Toggle workspace/tag floating mode (independent floating layout)",
@@ -7887,6 +8069,7 @@ ${pct}${padLine}`;
       const newSpRoot = createDefaultScratchpadTree();
       sp.root = newSpRoot;
       sp.activeFrameId = newSpRoot.id;
+      sp.zoomed = false;
       sp.box = { x: 0.14, y: 0.14, w: 0.72, h: 0.72 };
       allSpHashes.forEach((h) => {
         if (!newSpRoot.tabs.includes(h)) newSpRoot.tabs.push(h);
@@ -7898,6 +8081,7 @@ ${pct}${padLine}`;
       return;
     }
     const ws = getActiveWorkspace(ss);
+    ws.zoomed = false;
     const allHashes = getLeafFrames(ws.root).reduce((acc, f) => acc.concat(f.tabs), []);
     if (STATE.wmMode === "herbstluftwm") {
       const singleFrame = createFrameNode("F");
@@ -7937,6 +8121,7 @@ ${pct}${padLine}`;
       const ss = getScreenState(scr);
       if (!ss) continue;
       for (const ws of ss.workspaces) {
+        ws.zoomed = false;
         const allHashes = getLeafFrames(ws.root).reduce((acc, f) => acc.concat(f.tabs), []);
         const newRoot = createDefaultWorkspaceTree();
         ws.root = newRoot;
@@ -7967,6 +8152,7 @@ ${pct}${padLine}`;
       newSpRoot.layout = defaultLayout;
       sp.root = newSpRoot;
       sp.activeFrameId = newSpRoot.id;
+      sp.zoomed = false;
       sp.box = { x: 0.14, y: 0.14, w: 0.72, h: 0.72 };
       allSpHashes.forEach((h) => {
         if (!newSpRoot.tabs.includes(h)) newSpRoot.tabs.push(h);
@@ -8095,8 +8281,9 @@ ${pct}${padLine}`;
     bindKey("s", MOD, () => toggleScratchpad());
     bindKey("space", ALTMOD, () => moveFocusedWindowToOrFromScratchpad());
     bindKey("s", ALTMOD, () => hlwmToggleWorkspaceFloating());
-    bindKey("f", MOD, () => toggleNativeFullScreen());
-    bindKey("f", ALTMOD, () => toggleFloatFocusedWindow());
+    bindKey("f", MOD, () => hlwmToggleWorkspaceZoom());
+    bindKey("f", ALTMOD, () => toggleNativeFullScreen());
+    bindKey("f", CTRLMOD, () => toggleFloatFocusedWindow());
     bindKey("p", MOD, () => hlwmTogglePseudotile());
     bindKey("m", ALTMOD, () => hlwmMinimizeFocusedWindow());
     bindKey("m", CTRLMOD, () => hlwmUnminimizeLastWindow());

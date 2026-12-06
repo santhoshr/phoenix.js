@@ -33,6 +33,7 @@ export interface WorkspaceState {
   root: LayoutNode;
   activeFrameId: string;
   floating?: boolean;
+  zoomed?: boolean;
 }
 
 export interface ScratchpadBox {
@@ -48,6 +49,7 @@ export interface ScratchpadState {
   root: LayoutNode;
   activeFrameId: string;
   box: ScratchpadBox;
+  zoomed?: boolean;
 }
 
 export interface MonitorPadding {

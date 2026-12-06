@@ -64,8 +64,17 @@ export function hlwmCycleLayout(): void {
  * (`ceil(n/2) / n` for vertical/horizontal layouts) so windows stay in their exact visual positions,
  * and keeps focus on whichever subframe now holds the previously focused window.
  */
+function clearContextZoom(ctx: ReturnType<typeof getActiveTreeContext>): void {
+  if (ctx.isScratchpad) {
+    if (ctx.screenState.scratchpad.zoomed) ctx.screenState.scratchpad.zoomed = false;
+  } else if (ctx.workspace && ctx.workspace.zoomed) {
+    ctx.workspace.zoomed = false;
+  }
+}
+
 export function hlwmSplitExplode(): void {
   const ctx = getActiveTreeContext();
+  clearContextZoom(ctx);
   const target = findFrameById(ctx.root, ctx.activeFrameId);
   if (!target) return;
 
@@ -674,6 +683,7 @@ export function hlwmFocusDirection(dir: CardinalDirection): void {
   // 1. Try moving focus within the current multi-window tiled frame first
   const innerIdx = findNeighborTabIndexInFrame(frame, dir);
   if (innerIdx !== null) {
+    clearContextZoom(ctx);
     switchTabInActiveFrame(innerIdx, false);
     return;
   }
@@ -683,6 +693,8 @@ export function hlwmFocusDirection(dir: CardinalDirection): void {
   const rects = computeFrameRects(ctx.root, ctx.bounds, CONFIG.GAP);
   const neighbor = findNeighborFrameInDirection(frames, rects, frame.id, dir);
   if (!neighbor) return;
+
+  clearContextZoom(ctx);
 
   const currentWin = Window.focused() || getActiveContextWindow();
   const originWinHash = currentWin ? registerWindow(currentWin) : null;
@@ -719,6 +731,7 @@ export function hlwmShiftDirection(dir: CardinalDirection): void {
   // 1. Swap within current frame if there's an inner neighbor in `dir`
   const innerIdx = findNeighborTabIndexInFrame(frame, dir);
   if (innerIdx !== null) {
+    clearContextZoom(ctx);
     const cur = frame.activeTab;
     const tmp = frame.tabs[cur];
     frame.tabs[cur] = frame.tabs[innerIdx];
@@ -742,6 +755,7 @@ export function hlwmShiftDirection(dir: CardinalDirection): void {
   const meta = STATE.windows[activeHash];
   if (!meta || !meta.win) return;
 
+  clearContextZoom(ctx);
   attachWindowToFrame(meta.win, neighbor);
   ctx.activeFrameId = neighbor.id;
   normalizeFrameTabsAndScroll(frame);
@@ -1167,4 +1181,72 @@ export function hlwmUnminimizeLastWindow(): void {
   }
 
   notifyToast('No minimized windows in current workspace', 1.3);
+}
+
+/**
+ * Tmux-style Workspace / Scratchpad Zoom (`META + F` in herbstluftwm mode):
+ * Non-destructively zooms the active window to fill the entire workspace/monitor
+ * (parking sibling tiles/tabs behind it), and toggles back to the exact original
+ * split tree with zero macOS Space animation.
+ */
+export function hlwmToggleWorkspaceZoom(): void {
+  const ctx = getActiveTreeContext();
+  const focused = Window.focused();
+  const focusedHash = focused ? registerWindow(focused) : null;
+  if (focusedHash && STATE.floating.has(focusedHash)) {
+    notifyToast('Window is floating (unfloat with Ctrl+META+F to zoom)', 1.4);
+    return;
+  }
+
+  const targetContainer = ctx.isScratchpad ? ctx.screenState.scratchpad : ctx.workspace;
+  if (!targetContainer) return;
+
+  const containerLabel = ctx.isScratchpad ? 'Scratchpad' : ctx.workspace!.name;
+
+  if (targetContainer.zoomed) {
+    targetContainer.zoomed = false;
+    for (const f of getLeafFrames(ctx.root)) {
+      for (const h of f.tabs) {
+        if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+      }
+    }
+    applyLayout(ctx.screen, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+    notifyToast(`⤢ Zoom OFF: ${containerLabel}`, 1.1);
+    return;
+  }
+
+  // Verify there is an active window to zoom
+  const activeFrame = findFrameById(ctx.root, ctx.activeFrameId);
+  if (activeFrame) normalizeFrameTabsAndScroll(activeFrame);
+  let activeHash: number | null =
+    activeFrame && activeFrame.tabs.length > 0 ? activeFrame.tabs[activeFrame.activeTab] : null;
+  if (!activeHash && !ctx.isScratchpad && ctx.workspace?.floating) {
+    const allWsHashes = getLeafFrames(ctx.root).reduce<number[]>((acc, f) => acc.concat(f.tabs), []);
+    activeHash =
+      STATE.focusHistory.find((h) => allWsHashes.includes(h) && Boolean(STATE.windows[h]?.win)) ||
+      allWsHashes[0] ||
+      null;
+  }
+  if (!activeHash || !STATE.windows[activeHash]?.win) {
+    notifyToast('No active window to zoom', 1.1);
+    return;
+  }
+
+  // If zooming in a floating workspace, snapshot live floatRect before zooming so unzoom restores it
+  if (!ctx.isScratchpad && ctx.workspace?.floating) {
+    const meta = STATE.windows[activeHash];
+    if (meta && meta.win && !STATE.parked.has(activeHash)) {
+      try {
+        const live = meta.win.frame();
+        if (live && live.width >= 100 && live.height >= 60) {
+          meta.floatRect = { ...live };
+        }
+      } catch (e) {}
+    }
+  }
+
+  targetContainer.zoomed = true;
+  if (STATE.windows[activeHash]) STATE.windows[activeHash].lastAppliedRect = null;
+  applyLayout(ctx.screen, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+  notifyToast(`⤢ Zoom ON: ${getWindowShortName(activeHash).slice(0, 22)}`, 1.1);
 }

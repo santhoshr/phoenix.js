@@ -20,7 +20,7 @@ import {
   normalizeFrameTabsAndScroll,
   rectAlmostEqual,
 } from './tree';
-import type { ApplyFrameOptions, ApplyLayoutOptions, FrameNode, WorkspaceState } from './types/wm';
+import type { ApplyFrameOptions, ApplyLayoutOptions, FrameNode, LayoutNode, WorkspaceState } from './types/wm';
 
 let pendingFocusAssertTimer: number | null = null;
 let pendingFocusAssertHash: number | null = null;
@@ -393,9 +393,79 @@ function workspaceHasAnyWindow(ws: WorkspaceState | undefined): boolean {
   return getLeafFrames(ws.root).some((f) => f.tabs.some((h) => Boolean(STATE.windows[h]?.win)));
 }
 
+function computeZoomRect(bounds: Rectangle): Rectangle {
+  const gap = CONFIG.GAP;
+  return {
+    x: Math.round(bounds.x + gap),
+    y: Math.round(bounds.y + gap),
+    width: Math.max(200, Math.round(bounds.width - gap * 2)),
+    height: Math.max(140, Math.round(bounds.height - gap * 2)),
+  };
+}
+
+/**
+ * Tmux-style non-destructive zoom layout: fills the container bounds with the active
+ * frame's active window and parks all other windows in the same container.
+ * Returns false if the active frame has no valid window (caller should auto-unzoom).
+ */
+function layoutZoomedContainer(
+  root: LayoutNode,
+  activeFrameId: string,
+  bounds: Rectangle,
+  scr: Screen,
+  shouldFocus: boolean,
+  bringLayerToFront: boolean,
+  opts: ApplyLayoutOptions
+): boolean {
+  const activeFrame = findFrameById(root, activeFrameId);
+  if (!activeFrame) return false;
+  normalizeFrameTabsAndScroll(activeFrame);
+  if (activeFrame.tabs.length === 0) return false;
+
+  const activeHash = activeFrame.tabs[activeFrame.activeTab];
+  const activeMeta = STATE.windows[activeHash];
+  if (!activeMeta || !activeMeta.win) return false;
+
+  // Park all other windows in this container so they don't peek behind the zoomed window
+  const allFrames = getLeafFrames(root);
+  for (const f of allFrames) {
+    for (const h of f.tabs) {
+      if (h === activeHash) continue;
+      parkWindow(h, scr);
+    }
+  }
+
+  const zoomRect = computeZoomRect(bounds);
+  const targetRect: Rectangle = STATE.shaded.has(activeHash)
+    ? {
+        x: zoomRect.x,
+        y: zoomRect.y,
+        width: zoomRect.width,
+        height: CONFIG.SHADE_HEIGHT,
+      }
+    : zoomRect;
+
+  const wasParked = unparkWindow(activeHash);
+  const moved = applyWindowFrameIfNeeded(activeMeta, targetRect, Boolean(opts.forceResize), wasParked);
+
+  if (shouldFocus || bringLayerToFront) {
+    if (shouldFocus) {
+      recordWindowFocus(activeHash);
+    }
+    focusWindowReliably(activeMeta.win);
+  } else if (opts.raiseActive || moved) {
+    try {
+      activeMeta.win.raise();
+    } catch (e) {}
+  }
+
+  return true;
+}
+
 function layoutWorkspaceInBounds(
   ws: WorkspaceState,
   bounds: Rectangle,
+  scr: Screen,
   shouldFocusWs: boolean,
   bringLayerToFront: boolean,
   opts: ApplyLayoutOptions
@@ -404,7 +474,10 @@ function layoutWorkspaceInBounds(
   if (!findNodeById(ws.root, ws.activeFrameId) && wsFrames.length > 0) {
     ws.activeFrameId = wsFrames[0].id;
   }
-  if (!workspaceHasAnyWindow(ws)) return;
+  if (!workspaceHasAnyWindow(ws)) {
+    if (ws.zoomed) ws.zoomed = false;
+    return;
+  }
 
   if (ws.floating) {
     let cascadeIdx = 0;
@@ -426,6 +499,31 @@ function layoutWorkspaceInBounds(
         STATE.focusHistory.find((h) => allWsHashes.includes(h) && Boolean(STATE.windows[h]?.win)) ||
         allWsHashes[0] ||
         null;
+    }
+
+    if (ws.zoomed && activeWinHash !== null && STATE.windows[activeWinHash]?.win) {
+      for (const h of allWsHashes) {
+        if (h === activeWinHash) continue;
+        parkWindow(h, scr);
+      }
+      const meta = STATE.windows[activeWinHash];
+      const zoomRect = computeZoomRect(bounds);
+      const targetRect: Rectangle = STATE.shaded.has(activeWinHash)
+        ? { x: zoomRect.x, y: zoomRect.y, width: zoomRect.width, height: CONFIG.SHADE_HEIGHT }
+        : zoomRect;
+      const wasParked = unparkWindow(activeWinHash);
+      const moved = applyWindowFrameIfNeeded(meta, targetRect, Boolean(opts.forceResize), wasParked);
+      if (shouldFocusWs || bringLayerToFront) {
+        if (shouldFocusWs) recordWindowFocus(activeWinHash);
+        focusWindowReliably(meta.win);
+      } else if (opts.raiseActive || moved) {
+        try {
+          meta.win.raise();
+        } catch (e) {}
+      }
+      return;
+    } else if (ws.zoomed) {
+      ws.zoomed = false;
     }
 
     const placeFloatingWsWin = (h: number, isActive: boolean) => {
@@ -488,6 +586,13 @@ function layoutWorkspaceInBounds(
       placeFloatingWsWin(activeWinHash, true);
     }
     return;
+  }
+
+  if (ws.zoomed) {
+    if (layoutZoomedContainer(ws.root, ws.activeFrameId, bounds, scr, shouldFocusWs, bringLayerToFront, opts)) {
+      return;
+    }
+    ws.zoomed = false;
   }
 
   const wsRects = computeFrameRects(ws.root, bounds, CONFIG.GAP);
@@ -580,7 +685,7 @@ export function applyLayout(screen?: Screen, options?: ApplyLayoutOptions): void
     //    - Focused monitor LAST (all its frames raised together, active window focused last)
     if (focusedVm) {
       if (physWs) {
-        layoutWorkspaceInBounds(physWs, physBounds, false, shouldRestackAll, {
+        layoutWorkspaceInBounds(physWs, physBounds, scr, false, shouldRestackAll, {
           ...opts,
           raiseActive: false,
         });
@@ -589,7 +694,7 @@ export function applyLayout(screen?: Screen, options?: ApplyLayoutOptions): void
         if (vm.id === focusedVm.id) continue;
         const vmWs = ss.workspaces[vm.wsIndex];
         if (!vmWs) continue;
-        layoutWorkspaceInBounds(vmWs, applyMonitorPadding(boxToRect(svf, vm.box), vm.pad), false, shouldRestackAll, {
+        layoutWorkspaceInBounds(vmWs, applyMonitorPadding(boxToRect(svf, vm.box), vm.pad), scr, false, shouldRestackAll, {
           ...opts,
           raiseActive: false,
         });
@@ -599,6 +704,7 @@ export function applyLayout(screen?: Screen, options?: ApplyLayoutOptions): void
         layoutWorkspaceInBounds(
           focusedVmWs,
           applyMonitorPadding(boxToRect(svf, focusedVm.box), focusedVm.pad),
+          scr,
           Boolean(opts.focusActive) && !spFocused,
           shouldRaiseFocusedLayer && !spFocused,
           opts
@@ -608,7 +714,7 @@ export function applyLayout(screen?: Screen, options?: ApplyLayoutOptions): void
       for (const vm of visibleVms) {
         const vmWs = ss.workspaces[vm.wsIndex];
         if (!vmWs) continue;
-        layoutWorkspaceInBounds(vmWs, applyMonitorPadding(boxToRect(svf, vm.box), vm.pad), false, shouldRestackAll, {
+        layoutWorkspaceInBounds(vmWs, applyMonitorPadding(boxToRect(svf, vm.box), vm.pad), scr, false, shouldRestackAll, {
           ...opts,
           raiseActive: false,
         });
@@ -617,6 +723,7 @@ export function applyLayout(screen?: Screen, options?: ApplyLayoutOptions): void
         layoutWorkspaceInBounds(
           physWs,
           physBounds,
+          scr,
           Boolean(opts.focusActive) && !spFocused,
           shouldRaiseFocusedLayer && !spFocused,
           opts
@@ -631,27 +738,41 @@ export function applyLayout(screen?: Screen, options?: ApplyLayoutOptions): void
 
     if (sp.visible) {
       const spBounds = boxToRect(svf, sp.box);
-      const spRects = computeFrameRects(sp.root, spBounds, CONFIG.GAP);
       const bringSpToFront = spFocused && Boolean(opts.focusActive) && spHasWindow;
-      for (const f of spFrames) {
-        if (f.id === sp.activeFrameId) continue;
-        const effRect = getEffectiveFrameRect(f, spRects[f.id], spBounds, CONFIG.GAP);
-        applyFrameTabsGeometry(f, effRect, {
-          forceResize: opts.forceResize,
-          raiseActive: bringSpToFront,
-          bringToFront: bringSpToFront,
-          focusActive: false,
-        });
-      }
-      const activeSpFrame = findFrameById(sp.root, sp.activeFrameId);
-      if (activeSpFrame) {
-        const effRect = getEffectiveFrameRect(activeSpFrame, spRects[activeSpFrame.id], spBounds, CONFIG.GAP);
-        applyFrameTabsGeometry(activeSpFrame, effRect, {
-          forceResize: opts.forceResize,
-          raiseActive: bringSpToFront || spFocused,
-          bringToFront: bringSpToFront,
-          focusActive: Boolean(opts.focusActive) && spFocused,
-        });
+      const spZoomHandled =
+        Boolean(sp.zoomed) &&
+        layoutZoomedContainer(
+          sp.root,
+          sp.activeFrameId,
+          spBounds,
+          scr,
+          Boolean(opts.focusActive) && spFocused,
+          bringSpToFront,
+          opts
+        );
+      if (!spZoomHandled) {
+        if (sp.zoomed) sp.zoomed = false;
+        const spRects = computeFrameRects(sp.root, spBounds, CONFIG.GAP);
+        for (const f of spFrames) {
+          if (f.id === sp.activeFrameId) continue;
+          const effRect = getEffectiveFrameRect(f, spRects[f.id], spBounds, CONFIG.GAP);
+          applyFrameTabsGeometry(f, effRect, {
+            forceResize: opts.forceResize,
+            raiseActive: bringSpToFront,
+            bringToFront: bringSpToFront,
+            focusActive: false,
+          });
+        }
+        const activeSpFrame = findFrameById(sp.root, sp.activeFrameId);
+        if (activeSpFrame) {
+          const effRect = getEffectiveFrameRect(activeSpFrame, spRects[activeSpFrame.id], spBounds, CONFIG.GAP);
+          applyFrameTabsGeometry(activeSpFrame, effRect, {
+            forceResize: opts.forceResize,
+            raiseActive: bringSpToFront || spFocused,
+            bringToFront: bringSpToFront,
+            focusActive: Boolean(opts.focusActive) && spFocused,
+          });
+        }
       }
     } else {
       for (const f of spFrames) {

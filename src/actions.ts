@@ -53,6 +53,11 @@ import type {
  */
 export function splitActiveFrame(dir: SplitDirection): void {
   const ctx = getActiveTreeContext();
+  if (ctx.isScratchpad) {
+    ctx.screenState.scratchpad.zoomed = false;
+  } else if (ctx.workspace) {
+    ctx.workspace.zoomed = false;
+  }
   const target = findFrameById(ctx.root, ctx.activeFrameId);
   if (!target) return;
 
@@ -96,6 +101,11 @@ export function splitActiveFrame(dir: SplitDirection): void {
  */
 export function destroyActiveFrame(): void {
   const ctx = getActiveTreeContext();
+  if (ctx.isScratchpad) {
+    ctx.screenState.scratchpad.zoomed = false;
+  } else if (ctx.workspace) {
+    ctx.workspace.zoomed = false;
+  }
   const targetId = ctx.activeFrameId;
   const parent = findParentOfNode(ctx.root, targetId, null);
 

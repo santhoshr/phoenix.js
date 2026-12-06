@@ -1,4 +1,4 @@
-# AGENTS.md — NotionWM for Phoenix (`.phoenix.js`)
+# AGENTS.md — herbstluftwm / NotionWM for Phoenix (`.phoenix.js`)
 
 ## Architecture & Build Workflow
 
@@ -7,134 +7,149 @@ This project is a **modular TypeScript** codebase that compiles and bundles into
 - **Always edit TypeScript source files under `src/`** — never hand-edit the generated [.phoenix.js](file:///Users/s/Dev/phoenix.js/.phoenix.js).
 - **Build & verify**:
   - `./build.sh` (or `npm run build`) — runs `tsc --noEmit`, bundles `src/index.ts` → `.phoenix.js` (IIFE, ES2020, UTF-8) via `esbuild`, and verifies output syntax with `node --check .phoenix.js`.
+  - **Build modes**: Default is **`herbstluftwm`** (`__BUILD_WM_MODE__`). Pass `--mode=hlwm | notionwm | both` and/or `--minify` to `scripts/build.mjs` / `./build.sh`.
   - `./build.sh --watch` (or `npm run watch`) — watches `src/` and rebuilds `.phoenix.js` on save.
   - `npm run typecheck` — runs strict TypeScript typechecking (`tsc --noEmit`).
+- **Git & local files**: Do not commit unless explicitly asked; leave any unstaged `.gitignore` edits and the untracked/ignored `t/` reference dotfiles directory untouched unless asked.
 
 ### Module Layout (`src/`)
-- [src/types/phoenix.d.ts](file:///Users/s/Dev/phoenix.js/src/types/phoenix.d.ts) — Ambient Phoenix API declarations (`Phoenix`, `Screen`, `Space`, `Window`, `App`, `Key`, `Event`, `Modal`, `Timer`, `Storage`, `Task`)
-- [src/types/wm.ts](file:///Users/s/Dev/phoenix.js/src/types/wm.ts) — NotionWM domain interfaces (`FrameNode`, `SplitNode`, `WorkspaceState`, `ScreenState`, `WindowMeta`, `SavedLayoutPayload`, `WMState`, etc.)
-- [src/config.ts](file:///Users/s/Dev/phoenix.js/src/config.ts) — Single-place `KEY_CONFIG` (`META` / `ALTMETA`), modifier labels/symbols, `CONFIG`, `OFFSCREEN_ORIGIN`, `STORAGE_LAYOUT_KEY`
-- [src/state.ts](file:///Users/s/Dev/phoenix.js/src/state.ts) — `STATE`, node/tree factories, event guards, MRU focus history (`recordWindowFocus`), and screen/workspace context helpers
+- [src/types/phoenix.d.ts](file:///Users/s/Dev/phoenix.js/src/types/phoenix.d.ts) — Ambient Phoenix API declarations (`Phoenix`, `Screen`, `Space`, `Window`, `App`, `Key`, `Event`, `Modal`, `Timer`, `Storage`, `Task`) + `__BUILD_WM_MODE__`
+- [src/types/wm.ts](file:///Users/s/Dev/phoenix.js/src/types/wm.ts) — Domain interfaces (`FrameNode`, `SplitNode`, `VirtualMonitor`, `MonitorPadding`, `MonitorTreeNode`, `WorkspaceState`, `ScreenState`, `WindowMeta`, `SavedLayoutPayload`, `SavedWindowEntry`, `WMState`, etc.)
+- [src/config.ts](file:///Users/s/Dev/phoenix.js/src/config.ts) — Single-place `KEY_CONFIG` (`META` / `ALTMETA`), modifier labels/symbols, `CONFIG` (including `GAP`), `OFFSCREEN_ORIGIN`, `STORAGE_LAYOUT_KEY`
+- [src/state.ts](file:///Users/s/Dev/phoenix.js/src/state.ts) — `STATE`, node/tree factories, `applyMonitorPadding`, event guards, MRU focus history (`recordWindowFocus`), `pseudotiled` / `minimized` / `floating` sets, `startupDebugLog`, and screen/workspace context helpers
 - [src/tree.ts](file:///Users/s/Dev/phoenix.js/src/tree.ts) — Split-tree traversal, vim-style tab scroll normalization, and frame geometry calculations
-- [src/windows.ts](file:///Users/s/Dev/phoenix.js/src/windows.ts) — Window filtering/deduplication, registration, fixed-width tab formatting, and attach/detach helpers
-- [src/layout.ts](file:///Users/s/Dev/phoenix.js/src/layout.ts) — Window parking/unparking, shading geometry, `applyFrameTabsGeometry`, and `applyLayout`
-- [src/hud.ts](file:///Users/s/Dev/phoenix.js/src/hud.ts) — ASCII shaded split map, persistent corner HUD, zero-residue pooled frame tab bars, and toast notifications
-- [src/actions.ts](file:///Users/s/Dev/phoenix.js/src/actions.ts) — Splits, alternating tab switching, tab scroll/reorder, shade, H/V maximize, tagging, scratchpad, and floating toggle
-- [src/workspaces.ts](file:///Users/s/Dev/phoenix.js/src/workspaces.ts) — Native full-screen Space tracking/discovery, alternating workspace switching, workspace cycling, and multi-monitor focus
-- [src/persistence.ts](file:///Users/s/Dev/phoenix.js/src/persistence.ts) — Layout-only serialization/deserialization (`saveCurrentLayout` / `restoreSavedLayout`)
-- [src/modes.ts](file:///Users/s/Dev/phoenix.js/src/modes.ts) — Pause WM / Hotkeys Passthrough (`F12`) and interactive Resize Mode (`META + R`)
-- [src/prompts.ts](file:///Users/s/Dev/phoenix.js/src/prompts.ts) — Input modal, `META + G` (including empty `Enter`/`Tab` jump to previous tab in another workspace), workspace/shell prompts, terminal launcher, and searchable help overlay
-- [src/events.ts](file:///Users/s/Dev/phoenix.js/src/events.ts) — Startup window sync, auto-routing into empty splits, and Phoenix `Event.on` handlers
-- [src/keybindings.ts](file:///Users/s/Dev/phoenix.js/src/keybindings.ts) — All managed and master hotkey registrations
-- [src/index.ts](file:///Users/s/Dev/phoenix.js/src/index.ts) — Entry point initializing Phoenix, events, keybindings, and deferred startup sync
+- [src/windows.ts](file:///Users/s/Dev/phoenix.js/src/windows.ts) — Window filtering/deduplication, registration, native macOS tab group (`NSWindowTabGroup`) adoption, fixed-width tab formatting, and attach/detach helpers
+- [src/layout.ts](file:///Users/s/Dev/phoenix.js/src/layout.ts) — Window parking/unparking, `applyWindowFrameIfNeeded` (3px IPC skip), `getWindowTargetRect` (pseudotile + shade), `focusWindowReliably` + 65ms focus assert, bottom-to-top monitor z-order layering, and `applyLayout`
+- [src/hud.ts](file:///Users/s/Dev/phoenix.js/src/hud.ts) — ASCII shaded split map, persistent corner HUD, zero-residue pooled per-frame/per-window tab bars (across Physical, VMs, and Scratchpad), and toast notifications
+- [src/herbstluftwm.ts](file:///Users/s/Dev/phoenix.js/src/herbstluftwm.ts) — `herbstluftwm` mode actions: directional focus/shift, `u`/`o` splits, `Space` layout cycle (`vertical`/`horizontal`/`max`/`grid`), `explode`, `remove`, pseudotile (`META + P`), LIFO minimize/unminimize (`ALTMETA + M` / `CTRL + META + M`), floating workspace toggle (`ALTMETA + S`), and floating/pseudotile resize helpers
+- [src/virtualMonitors.ts](file:///Users/s/Dev/phoenix.js/src/virtualMonitors.ts) — Virtual Monitors (`VM1+`), strict 1-to-1 monitor-to-workspace ownership, pinning, floating/tiling, and draft-only Monitor Layout Designer (`CTRL + META + F8`) with per-monitor padding & live gap controls
+- [src/actions.ts](file:///Users/s/Dev/phoenix.js/src/actions.ts) — NotionWM & shared actions: splits, alternating tab switching, tab scroll/reorder, shade, H/V maximize, tagging, scratchpad, and floating toggle
+- [src/workspaces.ts](file:///Users/s/Dev/phoenix.js/src/workspaces.ts) — Native full-screen Space tracking/discovery, alternating workspace switching, dynamic workspaces (`11+`), workspace cycling (including across pinned VMs), and multi-monitor focus
+- [src/persistence.ts](file:///Users/s/Dev/phoenix.js/src/persistence.ts) — Unified layout + VM + padding + gap + `floatRect` + window-assignment persistence (`ALTMETA + F5` save; `META + F5` / `F6` / `F7` restore)
+- [src/modes.ts](file:///Users/s/Dev/phoenix.js/src/modes.ts) — Pause WM / Hotkeys Passthrough (`F12`), interactive Resize Mode (`ALTMETA + R` / `META + R`), and Monitor Layout Designer modal keybindings (`CTRL + META + F8`)
+- [src/prompts.ts](file:///Users/s/Dev/phoenix.js/src/prompts.ts) — Input modal, `META + G` (including empty `Enter`/`Tab` jump to previous tab in another workspace + auto-unminimize), VM Menu (`META + F8`), Workspace Menu (`META + F9`), shell prompt (`META + M`), terminal launcher, and searchable Help Overlay (`META + /`) with Space Command Palette
+- [src/events.ts](file:///Users/s/Dev/phoenix.js/src/events.ts) — Startup window sync (no auto-restore), auto-routing into empty splits, native tab adoption, and Phoenix `Event.on` handlers
+- [src/keybindings.ts](file:///Users/s/Dev/phoenix.js/src/keybindings.ts) — All managed and master hotkey registrations (gated by `__BUILD_WM_MODE__`)
+- [src/index.ts](file:///Users/s/Dev/phoenix.js/src/index.ts) — Entry point initializing Phoenix, events, keybindings, loading toast, and deferred startup sync
 - [scripts/build.mjs](file:///Users/s/Dev/phoenix.js/scripts/build.mjs) & [build.sh](file:///Users/s/Dev/phoenix.js/build.sh) — Build and watch scripts
 
 ---
 
-## Cohesive Specification & Feature Requirements
+## Cohesive Specification & Implemented Features
 
-A **NotionWM-inspired manual tiling, tabbed, scratchpad, and workspace window manager** for macOS using Phoenix, with single-place `META` (`MOD`) and `ALTMETA` (`ALTMOD`) modifier configuration in [src/config.ts](file:///Users/s/Dev/phoenix.js/src/config.ts) (`KEY_CONFIG`).
+A **`herbstluftwm`-first (with optional NotionWM mode) manual tiling, tabbed, scratchpad, Virtual Monitor, and workspace window manager** for macOS using Phoenix, with single-place `META` (`Alt`) and `ALTMETA` (`Alt + Shift`) configuration in [src/config.ts](file:///Users/s/Dev/phoenix.js/src/config.ts).
 
-### 1. Manual Split Tree & Frame Management
-- **Default Workspace Layout**: Every workspace initializes to a **1/2 side-by-side vertical split** (`Left 50% | Right 50%`) filling the screen's usable frame.
-- **Splitting Frames (`META + I` / `ALTMETA + I`)**:
-  - Any frame can be split **horizontally** (`META + I`, Top / Bottom) or **vertically** (`ALTMETA + I`, Left | Right) to arbitrary nesting depth.
-  - When a frame (tab group) is split, **focus remains in the current frame** (it does not auto-jump to the new empty split), and **all windows in the split group immediately resize** to the frame's new dimensions.
-- **Closing Splits (`META + X`)**:
-  - Destroys the active split frame, automatically merging any tabs it holds into its sibling split frame and resizing all tabs in the sibling group to reclaim the space.
-- **Navigating & Routing into Splits (`META + W`, `ALTMETA + W`, `META + Tab`, `ALTMETA + Tab`)**:
-  - Circulates focus across split frames.
-  - When the user switches focus to an **empty split frame** (or when any new app/window opens), that frame is armed so the very next window or application opened or activated automatically moves and tiles into that active split.
-- **Full-Axis Frame Maximize (`META + H` / `META + V`)**:
-  - **`META + H`** toggles **100% full horizontal width** across the entire workspace (or scratchpad container), completely covering and ignoring any other tiles on either side.
-  - **`META + V`** toggles **100% full vertical height** across the entire workspace (or scratchpad container), completely covering and ignoring any other tiles above or below.
-  - Pressing both maximizes across 100% width and height; pressing either again restores all windows in the group to their split tile geometry.
-- **Interactive Resize Mode (`META + R`)**:
-  - Enters modal resize mode where `Arrows` or `H`/`J`/`K`/`L` adjust the active split ratio (or Scratchpad bounding box when Scratchpad is open), `=` resets the split to `50/50`, and `Esc`/`Enter` exits.
+### 1. Manual Split Tree, Frame Layouts & Pseudotile
+- **Binary Split Tree**: Every workspace initializes to a **1/2 side-by-side vertical split** (`Left 50% | Right 50%`). Frames can be split horizontally (`META + U`) or vertically (`META + O`), exploded (`CTRL + META + Space`), or removed (`META + R` in hlwm / `META + X` in NotionWM) to arbitrary nesting depth.
+- **Per-Frame Layout Algorithms (`META + Space` in hlwm)**: Cycles `vertical` → `horizontal` → `max` → `grid` within the active frame.
+- **Pseudotile (`META + P`)**: Keeps a window tiled inside its frame while preserving its preferred size (clamped and centered inside the tile); shown as `◰ N` in HUD and `◰` on per-window tab bars. Applies before roll-up shading (`META + Z`).
+- **Interactive Resize Mode (`ALTMETA + R` in hlwm / `META + R` in NotionWM)**:
+  - Resizes active split ratio (`HJKL`/Arrows, `=` 50/50) or Scratchpad bounding box.
+  - For **floating windows** (or pseudotiled windows): `HJKL`/Arrows resize, **`c`** centers keeping current size, and **`Ctrl + HJKL/Arrows`** nudges position by 5%.
 
-### 2. Tabs, Fixed-Width Vim-Style Horizontal Scrolling & Window Shading
-- **Tabbed Frames & Alternating Tab Focus**:
-  - Each split frame acts as a tab group capable of holding many windows at the exact same frame geometry, with the active tab focused and raised on top (`Tab 1` is active and highlighted by default).
-  - Switch directly to tabs 1–4 with **`META + A / S / D / F`**; pressing a tab switch shortcut for the already-active tab **alternates back to the previously focused tab in the current workspace** (using MRU `STATE.focusHistory`, across the same frame or another split frame in that workspace).
-  - Cycle next/previous tab with **`META + .` / `META + ,`**, reorder active tab right/left within the frame with **`META + ]` / `META + [`**, and scroll the tab viewport manually with **`ALTMETA + ]` / `ALTMETA + [`**.
-- **Fixed-Width Tab Cells & Vim-Style `< >` Horizontal Scrolling**:
-  - In the HUD and optional per-frame tab bars, every tab cell has a **strictly fixed character width** (`[1:*AppName ]` for the active tab, ` 2: AppName  ` for inactive tabs) so the UI width never jitters.
-  - Frames display a fixed horizontal viewport window of tabs with **`<`** and **`>`** overflow indicators on the left and right. Changing the active tab automatically scrolls the viewport horizontally vim-style to keep the active tab visible.
-- **Window Shading**:
-  - **In the HUD Split Map**: The active window/split box is visually shaded inside with `░` fill (`╔═════╗` / `░░*F1░░`) so the current frame stands out at a glance.
-  - **Window Roll-Up Shade (`META + Z` or `ALTMETA + S`)**: Collapses/restores the focused window vertically to its top titlebar strip (`CONFIG.SHADE_HEIGHT`).
+### 2. Virtual Monitors (VMs) & HUD Monitor Layout Designer (`CTRL + META + F8`)
+- **Strict 1-to-1 Monitor-to-Workspace Ownership**: Physical monitor and every Virtual Monitor each own a distinct workspace (no mirroring), rendered with strict bottom-to-top z-order layering (`bringToFront`).
+- **VM Menu (`META + F8`)**: Live-filtering sub-panel below the prompt (`Enter`/`Tab` toggles Physical↔last VM, `cr [name]`, `<name/#>/physical`, `size <w%> [h%]` 20–100, `pos <x%> <y%>` 0–80, `hide`, `show`, `rm`, `<#>:Name` / `rename`, `restore`).
+- **Virtualize / Dock (`ALTMETA + F8`)**: Promotes the current physical workspace into a VM, or docks a VM back to the physical monitor.
+- **Monitor Layout Designer (`CTRL + META + F8`)**:
+  - Oversized centered `64 × 18` **draft-only** HUD that mutates no real windows/VMs until **`Enter`** (**`Esc`** cancels).
+  - **Tree & VM controls**: `u` (H-split), `o` (V-split), `Space` (explode), `r` (remove), `HJKL`/Arrows (focus), `Shift + HJKL` (swap), `Ctrl + HJKL` (resize, `=` 50/50, `Shift + =` equalize all), `p` (pin VM — single-width `[P]` in ASCII box and `📌` in HUD/menu; pinned VM's workspace moves focus instead of swapping), `f` (float/detach VM from tree), `0` (reset to Physical 100%).
+  - **Per-Monitor Padding & Live Gaps**:
+    - `]` / `[`: Increase / decrease global `CONFIG.GAP` by `2px` (`0–40px`).
+    - `Alt + HJKL/Arrows` / `Alt + Shift + HJKL/Arrows`: Add `+12px` / remove `-12px` padding on Left/Bottom/Top/Right of the selected monitor (`ss.physicalPad` or `vm.pad`).
+    - `Shift + p`: Cycle symmetric padding presets (`0 → 16 → 40 → 80 → 0`).
+    - `Backspace`: Clear padding back to `0/0/0/0`.
+  - Overlapping/floating VMs are listed left-aligned on their own `Overlapping (untouched):` line below `Tiles:`.
 
-### 3. Tagging & Attaching Windows Across Splits and Scratchpad
-- **Multi-Window Tagging (`META + T` / `ALTMETA + T`)**:
-  - `META + T` toggles a tag (`🏷` / `+`) on the currently focused window; multiple windows across different splits, workspaces, or the scratchpad can be tagged simultaneously. `ALTMETA + T` clears all tags.
-- **Batch Attach (`META + N`)**:
-  - Detaches **all** currently tagged windows from their previous locations and attaches them immediately into the currently focused desktop split or scratchpad split, resizing and moving every attached window at once and raising the remaining active tab in any source frame.
-
-### 4. Split-Capable Resizable Scratchpad & Floating Toggle
-- **Scratchpad (`META + Space` / `ALTMETA + Space`)**:
-  - `META + Space` toggles a floating centered Scratchpad container that has its **own independent binary split tree**.
-  - It can hold many apps as tabs, be split horizontally/vertically (`META + I` / `ALTMETA + I`), have splits closed (`META + X`) or resized (`META + R`), receive tagged windows (`META + N`), or have the focused window moved directly into/out of it via **`ALTMETA + Space`**.
-- **Floating ↔ Tiled (`ALTMETA + D`)**:
-  - Detaches a tiled window into floating mode or re-attaches a floating window back into the currently active split frame.
-
-### 5. Virtual Workspaces, Cross-Workspace Quick Switch & Multi-Monitor Support
+### 3. Workspaces, Floating Workspaces, Scratchpad & LIFO Minimize
 - **Workspaces (`META + 1..9, 0`, `META + \``, `ALTMETA + \``, `META + F9`)**:
-  - 10 independent virtual workspaces per screen, each with its own split tree (defaulting to a 1/2 split).
-  - Pressing `META + 1..0` for the already-active workspace **alternates back to the previous workspace** (`prevWsIndex`) and toggles back on repeat.
-  - `META + \`` / `ALTMETA + \`` cycles across non-empty workspaces and native macOS full-screen Spaces.
-  - `META + F9` opens a prompt to switch or rename workspaces; `ALTMETA + F9` resets the current workspace to the default 1/2 split (or resets the Scratchpad when open).
-- **Go to Window & Cross-Workspace Previous Tab (`META + G`)**:
-  - Typing a substring jumps to the matching window across workspaces/scratchpad.
-  - Pressing **`Enter` or `Tab` when the `META + G` prompt is empty** switches directly to the **previously focused tab in another workspace** (and repeating alternates back).
-- **Multihead Navigation (`META + Escape`, `ALTMETA + Escape`, `ALTMETA + 1..9`, `META + F1..F3`)**:
-  - Moves focus across connected displays.
+  - 10 base workspaces + **dynamic workspaces (`WS 11+`)** created via `META + F9` → `cr [name]` and removable via `rm [#|name]` (1–10 protected; base `WS #:` prefix preserved on rename).
+  - Repeating `META + 1..0` alternates back to `prevWsIndex`. `META + \`` / `ALTMETA + \`` cycles across non-empty workspaces (including past pinned VMs) and native macOS full-screen Spaces.
+- **Independent Floating Workspaces (`ALTMETA + S`)**: Toggles a workspace into `☁ FLOAT-WS` mode (hides per-frame tab bars and saves/restores per-window `floatRect`).
+- **Client Floating ↔ Tiled (`ALTMETA + F` in hlwm / `ALTMETA + D` in NotionWM)** & **Split-Capable Scratchpad (`CTRL + META + Return` / `META + Space` in NotionWM)**.
+- **LIFO Minimize / Unminimize (`ALTMETA + M` / `CTRL + META + M`)**: Detaches and parks the focused window, reclaiming tile space (`⊟ N` HUD badge); `CTRL + META + M` pops the last minimized window back into its original frame, and `META + G` auto-unminimizes on jump.
+- **Go to Window (`META + G`)**: Substring jump across all workspaces/VMs/Scratchpad; **empty + `Enter`/`Tab`** jumps to the previously focused tab in another workspace.
 
-### 6. Persistent Desktop Splits HUD, Zero-Residue Modals & Master Pause/Passthrough Controls
-- **Persistent Desktop Splits HUD (`META + U` only)**:
-  - A compact persistent corner overlay showing the current workspace, mode badges, a 2D ASCII spatial split map with the active split shaded (`░`), the desktop split tree with fixed-width `< >` scrolling tabs, and scratchpad splits when visible.
-  - **`META + U`** is the **only** shortcut that toggles the persistent HUD (`META + D` exclusively selects Tab 3).
-  - **`META + B`** toggles optional per-frame top tab bar overlays.
-- **Zero-Residue Modal Pooling & Loop-Free Window Reconciliation**:
-  - All Phoenix `Modal` instances (HUD, per-frame tab bars, and toast notifications) are pooled and reused in-place via KVO (`modal.text` and `modal.origin`), parking unused modals at `{ x: -30000, y: -30000 }` instead of repeatedly calling `.close()` / `.show()`, eliminating asynchronous fade ghost residue.
-  - Reconciles only real on-screen windows on the active macOS Space, deduplicating across `win.hash()`, `win.isEqual()`, and `(pid, title, frame)` without focus feedback loops.
-- **Master Controls (`META + F12` & `ALTMETA + F12`, no bare `F12`)**:
-  - **`META + F12`**: Pauses/resumes window management while keeping the current layout and windows completely intact, and unregisters managed hotkeys so apps receive `META+` combinations directly.
-  - **`ALTMETA + F12`**: Toggles Hotkeys Passthrough (`kh.disable()` / `kh.enable()`), unregistering all NotionWM `META` / `ALTMETA` hotkeys from Carbon so all key combinations pass straight through to macOS applications.
+### 4. Unified Persistence (`ALTMETA + F5` / `META + F5..F7`)
+- **`ALTMETA + F5` (Unified Save)**: Saves workspaces (including `11+` and `ws.floating`), Scratchpad, VMs (`pinned`, `box`, `pad`), `monitorTree`, `physicalBox`, `physicalPad`, `CONFIG.GAP`, `pseudotiled`, per-window `floatRect`, and the window-to-frame assignment map.
+- **`META + F5`**: Restores saved layouts/VMs/padding/gaps.
+- **`META + F6`**: Places currently open windows into their saved frames/floating rects.
+- **`META + F7`**: Launches closed apps and places them into their saved frames.
+- **Startup**: Does **not** auto-restore saved layouts/VMs on startup (user restores manually via `F5..F7` or Help Overlay `<space>r*`). Displays `herbstluftwm loading...` until Phoenix's runloop unblocks and switches to `herbstluftwm loaded (...)`.
+
+### 5. HUD, Per-Window Tab Bars, Help Command Palette & Master Controls
+- **Persistent Corner HUD (`META + U` in NotionWM / `ALTMETA + U` in hlwm)** & **Per-Frame/Per-Window Tab Bars (`META + B`)**:
+  - Zero-residue pooled `Modal` instances updated in-place via KVO and parked at `{ x: -30000, y: -30000 }`.
+  - Tab bars render across all visible monitors (Physical, VMs, Scratchpad), hide in floating workspaces, and place per-window headers on multi-window frames (anchored to pseudotiled rect when applicable).
+- **Help Overlay (`META + /`) + Space Command Palette**:
+  - Live filter with `/` or `?`; press **`Space`** to enter command mode (`helpCommandMode`):
+    - `<space>debug` — preview & `Enter` copies `STATE.startupDebugLog` via `pbcopy`
+    - `<space>re` — reload Phoenix
+    - `<space>quit` — quit Phoenix
+    - `<space>rl` / `<space>rv` / `<space>rf` / `<space>r` — restore layouts / VMs / open frames / ALL (layouts + VMs + launch/place apps)
+- **Master Controls**: `META + F12` (Pause/Resume WM keeping layout intact) and `ALTMETA + F12` (Toggle Hotkeys Passthrough).
 
 ---
 
-## Keybindings Summary (`META` / `ALTMETA` configured in `src/config.ts`)
+## Keybindings Summary (`herbstluftwm` Default Mode)
 
 | Shortcut | Action |
 | :--- | :--- |
-| `META + F12` | **Pause / Resume Window Management** (keeps layout/windows intact & disables managed hotkeys) |
-| `ALTMETA + F12` | **Toggle Hotkeys Passthrough** (unregisters/re-registers all NotionWM shortcuts) |
-| `META + U` | **Toggle Persistent Desktop Splits HUD** (only shortcut for HUD) |
-| `META + B` | Toggle per-frame top Tab Bar overlays |
-| `META + I` / `ALTMETA + I` | Split active frame **Horizontally** (Top/Bottom) / **Vertically** (Left/Right) — stays in current frame |
-| `META + X` | **Destroy/close** active split frame (merges tabs into sibling split) |
-| `META + W` / `ALTMETA + W` | Focus next / previous split frame (arms empty split for next window/app) |
-| `META + Tab` / `ALTMETA + Tab` | Forward / backward circulate focus across split frames |
-| `META + A / S / D / F` | Switch to **Tab 1 / 2 / 3 / 4** in active frame (repeat alternates to previously focused tab in current workspace) |
-| `META + .` / `META + ,` | Switch to **next / previous tab** in active frame (auto-scrolls `< >` vim-style) |
-| `ALTMETA + ]` / `ALTMETA + [` | Manually scroll HUD tab viewport right `>` / left `<` |
-| `META + ]` / `META + [` | Reorder active tab right / left within frame |
-| `META + Z` (or `ALTMETA + S`) | **Shade / unshade** (roll up) current window |
-| `META + Q` | Toggle focused window **native full-screen** |
-| `META + H` / `META + V` | **Maximize / restore** active frame full horizontal width / full vertical height |
-| `META + R` / `ALTMETA + R` | Toggle interactive **Resize Mode** (`Arrows`/`HJKL`, `=` reset, `Esc` exit) / **Raise** focused window |
-| `META + T` / `ALTMETA + T` | **Toggle tag** on focused window / **Clear all tags** |
-| `META + N` | **Attach all tagged windows** to current split or scratchpad frame |
-| `META + Space` | **Toggle Scratchpad** |
-| `ALTMETA + Space` | Move focused window directly **into / out of Scratchpad** |
-| `ALTMETA + D` | Toggle focused window between **Floating** and **Tiled** |
-| `META + 1..9, 0` | Switch to **Workspace 1..10** (repeat alternates to previous workspace) |
-| `META + \`` / `ALTMETA + \`` | Cycle next / previous non-empty workspace & native full-screen apps |
-| `META + Esc` / `ALTMETA + Esc` | Focus next / previous monitor (also `ALTMETA + 1..9`, `META + F1..F3`) |
-| `META + F5` / `ALTMETA + F5` | **Save** Workspace & Scratchpad layouts (layout geometry only) / **Restore** saved layout |
-| `META + F9` / `ALTMETA + F9` | Query/rename workspace / Reset workspace to default 1/2 split (or reset Scratchpad when open) |
-| `META + G` / `META + J` (or `ALTMETA + M`) | Go to window by title query (**empty + `Enter`/`Tab`**: previous tab of another workspace) / Run shell command query |
-| `META + Return` | Launch / focus terminal emulator |
-| `META + L` / `ALTMETA + L` | Sleep display (`pmset displaysleepnow`) / Force re-apply layout (nudge) |
-| `META + C` / `ALTMETA + C` | Close focused window / Terminate app owning window |
-| `META + /` | Show searchable keybindings help overlay (`/` or `?` to live-filter, `Esc` to close) |
+| `META + F12` / `ALTMETA + F12` | Pause/Resume WM / Toggle Hotkeys Passthrough |
+| `META + H/J/K/L` (or Arrows) | Directional focus across frames/windows |
+| `ALTMETA + H/J/K/L` (or Arrows) | Shift focused window directionally across frames |
+| `META + U` / `META + O` | Split active frame **Horizontally** (bottom) / **Vertically** (right) |
+| `META + R` / `CTRL + META + Space` | **Remove** active frame / **Explode** active frame |
+| `META + Space` | Cycle frame layout (`vertical` → `horizontal` → `max` → `grid`) |
+| `META + P` | Toggle **Pseudotile** on focused window |
+| `ALTMETA + R` | Interactive **Resize Mode** (`HJKL`/Arrows, `=` 50/50, `c` center float, `Ctrl+HJKL` nudge float, `Esc` exit) |
+| `META + F` / `ALTMETA + F` | **Tmux-Style Workspace Zoom (`⤢ ZOOM`)** / Toggle **native full-screen** |
+| `CTRL + META + F` / `ALTMETA + S` | Toggle window **Floating** / Toggle workspace **Floating (`☁ FLOAT-WS`)** |
+| `ALTMETA + M` / `CTRL + META + M` | **Minimize** focused window (LIFO) / **Unminimize** last window |
+| `META + M` | Run shell command prompt |
+| `META + Z` | **Shade / unshade** window |
+| `META + T` / `ALTMETA + T` / `META + N` | Toggle tag / Clear all tags / Attach all tagged windows to active frame |
+| `META + F8` / `ALTMETA + F8` | **Virtual Monitor Menu** / Virtualize current workspace into VM (or dock VM) |
+| `CTRL + META + F8` | **Monitor Layout Designer** (`u/o/Space/r/HJKL/Shift+HJKL/Ctrl+HJKL/p/f/0`, `[/]` gap, `Alt+HJKL` pad, `Shift+p` presets, `Backspace` clear pad, `Enter` apply) |
+| `META + 1..9, 0` / `ALTMETA + 1..9, 0` | Switch workspace (repeat alternates to previous) / Move window to workspace |
+| `META + \`` / `ALTMETA + \`` | Cycle next / previous non-empty workspace & native full-screen Spaces |
+| `META + F9` / `ALTMETA + F9` | **Workspace Menu** (`cr`, `rm` 11+, rename, `restore`) / Reset workspace split |
+| `ALTMETA + F5` | **Unified Save** (layouts, VMs, padding, gaps, `floatRect`, window map) |
+| `META + F5` / `META + F6` / `META + F7` | Restore layouts / Place open windows / Launch & place closed apps |
+| `META + G` | Go to window by query (**empty + `Enter`/`Tab`**: previous tab of another workspace) |
+| `META + B` / `ALTMETA + U` | Toggle per-frame/per-window Tab Bars / Toggle Persistent Corner HUD |
+| `META + /` | Searchable Help Overlay & Space Command Palette (`<space>debug`, `re`, `quit`, `rl`, `rv`, `rf`, `r`) |
+| `META + Return` / `META + C` / `ALTMETA + C` | Launch/focus terminal / Close window / Terminate app |
+
+---
+
+## Important Technical Notes & Gotchas
+
+- **Startup latency root cause (verified via `<space>debug`)**: JS loads in ~`21ms` and `syncExistingWindows()` takes ~`1s`; any multi-second delay on Phoenix reload is inside Phoenix's native `PHAXObserver` attaching Accessibility observers to unresponsive/App-Nap macOS background processes.
+- **macOS `NSWindowTabGroup` (`Cmd+T` / `Cmd+W`)**: Inactive native tabs still report `isVisible() === true` in Phoenix AX, and `setTopLeft()` on an inactive tab handle is silently ignored. `src/windows.ts` matches native tabs by same PID + non-parked + exact frame (`<= 6px`), adopts them in-place, and `src/layout.ts` refreshes `meta.win = app.mainWindow()` before `parkWindow`.
+- **ASCII grid alignment**: Never put double-width emojis (like `📌`) inside `buildAsciiSplitMap`; use single-width ASCII (`[P]`) so right borders `│`/`║` stay aligned.
+- **Modal text selection**: Never pre-fill `m.text = ' '` in a Phoenix `Modal` input — AppKit `NSTextField` selects it and the first keystroke overwrites it. Use a separate mode boolean instead.
+
+---
+
+## Discussed / Candidate Future Features (Roadmap)
+
+### From `herbstluftwm` Core (`herbstluftwm/src/main.cpp`)
+- **Window Rules (`rule` / `unrule` / `apply_rules`)**: Auto-route new windows by app/bundleId/title to a workspace, float, pseudotile, or Scratchpad.
+- **Tree Transformations (`rotate` & `mirror`)**: Rotate split tree 90° (H↔V) or flip horizontally/vertically.
+- **Smart Close (`close_or_remove` / `close_and_remove`)**: Close focused window and remove frame if empty.
+- **Cross-Monitor Window Shift (`shift_to_monitor`)**: Move focused window to another physical or Virtual Monitor in one keystroke.
+- **Merge Workspaces (`merge_tag`)**: Move all windows from one workspace into another (optionally removing `11+` source).
+- **Named Layout Presets (`dump` / `load`)**: Save/apply reusable split templates onto any workspace.
+- **Smaller helpers**: `focus_edge` / `shift_edge`, `cycle_frame`, `focus_nth`, `lower`.
+
+### From `herbstluftwm` Dotfiles (`t/t-wissmann_dotfiles` & Future Repos in `t/`)
+- **Floating-Layer ↔ Tiled-Layer Focus Toggle** (`floating_focused toggle`): One key to switch focus between floating and tiled layers in the current workspace.
+- **One-Key Virtual Dual-Head Toggle (`toggledualhead.sh`)**: Split active monitor `50% | 50%` into two side-by-side monitors (creating a right-half VM) and toggle back.
+- **Sticky Global Floating Layer (`floatmon.sh`)**: Full-screen overlapping VM pinned to a floating workspace for sticky floating windows across all workspaces.
+- **Root Split Fraction Presets**: Cycle root split through `50/50 → 67/33 → 33/67`.
+- **Shift-and-Follow Across Workspaces (`--skip-visible`)**: Move focused window to `+1`/`-1` workspace (skipping workspaces currently visible on VMs) and follow it.
+- **Smart `cycle_layout`**: Skip `grid` when a frame has only 2 windows so every press produces a visible layout change.
+- **Close → Escalate to Force-Kill (`closeorkill.sh`)**: Polite close on presses 1–2; force-kill hung app on press 3.
+- **Spawn-on-Tag (`exec_on_tag.sh`)**: Launch an app/command with a one-shot rule targeting a specific workspace.
+- **FIFO Unminimize option**: `jumpto longest-minimized` as an alternative to LIFO.

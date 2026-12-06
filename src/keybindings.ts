@@ -27,6 +27,7 @@ import {
   hlwmSplitExplode,
   hlwmTogglePseudotile,
   hlwmToggleWorkspaceFloating,
+  hlwmToggleWorkspaceZoom,
   hlwmUnminimizeLastWindow,
 } from './herbstluftwm';
 import { notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
@@ -132,6 +133,7 @@ function resetCurrentWorkspaceOrScratchpad(): void {
     const newSpRoot = createDefaultScratchpadTree();
     sp.root = newSpRoot;
     sp.activeFrameId = newSpRoot.id;
+    sp.zoomed = false;
     sp.box = { x: 0.14, y: 0.14, w: 0.72, h: 0.72 };
     allSpHashes.forEach((h) => {
       if (!newSpRoot.tabs.includes(h)) newSpRoot.tabs.push(h);
@@ -144,6 +146,7 @@ function resetCurrentWorkspaceOrScratchpad(): void {
   }
 
   const ws = getActiveWorkspace(ss);
+  ws.zoomed = false;
   const allHashes = getLeafFrames(ws.root).reduce<number[]>((acc, f) => acc.concat(f.tabs), []);
 
   if (STATE.wmMode === 'herbstluftwm') {
@@ -189,6 +192,7 @@ function resetAllWorkspacesToModeDefault(targetMode: WMMode): void {
 
     // Reset EVERY workspace on this screen to the target mode's default (preserving each WS's windows)
     for (const ws of ss.workspaces) {
+      ws.zoomed = false;
       const allHashes = getLeafFrames(ws.root).reduce<number[]>((acc, f) => acc.concat(f.tabs), []);
       const newRoot = createDefaultWorkspaceTree();
       ws.root = newRoot;
@@ -222,6 +226,7 @@ function resetAllWorkspacesToModeDefault(targetMode: WMMode): void {
     newSpRoot.layout = defaultLayout;
     sp.root = newSpRoot;
     sp.activeFrameId = newSpRoot.id;
+    sp.zoomed = false;
     sp.box = { x: 0.14, y: 0.14, w: 0.72, h: 0.72 };
     allSpHashes.forEach((h) => {
       if (!newSpRoot.tabs.includes(h)) newSpRoot.tabs.push(h);
@@ -468,9 +473,10 @@ function registerHerbstluftWMKeybindings(): void {
   bindKey('space', ALTMOD, () => moveFocusedWindowToOrFromScratchpad());
   bindKey('s', ALTMOD, () => hlwmToggleWorkspaceFloating());
 
-  // Fullscreen, floating, pseudotile & LIFO minimize/unminimize
-  bindKey('f', MOD, () => toggleNativeFullScreen());
-  bindKey('f', ALTMOD, () => toggleFloatFocusedWindow());
+  // Workspace zoom (tmux-style), native fullscreen, client floating, pseudotile & LIFO minimize/unminimize
+  bindKey('f', MOD, () => hlwmToggleWorkspaceZoom());
+  bindKey('f', ALTMOD, () => toggleNativeFullScreen());
+  bindKey('f', CTRLMOD, () => toggleFloatFocusedWindow());
   bindKey('p', MOD, () => hlwmTogglePseudotile());
   bindKey('m', ALTMOD, () => hlwmMinimizeFocusedWindow());
   bindKey('m', CTRLMOD, () => hlwmUnminimizeLastWindow());

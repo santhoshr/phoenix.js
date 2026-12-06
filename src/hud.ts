@@ -8,7 +8,7 @@ import {
   getFocusedVirtualMonitor,
   getScreenState,
 } from './state';
-import { computeFrameRects, getEffectiveFrameRect, getLeafFrames } from './tree';
+import { computeFrameRects, findFrameById, getEffectiveFrameRect, getLeafFrames } from './tree';
 import { formatFixedWidthTabs, getWindowShortName } from './windows';
 import type { FrameNode, LayoutNode } from './types/wm';
 
@@ -189,6 +189,7 @@ export function renderPersistentHUD(screen?: Screen): void {
   if (STATE.resizeMode) modeBadges.push('⇄ RESIZE');
   if (STATE.monitorLayoutMode) modeBadges.push('◫ MONITOR-MODE');
   if (ws.floating) modeBadges.push('☁ FLOAT-WS');
+  if (sp.visible && sp.focused ? sp.zoomed : ws.zoomed) modeBadges.push('⤢ ZOOM');
   if (sp.visible) modeBadges.push(sp.focused ? '▣ SCRATCH*' : '▢ SCRATCH');
   for (const vm of ss.virtualMonitors) {
     const vmWsName = ss.workspaces[vm.wsIndex]?.name || `WS ${vm.wsIndex + 1}`;
@@ -371,8 +372,25 @@ export function renderFrameTabBars(screen?: Screen): void {
     root: LayoutNode,
     activeFrameId: string,
     bounds: Rectangle,
-    isContainerFocused: boolean
+    isContainerFocused: boolean,
+    isZoomed?: boolean
   ) => {
+    if (isZoomed) {
+      const activeFrame = findFrameById(root, activeFrameId);
+      if (activeFrame && activeFrame.tabs.length > 0) {
+        const gap = CONFIG.GAP;
+        const zoomRect: Rectangle = {
+          x: Math.round(bounds.x + gap),
+          y: Math.round(bounds.y + gap),
+          width: Math.max(200, Math.round(bounds.width - gap * 2)),
+          height: Math.max(140, Math.round(bounds.height - gap * 2)),
+        };
+        const tabsViewport = formatFixedWidthTabs(activeFrame, CONFIG.BAR_VISIBLE_TABS);
+        placeBar(`${isContainerFocused ? '▶▓' : ' ░'} ⤢ ${activeFrame.id} │ ${tabsViewport}`, zoomRect);
+        return;
+      }
+    }
+
     const rects = computeFrameRects(root, bounds, CONFIG.GAP);
     const frames = getLeafFrames(root);
 
@@ -432,7 +450,7 @@ export function renderFrameTabBars(screen?: Screen): void {
       ss.physicalBox ? boxToRect(svf, ss.physicalBox) : svf,
       ss.physicalPad
     );
-    renderTreeBars(physWs.root, physWs.activeFrameId, physBounds, !focusedVm && !spFocused);
+    renderTreeBars(physWs.root, physWs.activeFrameId, physBounds, !focusedVm && !spFocused, physWs.zoomed);
   }
 
   // 2. All visible Virtual Monitors (skip any VM whose workspace is in floating mode)
@@ -445,13 +463,14 @@ export function renderFrameTabBars(screen?: Screen): void {
       vmWs.root,
       vmWs.activeFrameId,
       applyMonitorPadding(boxToRect(svf, vm.box), vm.pad),
-      isVmFocused
+      isVmFocused,
+      vmWs.zoomed
     );
   }
 
   // 3. Scratchpad (if visible)
   if (sp.visible) {
-    renderTreeBars(sp.root, sp.activeFrameId, boxToRect(svf, sp.box), spFocused);
+    renderTreeBars(sp.root, sp.activeFrameId, boxToRect(svf, sp.box), spFocused, sp.zoomed);
   }
 
   // Park any unused modal slots off-screen immediately (zero residue!)
