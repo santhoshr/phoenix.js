@@ -2,12 +2,14 @@ import { CONFIG } from './config';
 import { renderFrameTabBars, renderPersistentHUD } from './hud';
 import {
   STATE,
-  applyMonitorPadding,
   boxToRect,
   currentScreen,
+  getEffectivePhysicalBounds,
+  getEffectiveVmBounds,
   getFocusedVirtualMonitor,
   getScreenState,
   getVisibleWorkspaceIndices,
+  isVirtualMonitorActiveForCurrentWs,
   recordWindowFocus,
   setEventGuard,
 } from './state';
@@ -661,11 +663,8 @@ export function applyLayout(screen?: Screen, options?: ApplyLayoutOptions): void
     }
 
     const physWs = ss.workspaces[ss.activeWsIndex];
-    const physBounds = applyMonitorPadding(
-      ss.physicalBox ? boxToRect(svf, ss.physicalBox) : svf,
-      ss.physicalPad
-    );
-    const visibleVms = ss.virtualMonitors.filter((v) => v.visible);
+    const physBounds = getEffectivePhysicalBounds(ss, svf);
+    const visibleVms = ss.virtualMonitors.filter((v) => isVirtualMonitorActiveForCurrentWs(v, ss));
 
     const activeMonitorHasWindow = spFocused
       ? spHasWindow
@@ -694,7 +693,7 @@ export function applyLayout(screen?: Screen, options?: ApplyLayoutOptions): void
         if (vm.id === focusedVm.id) continue;
         const vmWs = ss.workspaces[vm.wsIndex];
         if (!vmWs) continue;
-        layoutWorkspaceInBounds(vmWs, applyMonitorPadding(boxToRect(svf, vm.box), vm.pad), scr, false, shouldRestackAll, {
+        layoutWorkspaceInBounds(vmWs, getEffectiveVmBounds(ss, vm, svf), scr, false, shouldRestackAll, {
           ...opts,
           raiseActive: false,
         });
@@ -703,7 +702,7 @@ export function applyLayout(screen?: Screen, options?: ApplyLayoutOptions): void
       if (focusedVmWs) {
         layoutWorkspaceInBounds(
           focusedVmWs,
-          applyMonitorPadding(boxToRect(svf, focusedVm.box), focusedVm.pad),
+          getEffectiveVmBounds(ss, focusedVm, svf),
           scr,
           Boolean(opts.focusActive) && !spFocused,
           shouldRaiseFocusedLayer && !spFocused,
@@ -714,7 +713,7 @@ export function applyLayout(screen?: Screen, options?: ApplyLayoutOptions): void
       for (const vm of visibleVms) {
         const vmWs = ss.workspaces[vm.wsIndex];
         if (!vmWs) continue;
-        layoutWorkspaceInBounds(vmWs, applyMonitorPadding(boxToRect(svf, vm.box), vm.pad), scr, false, shouldRestackAll, {
+        layoutWorkspaceInBounds(vmWs, getEffectiveVmBounds(ss, vm, svf), scr, false, shouldRestackAll, {
           ...opts,
           raiseActive: false,
         });

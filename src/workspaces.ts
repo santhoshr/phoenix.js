@@ -9,6 +9,7 @@ import {
   getActiveWorkspace,
   getFocusedVirtualMonitor,
   getScreenState,
+  isVirtualMonitorActiveForCurrentWs,
   nowMs,
   recordWindowFocus,
   setEventGuard,
@@ -457,20 +458,31 @@ export function switchToWorkspace(index: number): void {
   if (focusedVm) {
     if (index === focusedVm.wsIndex) return;
     const oldVmWs = focusedVm.wsIndex;
-    const otherVm = ss.virtualMonitors.find(
-      (v) => v.visible && v.id !== focusedVm.id && v.wsIndex === index
+    const otherPinnedVm = ss.virtualMonitors.find(
+      (v) => v.visible && v.pinned && v.id !== focusedVm.id && v.wsIndex === index
     );
-
-    if (otherVm && otherVm.pinned) {
-      // Target workspace is held by a pinned VM: move focus to it without swapping
-      ss.activeVirtualMonitorId = otherVm.id;
-      ss.lastVirtualMonitorId = otherVm.id;
+    if (otherPinnedVm) {
+      // Target workspace is held by a content-pinned VM: wake its host WS if tag-bound, then focus it
+      const needsHostSwitch =
+        otherPinnedVm.boundWsIndex !== undefined &&
+        otherPinnedVm.boundWsIndex !== null &&
+        otherPinnedVm.boundWsIndex !== ss.activeWsIndex;
+      if (needsHostSwitch) {
+        ss.prevWsIndex = ss.activeWsIndex;
+        ss.activeWsIndex = otherPinnedVm.boundWsIndex!;
+      }
+      ss.activeVirtualMonitorId = otherPinnedVm.id;
+      ss.lastVirtualMonitorId = otherPinnedVm.id;
       ss.scratchpad.focused = false;
       STATE.scratchpadReturnFs = null;
       STATE.helpReturnFs = null;
-      applyLayout(scr, { forceResize: false, raiseAll: true, raiseActive: true, focusActive: true });
+      applyLayout(scr, { forceResize: needsHostSwitch, raiseAll: true, raiseActive: true, focusActive: true });
       return;
     }
+
+    const otherVm = ss.virtualMonitors.find(
+      (v) => isVirtualMonitorActiveForCurrentWs(v, ss) && v.id !== focusedVm.id && v.wsIndex === index
+    );
 
     if (focusedVm.pinned) {
       // Current VM is pinned: never swap/replace its workspace; move focus to target monitor/Physical
@@ -491,12 +503,22 @@ export function switchToWorkspace(index: number): void {
       return;
     }
 
+    if (focusedVm.boundWsIndex !== undefined && focusedVm.boundWsIndex !== null && focusedVm.boundWsIndex === index) {
+      // A tag-bound VM cannot display its own host workspace; focus Physical instead
+      ss.activeVirtualMonitorId = null;
+      ss.scratchpad.focused = false;
+      STATE.scratchpadReturnFs = null;
+      STATE.helpReturnFs = null;
+      applyLayout(scr, { forceResize: false, raiseAll: true, raiseActive: true, focusActive: true });
+      return;
+    }
+
     if (ss.activeWsIndex === index) {
       // Swap with physical monitor (no mirroring)
       ss.activeWsIndex = oldVmWs;
       focusedVm.wsIndex = index;
     } else if (otherVm) {
-      // Swap with other visible VM (no mirroring)
+      // Swap with other active VM (no mirroring)
       otherVm.wsIndex = oldVmWs;
       focusedVm.wsIndex = index;
     } else {
@@ -517,19 +539,40 @@ export function switchToWorkspace(index: number): void {
     }
   }
 
-  // No mirroring: if targetIndex is on a visible VM, move focus if pinned; otherwise swap tags
-  const conflictVm = ss.virtualMonitors.find((v) => v.visible && v.wsIndex === targetIndex);
-  if (conflictVm && targetIndex !== ss.activeWsIndex) {
-    if (conflictVm.pinned) {
-      ss.activeVirtualMonitorId = conflictVm.id;
-      ss.lastVirtualMonitorId = conflictVm.id;
-      ss.scratchpad.focused = false;
-      STATE.scratchpadReturnFs = null;
-      STATE.helpReturnFs = null;
-      applyLayout(scr, { forceResize: false, raiseAll: true, raiseActive: true, focusActive: true });
-      return;
+  // Content-pinned VM check (including tag-bound VMs currently auto-hidden on another workspace)
+  const pinnedOwnerVm = ss.virtualMonitors.find(
+    (v) => v.visible && v.pinned && v.wsIndex === targetIndex
+  );
+  if (pinnedOwnerVm && targetIndex !== ss.activeWsIndex) {
+    const needsHostSwitch =
+      pinnedOwnerVm.boundWsIndex !== undefined &&
+      pinnedOwnerVm.boundWsIndex !== null &&
+      pinnedOwnerVm.boundWsIndex !== ss.activeWsIndex;
+    if (needsHostSwitch) {
+      ss.prevWsIndex = ss.activeWsIndex;
+      ss.activeWsIndex = pinnedOwnerVm.boundWsIndex!;
     }
-    conflictVm.wsIndex = ss.activeWsIndex;
+    ss.activeVirtualMonitorId = pinnedOwnerVm.id;
+    ss.lastVirtualMonitorId = pinnedOwnerVm.id;
+    ss.scratchpad.focused = false;
+    STATE.scratchpadReturnFs = null;
+    STATE.helpReturnFs = null;
+    applyLayout(scr, { forceResize: needsHostSwitch, raiseAll: true, raiseActive: true, focusActive: true });
+    return;
+  }
+
+  // No mirroring: if targetIndex is on an active unpinned VM, swap tags (unless that VM is tag-bound and about to hide)
+  const conflictVm = ss.virtualMonitors.find(
+    (v) => isVirtualMonitorActiveForCurrentWs(v, ss) && v.wsIndex === targetIndex
+  );
+  if (conflictVm && targetIndex !== ss.activeWsIndex) {
+    const willAutoHide =
+      conflictVm.boundWsIndex !== undefined &&
+      conflictVm.boundWsIndex !== null &&
+      conflictVm.boundWsIndex !== targetIndex;
+    if (!willAutoHide) {
+      conflictVm.wsIndex = ss.activeWsIndex;
+    }
   }
 
   const fromTarget: PrevSpaceTarget =
@@ -568,8 +611,20 @@ export function switchToWorkspace(index: number): void {
     }
   }
 
+  const prevWsIdxForTransition = fromTarget.type === 'workspace' ? fromTarget.wsIndex : -1;
+  const hasTagBoundTransition =
+    changedWs &&
+    ss.virtualMonitors.some(
+      (v) =>
+        v.visible &&
+        v.boundWsIndex !== undefined &&
+        v.boundWsIndex !== null &&
+        (v.boundWsIndex === prevWsIdxForTransition || v.boundWsIndex === targetIndex)
+    );
+
   applyLayout(scr, {
     forceResize: changedWs && !fromFullScreen,
+    raiseAll: hasTagBoundTransition && !fromFullScreen,
     raiseActive: true,
     focusActive: true,
   });
@@ -615,9 +670,16 @@ export function cycleWorkspace(delta: number): void {
   if (!ss) return;
   const step = delta >= 0 ? 1 : -1;
 
-  // Build ordered cycle ring: all non-empty workspaces + all full-screen Spaces on this screen
+  // Option 1 (Host-Workspace Cycling): skip workspaces locked inside content-pinned VMs
+  // so META+` cycles cleanly across Physical-eligible workspaces without jarring jump-backs.
+  const pinnedVmWsIndices = new Set<number>(
+    ss.virtualMonitors.filter((v) => v.visible && v.pinned).map((v) => v.wsIndex)
+  );
+
+  // Build ordered cycle ring: all non-empty non-pinned workspaces + all full-screen Spaces
   const targets: CycleTarget[] = [];
   for (let i = 0; i < ss.workspaces.length; i++) {
+    if (pinnedVmWsIndices.has(i)) continue;
     if (isWorkspaceNonEmpty(ss.workspaces[i])) {
       targets.push({ type: 'workspace', wsIndex: i });
     }
@@ -649,7 +711,7 @@ export function cycleWorkspace(delta: number): void {
     }
   }
   const focusedVm = !onFullScreen ? getFocusedVirtualMonitor(ss) : null;
-  const curWsIdx = focusedVm ? focusedVm.wsIndex : ss.activeWsIndex;
+  const curWsIdx = focusedVm && !focusedVm.pinned ? focusedVm.wsIndex : ss.activeWsIndex;
 
   if (curTargetIdx === -1) {
     if (onFullScreen && curSpaceHash !== null) {
@@ -868,6 +930,13 @@ export function removeDynamicWorkspace(targetIndex: number): boolean {
       }
     } else if (vm.wsIndex > targetIndex) {
       vm.wsIndex -= 1;
+    }
+    if (vm.boundWsIndex !== undefined && vm.boundWsIndex !== null) {
+      if (vm.boundWsIndex === targetIndex) {
+        vm.boundWsIndex = null;
+      } else if (vm.boundWsIndex > targetIndex) {
+        vm.boundWsIndex -= 1;
+      }
     }
   }
 

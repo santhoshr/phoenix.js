@@ -6,6 +6,7 @@ import {
   getFocusedVirtualMonitor,
   getScreenState,
   getVisibleWorkspaceIndices,
+  isVirtualMonitorActiveForCurrentWs,
   nextNodeId,
 } from './state';
 import {
@@ -133,7 +134,7 @@ function invalidateAllWindowRects(ss: ScreenState): void {
 }
 
 export function findVirtualMonitorByWs(ss: ScreenState, wsIndex: number): VirtualMonitor | null {
-  return ss.virtualMonitors.find((v) => v.visible && v.wsIndex === wsIndex) || null;
+  return ss.virtualMonitors.find((v) => isVirtualMonitorActiveForCurrentWs(v, ss) && v.wsIndex === wsIndex) || null;
 }
 
 export function findFirstFreeWorkspaceIndex(ss: ScreenState, excludeWsIndex?: number): number | null {
@@ -467,12 +468,46 @@ export function resizeFocusedVirtualMonitorBox(dir: CardinalDirection, step = 0.
  * Returns true if cycled within Virtual Monitors, or false if there are no visible VMs
  * (allowing caller to fall back to physical multi-display cycling).
  */
+export function bindVirtualMonitorToWorkspace(
+  vm: VirtualMonitor,
+  boundWsIndex: number | null,
+  scr?: Screen
+): void {
+  const targetScr = scr || currentScreen();
+  const ss = getScreenState(targetScr);
+  if (!targetScr || !ss) return;
+
+  if (boundWsIndex !== null) {
+    if (boundWsIndex < 0 || boundWsIndex >= ss.workspaces.length) {
+      notifyToast(`Workspace ${boundWsIndex + 1} does not exist`, 1.4);
+      return;
+    }
+    if (boundWsIndex === vm.wsIndex) {
+      notifyToast(`Cannot bind ${vm.name} to its own displayed workspace (${ss.workspaces[vm.wsIndex]?.name || `WS ${vm.wsIndex + 1}`})`, 1.6);
+      return;
+    }
+    vm.boundWsIndex = boundWsIndex;
+    if (ss.activeVirtualMonitorId === vm.id && ss.activeWsIndex !== boundWsIndex) {
+      ss.activeVirtualMonitorId = null;
+    }
+    invalidateAllWindowRects(ss);
+    applyLayout(targetScr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+    const hostName = ss.workspaces[boundWsIndex]?.name || `WS ${boundWsIndex + 1}`;
+    notifyToast(`Bound ${vm.name} → ${hostName}`, 1.3);
+  } else {
+    vm.boundWsIndex = null;
+    invalidateAllWindowRects(ss);
+    applyLayout(targetScr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+    notifyToast(`Unbound ${vm.name} (now Global)`, 1.2);
+  }
+}
+
 export function cycleVirtualMonitorsOnScreen(delta: number): boolean {
   const scr = currentScreen();
   const ss = getScreenState(scr);
   if (!scr || !ss) return false;
 
-  const visibleVms = ss.virtualMonitors.filter((v) => v.visible);
+  const visibleVms = ss.virtualMonitors.filter((v) => isVirtualMonitorActiveForCurrentWs(v, ss));
   if (visibleVms.length === 0) return false;
 
   // Ring: [null (physical), vm1.id, vm2.id, ...]
@@ -560,6 +595,7 @@ export interface MonitorLayoutDraft {
   removedVmIds: Set<string>;
   floatedVmIds: Set<string>;
   pinnedIds: Set<string>;
+  boundWsById: Record<string, number | null>;
   pads: Record<string, MonitorPadding>;
   gap: number;
   newCounter: number;
@@ -614,6 +650,10 @@ export function createMonitorDraft(ss: ScreenState): MonitorLayoutDraft {
   const pinnedIds = new Set<string>(
     ss.virtualMonitors.filter((v) => v.pinned).map((v) => v.id)
   );
+  const boundWsById: Record<string, number | null> = {};
+  for (const vm of ss.virtualMonitors) {
+    boundWsById[vm.id] = vm.boundWsIndex !== undefined && vm.boundWsIndex !== null ? vm.boundWsIndex : null;
+  }
   const pads: Record<string, MonitorPadding> = {
     [PHYSICAL_MONITOR_NODE_ID]: {
       top: ss.physicalPad?.top || 0,
@@ -636,6 +676,7 @@ export function createMonitorDraft(ss: ScreenState): MonitorLayoutDraft {
     removedVmIds: new Set<string>(),
     floatedVmIds: new Set<string>(),
     pinnedIds,
+    boundWsById,
     pads,
     gap: CONFIG.GAP,
     newCounter: 0,
@@ -760,6 +801,29 @@ export function draftTogglePinSelected(draft: MonitorLayoutDraft): string | null
   return null;
 }
 
+export function draftToggleBindTagSelected(
+  draft: MonitorLayoutDraft,
+  hostWsIndex: number,
+  ss: ScreenState
+): string | null {
+  if (draft.selectedId === PHYSICAL_MONITOR_NODE_ID) {
+    return 'Physical Monitor cannot be bound to a workspace (select a VM tile)';
+  }
+  const cur = draft.boundWsById[draft.selectedId];
+  if (cur !== undefined && cur !== null) {
+    draft.boundWsById[draft.selectedId] = null;
+    return null;
+  }
+  if (!isDraftNewId(draft.selectedId)) {
+    const vm = ss.virtualMonitors.find((v) => v.id === draft.selectedId);
+    if (vm && vm.wsIndex === hostWsIndex) {
+      return 'Cannot bind VM to its own displayed workspace';
+    }
+  }
+  draft.boundWsById[draft.selectedId] = hostWsIndex;
+  return null;
+}
+
 export function draftAdjustGap(draft: MonitorLayoutDraft, delta: number): void {
   draft.gap = Math.min(40, Math.max(0, draft.gap + delta));
 }
@@ -845,6 +909,9 @@ export function commitMonitorDraft(draft: MonitorLayoutDraft, scr?: Screen): voi
     }
     const oldDraftId = leaf.id;
     const isPinned = draft.pinnedIds.has(oldDraftId);
+    const rawBoundWs = draft.boundWsById[oldDraftId];
+    const boundWs =
+      rawBoundWs !== undefined && rawBoundWs !== null && rawBoundWs !== freeWs ? rawBoundWs : null;
     const draftPad = draft.pads[oldDraftId];
     const num = ss.virtualMonitors.length + 1;
     const vm: VirtualMonitor = {
@@ -854,11 +921,16 @@ export function commitMonitorDraft(draft: MonitorLayoutDraft, scr?: Screen): voi
       visible: true,
       box: nextDefaultVmBox(ss.virtualMonitors.length),
       pinned: isPinned,
+      boundWsIndex: boundWs,
       pad: draftPad ? { ...draftPad } : { top: 0, right: 0, bottom: 0, left: 0 },
     };
     if (isPinned) {
       draft.pinnedIds.delete(oldDraftId);
       draft.pinnedIds.add(vm.id);
+    }
+    if (boundWs !== null) {
+      draft.boundWsById[vm.id] = boundWs;
+      delete draft.boundWsById[oldDraftId];
     }
     if (draftPad) {
       draft.pads[vm.id] = { ...draftPad };
@@ -881,6 +953,8 @@ export function commitMonitorDraft(draft: MonitorLayoutDraft, scr?: Screen): voi
   for (const vm of ss.virtualMonitors) {
     if (findFrameById(finalRoot, vm.id)) {
       vm.pinned = draft.pinnedIds.has(vm.id);
+      const bws = draft.boundWsById[vm.id];
+      vm.boundWsIndex = bws !== undefined && bws !== null && bws !== vm.wsIndex ? bws : null;
     }
     if (draft.pads[vm.id]) {
       vm.pad = { ...draft.pads[vm.id] };

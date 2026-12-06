@@ -1,12 +1,14 @@
 import { ALTMETA_SYM, CONFIG, META_SYM, OFFSCREEN_ORIGIN } from './config';
 import {
   STATE,
-  applyMonitorPadding,
   boxToRect,
   currentScreen,
   getActiveWorkspace,
+  getEffectivePhysicalBounds,
+  getEffectiveVmBounds,
   getFocusedVirtualMonitor,
   getScreenState,
+  isVirtualMonitorActiveForCurrentWs,
 } from './state';
 import { computeFrameRects, findFrameById, getEffectiveFrameRect, getLeafFrames } from './tree';
 import { formatFixedWidthTabs, getWindowShortName } from './windows';
@@ -194,12 +196,15 @@ export function renderPersistentHUD(screen?: Screen): void {
   for (const vm of ss.virtualMonitors) {
     const vmWsName = ss.workspaces[vm.wsIndex]?.name || `WS ${vm.wsIndex + 1}`;
     const pin = vm.pinned ? '📌' : '';
-    if (!vm.visible) {
-      modeBadges.push(`▫ ${pin}${vm.name}`);
+    const tagBind =
+      vm.boundWsIndex !== undefined && vm.boundWsIndex !== null ? `@W${vm.boundWsIndex + 1}` : '';
+    const isActiveHere = isVirtualMonitorActiveForCurrentWs(vm, ss);
+    if (!isActiveHere) {
+      modeBadges.push(`▫ ${pin}${vm.name}${tagBind}`);
     } else if (focusedVm && focusedVm.id === vm.id && (!sp.visible || !sp.focused)) {
-      modeBadges.push(`▣ ${pin}${vm.name}*(${vmWsName})`);
+      modeBadges.push(`▣ ${pin}${vm.name}${tagBind}*(${vmWsName})`);
     } else {
-      modeBadges.push(`▢ ${pin}${vm.name}(${vmWsName})`);
+      modeBadges.push(`▢ ${pin}${vm.name}${tagBind}(${vmWsName})`);
     }
   }
   if (STATE.tagged.size > 0) modeBadges.push(`🏷 ${STATE.tagged.size}`);
@@ -265,11 +270,16 @@ export function renderPersistentHUD(screen?: Screen): void {
       const vmWs = ss.workspaces[vm.wsIndex];
       const vmWsLabel = vmWs ? vmWs.name : `WS ${vm.wsIndex + 1}`;
       const pin = vm.pinned ? '📌' : '';
+      const tagBind =
+        vm.boundWsIndex !== undefined && vm.boundWsIndex !== null ? ` @WS${vm.boundWsIndex + 1}` : '';
+      const isActiveHere = isVirtualMonitorActiveForCurrentWs(vm, ss);
       const isVmFocused = Boolean(focusedVm && focusedVm.id === vm.id && (!sp.visible || !sp.focused));
       if (!vm.visible) {
-        lines.push(` ▫ ${pin}${vm.name} (${vmWsLabel}) [hidden]`);
+        lines.push(` ▫ ${pin}${vm.name}${tagBind} (${vmWsLabel}) [hidden]`);
+      } else if (!isActiveHere) {
+        lines.push(` ▫ ${pin}${vm.name}${tagBind} (${vmWsLabel}) [bound]`);
       } else {
-        lines.push(`${isVmFocused ? '▶' : ' '}▣ ${pin}${vm.name} (${vmWsLabel})`);
+        lines.push(`${isVmFocused ? '▶' : ' '}▣ ${pin}${vm.name}${tagBind} (${vmWsLabel})`);
         if (vmWs) {
           lines.push(formatTreeDiagram(vmWs.root, isVmFocused ? vmWs.activeFrameId : null, '  '));
         }
@@ -446,23 +456,20 @@ export function renderFrameTabBars(screen?: Screen): void {
   // 1. Physical monitor (skip if in workspace floating mode)
   const physWs = ss.workspaces[ss.activeWsIndex];
   if (physWs && !physWs.floating) {
-    const physBounds = applyMonitorPadding(
-      ss.physicalBox ? boxToRect(svf, ss.physicalBox) : svf,
-      ss.physicalPad
-    );
+    const physBounds = getEffectivePhysicalBounds(ss, svf);
     renderTreeBars(physWs.root, physWs.activeFrameId, physBounds, !focusedVm && !spFocused, physWs.zoomed);
   }
 
-  // 2. All visible Virtual Monitors (skip any VM whose workspace is in floating mode)
+  // 2. All active Virtual Monitors for current workspace (skip any VM whose workspace is in floating mode)
   for (const vm of ss.virtualMonitors) {
-    if (!vm.visible) continue;
+    if (!isVirtualMonitorActiveForCurrentWs(vm, ss)) continue;
     const vmWs = ss.workspaces[vm.wsIndex];
     if (!vmWs || vmWs.floating) continue;
     const isVmFocused = Boolean(focusedVm && focusedVm.id === vm.id && !spFocused);
     renderTreeBars(
       vmWs.root,
       vmWs.activeFrameId,
-      applyMonitorPadding(boxToRect(svf, vm.box), vm.pad),
+      getEffectiveVmBounds(ss, vm, svf),
       isVmFocused,
       vmWs.zoomed
     );

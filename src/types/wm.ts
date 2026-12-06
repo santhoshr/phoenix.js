@@ -66,6 +66,7 @@ export interface VirtualMonitor {
   visible: boolean;
   box: ScratchpadBox;
   pinned?: boolean;
+  boundWsIndex?: number | null;
   pad?: MonitorPadding;
 }
 
@@ -254,6 +255,7 @@ export interface SavedVirtualMonitor {
   visible: boolean;
   box: ScratchpadBox;
   pinned?: boolean;
+  boundWsIndex?: number | null;
   pad?: MonitorPadding;
 }
 

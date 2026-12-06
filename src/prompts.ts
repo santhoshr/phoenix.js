@@ -19,11 +19,13 @@ import {
   getActiveTreeContext,
   getFocusedVirtualMonitor,
   getScreenState,
+  isVirtualMonitorActiveForCurrentWs,
   recordWindowFocus,
   setEventGuard,
 } from './state';
 import { findFrameById, getLeafFrames, normalizeFrameTabsAndScroll } from './tree';
 import {
+  bindVirtualMonitorToWorkspace,
   createVirtualMonitor,
   findVirtualMonitorByQuery,
   focusPhysicalMonitor,
@@ -695,6 +697,8 @@ const VM_MENU_COMMANDS: string[] = [
   '<name> | <#> | physical  : Focus / show matching VM (or 0/physical/main)',
   'size <w%> [h%]           : Resize overlapping VM box (min 20, max 100)',
   'pos <x%> <y%>            : Move overlapping VM box top-left (min 0, max 80)',
+  'bind [ws#]               : Pin active VM visibility to host WS (default: current WS)',
+  'unbind [name]            : Unbind VM from host WS (make Global again)',
   'hide [name]              : Hide active (or named) VM & park its workspace',
   'show [name]              : Show & focus hidden VM',
   'rm [name]                : Remove active (or named) VM',
@@ -727,10 +731,15 @@ function buildVirtualMonitorMenuPanel(query: string): string {
         const isFocused = Boolean(focusedVm && focusedVm.id === vm.id);
         const marker = isFocused ? '▶' : ' ';
         const pinTag = vm.pinned ? '📌 ' : '';
+        const boundTag =
+          vm.boundWsIndex !== undefined && vm.boundWsIndex !== null ? ` @WS${vm.boundWsIndex + 1}` : '';
+        const activeHere = isVirtualMonitorActiveForCurrentWs(vm, ss);
         const status = !vm.visible
           ? 'hidden'
+          : !activeHere
+          ? `bound @WS${(vm.boundWsIndex ?? 0) + 1}`
           : `${isFocused ? 'focused' : 'visible'} · ${Math.round(vm.box.w * 100)}×${Math.round(vm.box.h * 100)}% @ ${Math.round(vm.box.x * 100)},${Math.round(vm.box.y * 100)}%`;
-        const entry = `${marker} ${idx + 1} │ ${(pinTag + vm.name).padEnd(10, ' ')} (${wsName})  [${status}]`;
+        const entry = `${marker} ${idx + 1} │ ${(pinTag + vm.name + boundTag).padEnd(14, ' ')} (${wsName})  [${status}]`;
         if (!q || entry.toLowerCase().includes(q)) {
           lines.push(entry);
         }
@@ -826,6 +835,50 @@ export function queryVirtualMonitor(): void {
           return;
         }
         setVirtualMonitorPosition(targetVm, nums[0], nums[1]);
+        return;
+      }
+
+      if (cmd === 'bind') {
+        const targetVm =
+          getFocusedVirtualMonitor(ss) ||
+          ss.virtualMonitors.find((v) => v.id === ss.lastVirtualMonitorId) ||
+          ss.virtualMonitors.find((v) => v.visible) ||
+          null;
+        if (!targetVm) {
+          notifyToast('No Virtual Monitor to bind', 1.3);
+          return;
+        }
+        let targetWsIdx = ss.activeWsIndex;
+        if (rest) {
+          const parsed = Number(rest.replace(/^ws\s*/i, ''));
+          if (!isNaN(parsed) && parsed >= 1 && parsed <= ss.workspaces.length) {
+            targetWsIdx = parsed - 1;
+          } else {
+            const wsMatch = ss.workspaces.find((w) => w.name.toLowerCase().includes(rest.toLowerCase()));
+            if (wsMatch) {
+              targetWsIdx = wsMatch.index;
+            } else {
+              notifyToast(`No workspace matching "${rest}"`, 1.4);
+              return;
+            }
+          }
+        }
+        bindVirtualMonitorToWorkspace(targetVm, targetWsIdx, scr);
+        return;
+      }
+
+      if (cmd === 'unbind') {
+        const targetVm = rest
+          ? findVirtualMonitorByQuery(ss, rest)
+          : getFocusedVirtualMonitor(ss) ||
+            ss.virtualMonitors.find((v) => v.boundWsIndex !== undefined && v.boundWsIndex !== null) ||
+            ss.virtualMonitors[0] ||
+            null;
+        if (!targetVm) {
+          notifyToast(rest ? `No Virtual Monitor matching "${rest}"` : 'No Virtual Monitor to unbind', 1.4);
+          return;
+        }
+        bindVirtualMonitorToWorkspace(targetVm, null, scr);
         return;
       }
 

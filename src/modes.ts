@@ -40,6 +40,7 @@ import {
   draftResize,
   draftSplit,
   draftSwapDirection,
+  draftToggleBindTagSelected,
   draftTogglePinSelected,
   isDraftNewId,
   resizeFocusedVirtualMonitorBox,
@@ -301,6 +302,8 @@ function renderMonitorDesignerHUD(scr?: Screen, statusNote?: string | null): voi
     (f, isFocused, rect) => {
       const star = isFocused ? '*' : '';
       const pin = draft.pinnedIds.has(f.id) ? '[P]' : '';
+      const bws = draft.boundWsById[f.id];
+      const tagPin = bws !== undefined && bws !== null ? `[T${bws + 1}]` : '';
       const pct = `${Math.round(rect.width / 10)}×${Math.round(rect.height / 10)}%`;
       const padLine = formatPadTag(f.id);
       if (f.id === PHYSICAL_MONITOR_NODE_ID) {
@@ -308,12 +311,12 @@ function renderMonitorDesignerHUD(scr?: Screen, statusNote?: string | null): voi
         return `${star}Physical\n${wsName}\n${pct}${padLine}`;
       }
       if (isDraftNewId(f.id)) {
-        return `${star}${pin}+${f.id}\n(new VM)\n${pct}${padLine}`;
+        return `${star}${pin}${tagPin}+${f.id}\n(new VM)\n${pct}${padLine}`;
       }
       const vm = ss.virtualMonitors.find((v) => v.id === f.id);
       const vmName = vm ? vm.name : f.id;
       const wsName = vm ? ss.workspaces[vm.wsIndex]?.name || `WS ${vm.wsIndex + 1}` : '';
-      return `${star}${pin}${vmName}\n${wsName}\n${pct}${padLine}`;
+      return `${star}${pin}${tagPin}${vmName}\n${wsName}\n${pct}${padLine}`;
     },
     64,
     18
@@ -338,9 +341,9 @@ function renderMonitorDesignerHUD(scr?: Screen, statusNote?: string | null): voi
   lines.push(
     map,
     '  u : H-Split  │  o : V-Split  │  Space : Explode  │  r : Remove',
-    '  HJKL / Arr : Focus  │  Shift+HJKL : Swap  │  Ctrl+HJKL : Resize  │  = : 50/50',
-    '  Alt+HJKL : +Pad  │  Alt+Shift+HJKL : -Pad  │  Shift+p : Pad preset  │  ⌫ : Clear pad',
-    '  [ / ] : Gap ±2px  │  p : Pin VM  │  f : Float VM  │  0 : Reset  │  Enter : Apply'
+    '  HJKL/Arr : Focus  │  Shift+HJKL : Swap  │  Ctrl+HJKL : Resize  │  = : 50/50',
+    '  Alt+HJKL : +Pad  │  Alt+Shift+HJKL : -Pad  │  Shift+p : Preset  │  ⌫ : Clear',
+    '  [ / ] : Gap ±2px  │  p : Pin VM  │  t : Bind WS  │  f : Float  │  0 : Reset'
   );
 
   const text = lines.join('\n');
@@ -441,6 +444,7 @@ export function enterMonitorLayoutMode(): void {
   bindTemp('space', [], () => runDraft((d) => draftExplode(d)));
   bindTemp('r', [], () => runDraft((d) => draftRemoveSelected(d)));
   bindTemp('p', [], () => runDraft((d) => draftTogglePinSelected(d)));
+  bindTemp('t', [], () => runDraft((d) => draftToggleBindTagSelected(d, ss.activeWsIndex, ss)));
   bindTemp('p', ['shift'], () => runDraft((d) => draftCyclePadPreset(d)));
   bindTemp('delete', [], () => runDraft((d) => draftClearPad(d)));
   bindTemp('f', [], () => runDraft((d) => draftFloatSelected(d)));

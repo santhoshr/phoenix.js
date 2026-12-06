@@ -214,10 +214,101 @@ export function applyMonitorPadding(rect: Rectangle, pad?: MonitorPadding | null
   };
 }
 
+export function isVirtualMonitorActiveForCurrentWs(
+  vm: VirtualMonitor,
+  screenState: ScreenState
+): boolean {
+  if (!vm.visible) return false;
+  if (vm.boundWsIndex !== undefined && vm.boundWsIndex !== null) {
+    return vm.boundWsIndex === screenState.activeWsIndex;
+  }
+  return true;
+}
+
+function pruneMonitorTreeForActive(
+  node: LayoutNode | null,
+  activeVmIds: Set<string>
+): LayoutNode | null {
+  if (!node) return null;
+  if (node.type === 'frame') {
+    return node.id === 'physical' || activeVmIds.has(node.id) ? node : null;
+  }
+  const first = pruneMonitorTreeForActive(node.first, activeVmIds);
+  const second = pruneMonitorTreeForActive(node.second, activeVmIds);
+  if (!first && !second) return null;
+  if (!first) return second;
+  if (!second) return first;
+  return { ...node, first, second };
+}
+
+function computeMonitorTreeUnitBoxes(
+  node: LayoutNode,
+  box: ScratchpadBox,
+  out: Record<string, ScratchpadBox>
+): void {
+  if (node.type === 'frame') {
+    out[node.id] = box;
+    return;
+  }
+  const ratio = Math.min(0.85, Math.max(0.15, node.ratio || 0.5));
+  if (node.dir === 'v') {
+    const w1 = box.w * ratio;
+    computeMonitorTreeUnitBoxes(node.first, { x: box.x, y: box.y, w: w1, h: box.h }, out);
+    computeMonitorTreeUnitBoxes(node.second, { x: box.x + w1, y: box.y, w: box.w - w1, h: box.h }, out);
+  } else {
+    const h1 = box.h * ratio;
+    computeMonitorTreeUnitBoxes(node.first, { x: box.x, y: box.y, w: box.w, h: h1 }, out);
+    computeMonitorTreeUnitBoxes(node.second, { x: box.x, y: box.y + h1, w: box.w, h: box.h - h1 }, out);
+  }
+}
+
+/**
+ * Computes effective monitor boxes for the currently active workspace, dynamically
+ * pruning any tag-bound VMs that belong to other workspaces so Physical (and any
+ * remaining active VMs) automatically expand to fill the freed space.
+ */
+export function getEffectiveMonitorBoxes(screenState: ScreenState): {
+  physicalBox: ScratchpadBox | null;
+  vmBoxes: Record<string, ScratchpadBox>;
+} {
+  if (!screenState.monitorTree) {
+    return { physicalBox: screenState.physicalBox, vmBoxes: {} };
+  }
+  const activeVmIds = new Set(
+    screenState.virtualMonitors
+      .filter((v) => isVirtualMonitorActiveForCurrentWs(v, screenState))
+      .map((v) => v.id)
+  );
+  const pruned = pruneMonitorTreeForActive(screenState.monitorTree, activeVmIds);
+  if (!pruned || (pruned.type === 'frame' && pruned.id === 'physical')) {
+    return { physicalBox: null, vmBoxes: {} };
+  }
+  const boxes: Record<string, ScratchpadBox> = {};
+  computeMonitorTreeUnitBoxes(pruned, { x: 0, y: 0, w: 1, h: 1 }, boxes);
+  const physBox = boxes['physical'] || null;
+  delete boxes['physical'];
+  return { physicalBox: physBox, vmBoxes: boxes };
+}
+
+export function getEffectivePhysicalBounds(screenState: ScreenState, svf: Rectangle): Rectangle {
+  const { physicalBox } = getEffectiveMonitorBoxes(screenState);
+  return applyMonitorPadding(physicalBox ? boxToRect(svf, physicalBox) : svf, screenState.physicalPad);
+}
+
+export function getEffectiveVmBounds(
+  screenState: ScreenState,
+  vm: VirtualMonitor,
+  svf: Rectangle
+): Rectangle {
+  const { vmBoxes } = getEffectiveMonitorBoxes(screenState);
+  const box = vmBoxes[vm.id] || vm.box;
+  return applyMonitorPadding(boxToRect(svf, box), vm.pad);
+}
+
 export function getFocusedVirtualMonitor(screenState: ScreenState): VirtualMonitor | null {
   if (!screenState.activeVirtualMonitorId) return null;
   const vm = screenState.virtualMonitors.find(
-    (v) => v.id === screenState.activeVirtualMonitorId && v.visible
+    (v) => v.id === screenState.activeVirtualMonitorId && isVirtualMonitorActiveForCurrentWs(v, screenState)
   );
   if (!vm) {
     screenState.activeVirtualMonitorId = null;
@@ -237,7 +328,7 @@ export function getActiveWorkspace(screenState: ScreenState): WorkspaceState {
 export function getVisibleWorkspaceIndices(screenState: ScreenState): Set<number> {
   const set = new Set<number>([screenState.activeWsIndex]);
   for (const vm of screenState.virtualMonitors) {
-    if (vm.visible) set.add(vm.wsIndex);
+    if (isVirtualMonitorActiveForCurrentWs(vm, screenState)) set.add(vm.wsIndex);
   }
   return set;
 }
@@ -277,7 +368,7 @@ export function getActiveTreeContext(screen?: Screen): TreeContext {
       screen: scr,
       screenState: ss,
       workspace: ws,
-      bounds: applyMonitorPadding(boxToRect(svf, vm.box), vm.pad),
+      bounds: getEffectiveVmBounds(ss, vm, svf),
       get root(): LayoutNode {
         return ws.root;
       },
@@ -294,10 +385,7 @@ export function getActiveTreeContext(screen?: Screen): TreeContext {
   }
 
   const ws = ss.workspaces[ss.activeWsIndex];
-  const bounds = applyMonitorPadding(
-    ss.physicalBox ? boxToRect(svf, ss.physicalBox) : svf,
-    ss.physicalPad
-  );
+  const bounds = getEffectivePhysicalBounds(ss, svf);
   return {
     isScratchpad: false,
     screen: scr,

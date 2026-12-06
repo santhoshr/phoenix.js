@@ -49,11 +49,11 @@ A **`herbstluftwm`-first (with optional NotionWM mode) manual tiling, tabbed, sc
 
 ### 2. Virtual Monitors (VMs) & HUD Monitor Layout Designer (`CTRL + META + F8`)
 - **Strict 1-to-1 Monitor-to-Workspace Ownership**: Physical monitor and every Virtual Monitor each own a distinct workspace (no mirroring), rendered with strict bottom-to-top z-order layering (`bringToFront`).
-- **VM Menu (`META + F8`)**: Live-filtering sub-panel below the prompt (`Enter`/`Tab` toggles Physical↔last VM, `cr [name]`, `<name/#>/physical`, `size <w%> [h%]` 20–100, `pos <x%> <y%>` 0–80, `hide`, `show`, `rm`, `<#>:Name` / `rename`, `restore`).
+- **VM Menu (`META + F8`)**: Live-filtering sub-panel below the prompt (`Enter`/`Tab` toggles Physical↔last VM, `cr [name]`, `<name/#>/physical`, `size <w%> [h%]` 20–100, `pos <x%> <y%>` 0–80, `bind [ws#]`, `unbind`, `hide`, `show`, `rm`, `<#>:Name` / `rename`, `restore`).
 - **Virtualize / Dock (`ALTMETA + F8`)**: Promotes the current physical workspace into a VM, or docks a VM back to the physical monitor.
 - **Monitor Layout Designer (`CTRL + META + F8`)**:
   - Oversized centered `64 × 18` **draft-only** HUD that mutates no real windows/VMs until **`Enter`** (**`Esc`** cancels).
-  - **Tree & VM controls**: `u` (H-split), `o` (V-split), `Space` (explode), `r` (remove), `HJKL`/Arrows (focus), `Shift + HJKL` (swap), `Ctrl + HJKL` (resize, `=` 50/50, `Shift + =` equalize all), `p` (pin VM — single-width `[P]` in ASCII box and `📌` in HUD/menu; pinned VM's workspace moves focus instead of swapping), `f` (float/detach VM from tree), `0` (reset to Physical 100%).
+  - **Tree & VM controls**: `u` (H-split), `o` (V-split), `Space` (explode), `r` (remove), `HJKL`/Arrows (focus), `Shift + HJKL` (swap), `Ctrl + HJKL` (resize, `=` 50/50, `Shift + =` equalize all), `p` (content-pin VM — `[P]` in ASCII box, `📌` in HUD/menu; locks `vm.wsIndex`), **`t` (tag-pin / bind VM to current host workspace — `[T#]` in ASCII box, `@WS#` in HUD/menu; auto-hides & expands Physical when leaving host WS)**, `f` (float/detach VM from tree), `0` (reset to Physical 100%).
   - **Per-Monitor Padding & Live Gaps**:
     - `]` / `[`: Increase / decrease global `CONFIG.GAP` by `2px` (`0–40px`).
     - `Alt + HJKL/Arrows` / `Alt + Shift + HJKL/Arrows`: Add `+12px` / remove `-12px` padding on Left/Bottom/Top/Right of the selected monitor (`ss.physicalPad` or `vm.pad`).
@@ -110,7 +110,7 @@ A **`herbstluftwm`-first (with optional NotionWM mode) manual tiling, tabbed, sc
 | `META + Z` | **Shade / unshade** window |
 | `META + T` / `ALTMETA + T` / `META + N` | Toggle tag / Clear all tags / Attach all tagged windows to active frame |
 | `META + F8` / `ALTMETA + F8` | **Virtual Monitor Menu** / Virtualize current workspace into VM (or dock VM) |
-| `CTRL + META + F8` | **Monitor Layout Designer** (`u/o/Space/r/HJKL/Shift+HJKL/Ctrl+HJKL/p/f/0`, `[/]` gap, `Alt+HJKL` pad, `Shift+p` presets, `Backspace` clear pad, `Enter` apply) |
+| `CTRL + META + F8` | **Monitor Layout Designer** (`u/o/Space/r/HJKL/Shift+HJKL/Ctrl+HJKL/p/t/f/0`, `[/]` gap, `Alt+HJKL` pad, `Shift+p` presets, `Backspace` clear pad, `Enter` apply) |
 | `META + 1..9, 0` / `ALTMETA + 1..9, 0` | Switch workspace (repeat alternates to previous) / Move window to workspace |
 | `META + \`` / `ALTMETA + \`` | Cycle next / previous non-empty workspace & native full-screen Spaces |
 | `META + F9` / `ALTMETA + F9` | **Workspace Menu** (`cr`, `rm` 11+, rename, `restore`) / Reset workspace split |

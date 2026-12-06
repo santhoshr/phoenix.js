@@ -264,10 +264,71 @@
       height: Math.max(140, rect.height - effTop - effBottom)
     };
   }
+  function isVirtualMonitorActiveForCurrentWs(vm, screenState) {
+    if (!vm.visible) return false;
+    if (vm.boundWsIndex !== void 0 && vm.boundWsIndex !== null) {
+      return vm.boundWsIndex === screenState.activeWsIndex;
+    }
+    return true;
+  }
+  function pruneMonitorTreeForActive(node, activeVmIds) {
+    if (!node) return null;
+    if (node.type === "frame") {
+      return node.id === "physical" || activeVmIds.has(node.id) ? node : null;
+    }
+    const first = pruneMonitorTreeForActive(node.first, activeVmIds);
+    const second = pruneMonitorTreeForActive(node.second, activeVmIds);
+    if (!first && !second) return null;
+    if (!first) return second;
+    if (!second) return first;
+    return { ...node, first, second };
+  }
+  function computeMonitorTreeUnitBoxes(node, box, out) {
+    if (node.type === "frame") {
+      out[node.id] = box;
+      return;
+    }
+    const ratio = Math.min(0.85, Math.max(0.15, node.ratio || 0.5));
+    if (node.dir === "v") {
+      const w1 = box.w * ratio;
+      computeMonitorTreeUnitBoxes(node.first, { x: box.x, y: box.y, w: w1, h: box.h }, out);
+      computeMonitorTreeUnitBoxes(node.second, { x: box.x + w1, y: box.y, w: box.w - w1, h: box.h }, out);
+    } else {
+      const h1 = box.h * ratio;
+      computeMonitorTreeUnitBoxes(node.first, { x: box.x, y: box.y, w: box.w, h: h1 }, out);
+      computeMonitorTreeUnitBoxes(node.second, { x: box.x, y: box.y + h1, w: box.w, h: box.h - h1 }, out);
+    }
+  }
+  function getEffectiveMonitorBoxes(screenState) {
+    if (!screenState.monitorTree) {
+      return { physicalBox: screenState.physicalBox, vmBoxes: {} };
+    }
+    const activeVmIds = new Set(
+      screenState.virtualMonitors.filter((v) => isVirtualMonitorActiveForCurrentWs(v, screenState)).map((v) => v.id)
+    );
+    const pruned = pruneMonitorTreeForActive(screenState.monitorTree, activeVmIds);
+    if (!pruned || pruned.type === "frame" && pruned.id === "physical") {
+      return { physicalBox: null, vmBoxes: {} };
+    }
+    const boxes = {};
+    computeMonitorTreeUnitBoxes(pruned, { x: 0, y: 0, w: 1, h: 1 }, boxes);
+    const physBox = boxes["physical"] || null;
+    delete boxes["physical"];
+    return { physicalBox: physBox, vmBoxes: boxes };
+  }
+  function getEffectivePhysicalBounds(screenState, svf) {
+    const { physicalBox } = getEffectiveMonitorBoxes(screenState);
+    return applyMonitorPadding(physicalBox ? boxToRect(svf, physicalBox) : svf, screenState.physicalPad);
+  }
+  function getEffectiveVmBounds(screenState, vm, svf) {
+    const { vmBoxes } = getEffectiveMonitorBoxes(screenState);
+    const box = vmBoxes[vm.id] || vm.box;
+    return applyMonitorPadding(boxToRect(svf, box), vm.pad);
+  }
   function getFocusedVirtualMonitor(screenState) {
     if (!screenState.activeVirtualMonitorId) return null;
     const vm = screenState.virtualMonitors.find(
-      (v) => v.id === screenState.activeVirtualMonitorId && v.visible
+      (v) => v.id === screenState.activeVirtualMonitorId && isVirtualMonitorActiveForCurrentWs(v, screenState)
     );
     if (!vm) {
       screenState.activeVirtualMonitorId = null;
@@ -285,7 +346,7 @@
   function getVisibleWorkspaceIndices(screenState) {
     const set = /* @__PURE__ */ new Set([screenState.activeWsIndex]);
     for (const vm of screenState.virtualMonitors) {
-      if (vm.visible) set.add(vm.wsIndex);
+      if (isVirtualMonitorActiveForCurrentWs(vm, screenState)) set.add(vm.wsIndex);
     }
     return set;
   }
@@ -322,7 +383,7 @@
         screen: scr,
         screenState: ss,
         workspace: ws2,
-        bounds: applyMonitorPadding(boxToRect(svf, vm.box), vm.pad),
+        bounds: getEffectiveVmBounds(ss, vm, svf),
         get root() {
           return ws2.root;
         },
@@ -338,10 +399,7 @@
       };
     }
     const ws = ss.workspaces[ss.activeWsIndex];
-    const bounds = applyMonitorPadding(
-      ss.physicalBox ? boxToRect(svf, ss.physicalBox) : svf,
-      ss.physicalPad
-    );
+    const bounds = getEffectivePhysicalBounds(ss, svf);
     return {
       isScratchpad: false,
       screen: scr,
@@ -1039,12 +1097,14 @@
     for (const vm of ss.virtualMonitors) {
       const vmWsName = ss.workspaces[vm.wsIndex]?.name || `WS ${vm.wsIndex + 1}`;
       const pin = vm.pinned ? "📌" : "";
-      if (!vm.visible) {
-        modeBadges.push(`▫ ${pin}${vm.name}`);
+      const tagBind = vm.boundWsIndex !== void 0 && vm.boundWsIndex !== null ? `@W${vm.boundWsIndex + 1}` : "";
+      const isActiveHere = isVirtualMonitorActiveForCurrentWs(vm, ss);
+      if (!isActiveHere) {
+        modeBadges.push(`▫ ${pin}${vm.name}${tagBind}`);
       } else if (focusedVm && focusedVm.id === vm.id && (!sp.visible || !sp.focused)) {
-        modeBadges.push(`▣ ${pin}${vm.name}*(${vmWsName})`);
+        modeBadges.push(`▣ ${pin}${vm.name}${tagBind}*(${vmWsName})`);
       } else {
-        modeBadges.push(`▢ ${pin}${vm.name}(${vmWsName})`);
+        modeBadges.push(`▢ ${pin}${vm.name}${tagBind}(${vmWsName})`);
       }
     }
     if (STATE.tagged.size > 0) modeBadges.push(`🏷 ${STATE.tagged.size}`);
@@ -1098,11 +1158,15 @@
         const vmWs = ss.workspaces[vm.wsIndex];
         const vmWsLabel = vmWs ? vmWs.name : `WS ${vm.wsIndex + 1}`;
         const pin = vm.pinned ? "📌" : "";
+        const tagBind = vm.boundWsIndex !== void 0 && vm.boundWsIndex !== null ? ` @WS${vm.boundWsIndex + 1}` : "";
+        const isActiveHere = isVirtualMonitorActiveForCurrentWs(vm, ss);
         const isVmFocused = Boolean(focusedVm && focusedVm.id === vm.id && (!sp.visible || !sp.focused));
         if (!vm.visible) {
-          lines.push(` ▫ ${pin}${vm.name} (${vmWsLabel}) [hidden]`);
+          lines.push(` ▫ ${pin}${vm.name}${tagBind} (${vmWsLabel}) [hidden]`);
+        } else if (!isActiveHere) {
+          lines.push(` ▫ ${pin}${vm.name}${tagBind} (${vmWsLabel}) [bound]`);
         } else {
-          lines.push(`${isVmFocused ? "▶" : " "}▣ ${pin}${vm.name} (${vmWsLabel})`);
+          lines.push(`${isVmFocused ? "▶" : " "}▣ ${pin}${vm.name}${tagBind} (${vmWsLabel})`);
           if (vmWs) {
             lines.push(formatTreeDiagram(vmWs.root, isVmFocused ? vmWs.activeFrameId : null, "  "));
           }
@@ -1252,21 +1316,18 @@
     };
     const physWs = ss.workspaces[ss.activeWsIndex];
     if (physWs && !physWs.floating) {
-      const physBounds = applyMonitorPadding(
-        ss.physicalBox ? boxToRect(svf, ss.physicalBox) : svf,
-        ss.physicalPad
-      );
+      const physBounds = getEffectivePhysicalBounds(ss, svf);
       renderTreeBars(physWs.root, physWs.activeFrameId, physBounds, !focusedVm && !spFocused, physWs.zoomed);
     }
     for (const vm of ss.virtualMonitors) {
-      if (!vm.visible) continue;
+      if (!isVirtualMonitorActiveForCurrentWs(vm, ss)) continue;
       const vmWs = ss.workspaces[vm.wsIndex];
       if (!vmWs || vmWs.floating) continue;
       const isVmFocused = Boolean(focusedVm && focusedVm.id === vm.id && !spFocused);
       renderTreeBars(
         vmWs.root,
         vmWs.activeFrameId,
-        applyMonitorPadding(boxToRect(svf, vm.box), vm.pad),
+        getEffectiveVmBounds(ss, vm, svf),
         isVmFocused,
         vmWs.zoomed
       );
@@ -1825,11 +1886,8 @@
         }
       }
       const physWs = ss.workspaces[ss.activeWsIndex];
-      const physBounds = applyMonitorPadding(
-        ss.physicalBox ? boxToRect(svf, ss.physicalBox) : svf,
-        ss.physicalPad
-      );
-      const visibleVms = ss.virtualMonitors.filter((v) => v.visible);
+      const physBounds = getEffectivePhysicalBounds(ss, svf);
+      const visibleVms = ss.virtualMonitors.filter((v) => isVirtualMonitorActiveForCurrentWs(v, ss));
       const activeMonitorHasWindow = spFocused ? spHasWindow : focusedVm ? workspaceHasAnyWindow(ss.workspaces[focusedVm.wsIndex]) : workspaceHasAnyWindow(physWs);
       const shouldRestackAll = Boolean(opts.raiseAll) && Boolean(opts.focusActive) && activeMonitorHasWindow;
       const shouldRaiseFocusedLayer = Boolean(opts.focusActive) && activeMonitorHasWindow && (visibleVms.length > 0 || sp.visible || Boolean(opts.raiseAll));
@@ -1845,7 +1903,7 @@
           if (vm.id === focusedVm.id) continue;
           const vmWs = ss.workspaces[vm.wsIndex];
           if (!vmWs) continue;
-          layoutWorkspaceInBounds(vmWs, applyMonitorPadding(boxToRect(svf, vm.box), vm.pad), scr, false, shouldRestackAll, {
+          layoutWorkspaceInBounds(vmWs, getEffectiveVmBounds(ss, vm, svf), scr, false, shouldRestackAll, {
             ...opts,
             raiseActive: false
           });
@@ -1854,7 +1912,7 @@
         if (focusedVmWs) {
           layoutWorkspaceInBounds(
             focusedVmWs,
-            applyMonitorPadding(boxToRect(svf, focusedVm.box), focusedVm.pad),
+            getEffectiveVmBounds(ss, focusedVm, svf),
             scr,
             Boolean(opts.focusActive) && !spFocused,
             shouldRaiseFocusedLayer && !spFocused,
@@ -1865,7 +1923,7 @@
         for (const vm of visibleVms) {
           const vmWs = ss.workspaces[vm.wsIndex];
           if (!vmWs) continue;
-          layoutWorkspaceInBounds(vmWs, applyMonitorPadding(boxToRect(svf, vm.box), vm.pad), scr, false, shouldRestackAll, {
+          layoutWorkspaceInBounds(vmWs, getEffectiveVmBounds(ss, vm, svf), scr, false, shouldRestackAll, {
             ...opts,
             raiseActive: false
           });
@@ -2328,18 +2386,26 @@
     if (focusedVm) {
       if (index === focusedVm.wsIndex) return;
       const oldVmWs = focusedVm.wsIndex;
-      const otherVm = ss.virtualMonitors.find(
-        (v) => v.visible && v.id !== focusedVm.id && v.wsIndex === index
+      const otherPinnedVm = ss.virtualMonitors.find(
+        (v) => v.visible && v.pinned && v.id !== focusedVm.id && v.wsIndex === index
       );
-      if (otherVm && otherVm.pinned) {
-        ss.activeVirtualMonitorId = otherVm.id;
-        ss.lastVirtualMonitorId = otherVm.id;
+      if (otherPinnedVm) {
+        const needsHostSwitch = otherPinnedVm.boundWsIndex !== void 0 && otherPinnedVm.boundWsIndex !== null && otherPinnedVm.boundWsIndex !== ss.activeWsIndex;
+        if (needsHostSwitch) {
+          ss.prevWsIndex = ss.activeWsIndex;
+          ss.activeWsIndex = otherPinnedVm.boundWsIndex;
+        }
+        ss.activeVirtualMonitorId = otherPinnedVm.id;
+        ss.lastVirtualMonitorId = otherPinnedVm.id;
         ss.scratchpad.focused = false;
         STATE.scratchpadReturnFs = null;
         STATE.helpReturnFs = null;
-        applyLayout(scr, { forceResize: false, raiseAll: true, raiseActive: true, focusActive: true });
+        applyLayout(scr, { forceResize: needsHostSwitch, raiseAll: true, raiseActive: true, focusActive: true });
         return;
       }
+      const otherVm = ss.virtualMonitors.find(
+        (v) => isVirtualMonitorActiveForCurrentWs(v, ss) && v.id !== focusedVm.id && v.wsIndex === index
+      );
       if (focusedVm.pinned) {
         if (otherVm) {
           ss.activeVirtualMonitorId = otherVm.id;
@@ -2355,6 +2421,14 @@
         STATE.scratchpadReturnFs = null;
         STATE.helpReturnFs = null;
         applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+        return;
+      }
+      if (focusedVm.boundWsIndex !== void 0 && focusedVm.boundWsIndex !== null && focusedVm.boundWsIndex === index) {
+        ss.activeVirtualMonitorId = null;
+        ss.scratchpad.focused = false;
+        STATE.scratchpadReturnFs = null;
+        STATE.helpReturnFs = null;
+        applyLayout(scr, { forceResize: false, raiseAll: true, raiseActive: true, focusActive: true });
         return;
       }
       if (ss.activeWsIndex === index) {
@@ -2378,18 +2452,31 @@
         targetIndex = ss.prevWsIndex;
       }
     }
-    const conflictVm = ss.virtualMonitors.find((v) => v.visible && v.wsIndex === targetIndex);
-    if (conflictVm && targetIndex !== ss.activeWsIndex) {
-      if (conflictVm.pinned) {
-        ss.activeVirtualMonitorId = conflictVm.id;
-        ss.lastVirtualMonitorId = conflictVm.id;
-        ss.scratchpad.focused = false;
-        STATE.scratchpadReturnFs = null;
-        STATE.helpReturnFs = null;
-        applyLayout(scr, { forceResize: false, raiseAll: true, raiseActive: true, focusActive: true });
-        return;
+    const pinnedOwnerVm = ss.virtualMonitors.find(
+      (v) => v.visible && v.pinned && v.wsIndex === targetIndex
+    );
+    if (pinnedOwnerVm && targetIndex !== ss.activeWsIndex) {
+      const needsHostSwitch = pinnedOwnerVm.boundWsIndex !== void 0 && pinnedOwnerVm.boundWsIndex !== null && pinnedOwnerVm.boundWsIndex !== ss.activeWsIndex;
+      if (needsHostSwitch) {
+        ss.prevWsIndex = ss.activeWsIndex;
+        ss.activeWsIndex = pinnedOwnerVm.boundWsIndex;
       }
-      conflictVm.wsIndex = ss.activeWsIndex;
+      ss.activeVirtualMonitorId = pinnedOwnerVm.id;
+      ss.lastVirtualMonitorId = pinnedOwnerVm.id;
+      ss.scratchpad.focused = false;
+      STATE.scratchpadReturnFs = null;
+      STATE.helpReturnFs = null;
+      applyLayout(scr, { forceResize: needsHostSwitch, raiseAll: true, raiseActive: true, focusActive: true });
+      return;
+    }
+    const conflictVm = ss.virtualMonitors.find(
+      (v) => isVirtualMonitorActiveForCurrentWs(v, ss) && v.wsIndex === targetIndex
+    );
+    if (conflictVm && targetIndex !== ss.activeWsIndex) {
+      const willAutoHide = conflictVm.boundWsIndex !== void 0 && conflictVm.boundWsIndex !== null && conflictVm.boundWsIndex !== targetIndex;
+      if (!willAutoHide) {
+        conflictVm.wsIndex = ss.activeWsIndex;
+      }
     }
     const fromTarget = fromFullScreen && fromFsSpaceHash ? { type: "fullscreen", spaceHash: fromFsSpaceHash } : { type: "workspace", wsIndex: ss.activeWsIndex };
     const changedWs = ss.activeWsIndex !== targetIndex;
@@ -2418,8 +2505,13 @@
         }
       }
     }
+    const prevWsIdxForTransition = fromTarget.type === "workspace" ? fromTarget.wsIndex : -1;
+    const hasTagBoundTransition = changedWs && ss.virtualMonitors.some(
+      (v) => v.visible && v.boundWsIndex !== void 0 && v.boundWsIndex !== null && (v.boundWsIndex === prevWsIdxForTransition || v.boundWsIndex === targetIndex)
+    );
     applyLayout(scr, {
       forceResize: changedWs && !fromFullScreen,
+      raiseAll: hasTagBoundTransition && !fromFullScreen,
       raiseActive: true,
       focusActive: true
     });
@@ -2464,8 +2556,12 @@
     const ss = getScreenState(scr);
     if (!ss) return;
     const step = delta >= 0 ? 1 : -1;
+    const pinnedVmWsIndices = new Set(
+      ss.virtualMonitors.filter((v) => v.visible && v.pinned).map((v) => v.wsIndex)
+    );
     const targets = [];
     for (let i = 0; i < ss.workspaces.length; i++) {
+      if (pinnedVmWsIndices.has(i)) continue;
       if (isWorkspaceNonEmpty(ss.workspaces[i])) {
         targets.push({ type: "workspace", wsIndex: i });
       }
@@ -2495,7 +2591,7 @@
       }
     }
     const focusedVm = !onFullScreen ? getFocusedVirtualMonitor(ss) : null;
-    const curWsIdx = focusedVm ? focusedVm.wsIndex : ss.activeWsIndex;
+    const curWsIdx = focusedVm && !focusedVm.pinned ? focusedVm.wsIndex : ss.activeWsIndex;
     if (curTargetIdx === -1) {
       if (onFullScreen && curSpaceHash !== null) {
         curTargetIdx = targets.findIndex((t) => t.type === "fullscreen" && t.spaceHash === curSpaceHash);
@@ -2680,6 +2776,13 @@
         }
       } else if (vm.wsIndex > targetIndex) {
         vm.wsIndex -= 1;
+      }
+      if (vm.boundWsIndex !== void 0 && vm.boundWsIndex !== null) {
+        if (vm.boundWsIndex === targetIndex) {
+          vm.boundWsIndex = null;
+        } else if (vm.boundWsIndex > targetIndex) {
+          vm.boundWsIndex -= 1;
+        }
       }
     }
     for (const hStr of Object.keys(STATE.windows)) {
@@ -4789,6 +4892,7 @@
       if (!svm || typeof svm.wsIndex !== "number") continue;
       const wsIdx = Math.max(0, Math.min(ss.workspaces.length - 1, svm.wsIndex));
       const box = clampSavedBox(svm.box) || { x: 0.14, y: 0.14, w: 0.72, h: 0.72 };
+      const rawBound = typeof svm.boundWsIndex === "number" && svm.boundWsIndex >= 0 && svm.boundWsIndex < ss.workspaces.length && svm.boundWsIndex !== wsIdx ? svm.boundWsIndex : null;
       restoredVms.push({
         id: svm.id || nextNodeId("VM"),
         name: svm.name && svm.name.trim() || `VM${i + 1}`,
@@ -4796,6 +4900,7 @@
         visible: Boolean(svm.visible),
         box,
         pinned: Boolean(svm.pinned),
+        boundWsIndex: rawBound,
         pad: svm.pad ? {
           top: Math.max(0, Number(svm.pad.top) || 0),
           right: Math.max(0, Number(svm.pad.right) || 0),
@@ -4937,6 +5042,7 @@
         visible: vm.visible,
         box: { ...vm.box },
         pinned: Boolean(vm.pinned),
+        boundWsIndex: vm.boundWsIndex !== void 0 && vm.boundWsIndex !== null ? vm.boundWsIndex : null,
         pad: vm.pad ? { ...vm.pad } : { top: 0, right: 0, bottom: 0, left: 0 }
       }));
       totalVms += savedVms.length;
@@ -6115,11 +6221,39 @@
     applyLayout(scr, { forceResize: true, focusActive: false });
     return true;
   }
+  function bindVirtualMonitorToWorkspace(vm, boundWsIndex, scr) {
+    const targetScr = scr || currentScreen();
+    const ss = getScreenState(targetScr);
+    if (!targetScr || !ss) return;
+    if (boundWsIndex !== null) {
+      if (boundWsIndex < 0 || boundWsIndex >= ss.workspaces.length) {
+        notifyToast(`Workspace ${boundWsIndex + 1} does not exist`, 1.4);
+        return;
+      }
+      if (boundWsIndex === vm.wsIndex) {
+        notifyToast(`Cannot bind ${vm.name} to its own displayed workspace (${ss.workspaces[vm.wsIndex]?.name || `WS ${vm.wsIndex + 1}`})`, 1.6);
+        return;
+      }
+      vm.boundWsIndex = boundWsIndex;
+      if (ss.activeVirtualMonitorId === vm.id && ss.activeWsIndex !== boundWsIndex) {
+        ss.activeVirtualMonitorId = null;
+      }
+      invalidateAllWindowRects(ss);
+      applyLayout(targetScr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+      const hostName = ss.workspaces[boundWsIndex]?.name || `WS ${boundWsIndex + 1}`;
+      notifyToast(`Bound ${vm.name} → ${hostName}`, 1.3);
+    } else {
+      vm.boundWsIndex = null;
+      invalidateAllWindowRects(ss);
+      applyLayout(targetScr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+      notifyToast(`Unbound ${vm.name} (now Global)`, 1.2);
+    }
+  }
   function cycleVirtualMonitorsOnScreen(delta) {
     const scr = currentScreen();
     const ss = getScreenState(scr);
     if (!scr || !ss) return false;
-    const visibleVms = ss.virtualMonitors.filter((v) => v.visible);
+    const visibleVms = ss.virtualMonitors.filter((v) => isVirtualMonitorActiveForCurrentWs(v, ss));
     if (visibleVms.length === 0) return false;
     const ring = [null, ...visibleVms.map((v) => v.id)];
     const focusedVm = getFocusedVirtualMonitor(ss);
@@ -6222,6 +6356,10 @@
     const pinnedIds = new Set(
       ss.virtualMonitors.filter((v) => v.pinned).map((v) => v.id)
     );
+    const boundWsById = {};
+    for (const vm of ss.virtualMonitors) {
+      boundWsById[vm.id] = vm.boundWsIndex !== void 0 && vm.boundWsIndex !== null ? vm.boundWsIndex : null;
+    }
     const pads = {
       [PHYSICAL_MONITOR_NODE_ID]: {
         top: ss.physicalPad?.top || 0,
@@ -6244,6 +6382,7 @@
       removedVmIds: /* @__PURE__ */ new Set(),
       floatedVmIds: /* @__PURE__ */ new Set(),
       pinnedIds,
+      boundWsById,
       pads,
       gap: CONFIG.GAP,
       newCounter: 0
@@ -6356,6 +6495,24 @@
     }
     return null;
   }
+  function draftToggleBindTagSelected(draft, hostWsIndex, ss) {
+    if (draft.selectedId === PHYSICAL_MONITOR_NODE_ID) {
+      return "Physical Monitor cannot be bound to a workspace (select a VM tile)";
+    }
+    const cur = draft.boundWsById[draft.selectedId];
+    if (cur !== void 0 && cur !== null) {
+      draft.boundWsById[draft.selectedId] = null;
+      return null;
+    }
+    if (!isDraftNewId(draft.selectedId)) {
+      const vm = ss.virtualMonitors.find((v) => v.id === draft.selectedId);
+      if (vm && vm.wsIndex === hostWsIndex) {
+        return "Cannot bind VM to its own displayed workspace";
+      }
+    }
+    draft.boundWsById[draft.selectedId] = hostWsIndex;
+    return null;
+  }
   function draftAdjustGap(draft, delta) {
     draft.gap = Math.min(40, Math.max(0, draft.gap + delta));
   }
@@ -6418,6 +6575,8 @@
       }
       const oldDraftId = leaf.id;
       const isPinned = draft.pinnedIds.has(oldDraftId);
+      const rawBoundWs = draft.boundWsById[oldDraftId];
+      const boundWs = rawBoundWs !== void 0 && rawBoundWs !== null && rawBoundWs !== freeWs ? rawBoundWs : null;
       const draftPad = draft.pads[oldDraftId];
       const num = ss.virtualMonitors.length + 1;
       const vm = {
@@ -6427,11 +6586,16 @@
         visible: true,
         box: nextDefaultVmBox(ss.virtualMonitors.length),
         pinned: isPinned,
+        boundWsIndex: boundWs,
         pad: draftPad ? { ...draftPad } : { top: 0, right: 0, bottom: 0, left: 0 }
       };
       if (isPinned) {
         draft.pinnedIds.delete(oldDraftId);
         draft.pinnedIds.add(vm.id);
+      }
+      if (boundWs !== null) {
+        draft.boundWsById[vm.id] = boundWs;
+        delete draft.boundWsById[oldDraftId];
       }
       if (draftPad) {
         draft.pads[vm.id] = { ...draftPad };
@@ -6452,6 +6616,8 @@
     for (const vm of ss.virtualMonitors) {
       if (findFrameById(finalRoot, vm.id)) {
         vm.pinned = draft.pinnedIds.has(vm.id);
+        const bws = draft.boundWsById[vm.id];
+        vm.boundWsIndex = bws !== void 0 && bws !== null && bws !== vm.wsIndex ? bws : null;
       }
       if (draft.pads[vm.id]) {
         vm.pad = { ...draft.pads[vm.id] };
@@ -7025,6 +7191,8 @@
     "<name> | <#> | physical  : Focus / show matching VM (or 0/physical/main)",
     "size <w%> [h%]           : Resize overlapping VM box (min 20, max 100)",
     "pos <x%> <y%>            : Move overlapping VM box top-left (min 0, max 80)",
+    "bind [ws#]               : Pin active VM visibility to host WS (default: current WS)",
+    "unbind [name]            : Unbind VM from host WS (make Global again)",
     "hide [name]              : Hide active (or named) VM & park its workspace",
     "show [name]              : Show & focus hidden VM",
     "rm [name]                : Remove active (or named) VM",
@@ -7052,8 +7220,10 @@
           const isFocused = Boolean(focusedVm && focusedVm.id === vm.id);
           const marker = isFocused ? "▶" : " ";
           const pinTag = vm.pinned ? "📌 " : "";
-          const status = !vm.visible ? "hidden" : `${isFocused ? "focused" : "visible"} · ${Math.round(vm.box.w * 100)}×${Math.round(vm.box.h * 100)}% @ ${Math.round(vm.box.x * 100)},${Math.round(vm.box.y * 100)}%`;
-          const entry = `${marker} ${idx + 1} │ ${(pinTag + vm.name).padEnd(10, " ")} (${wsName})  [${status}]`;
+          const boundTag = vm.boundWsIndex !== void 0 && vm.boundWsIndex !== null ? ` @WS${vm.boundWsIndex + 1}` : "";
+          const activeHere = isVirtualMonitorActiveForCurrentWs(vm, ss);
+          const status = !vm.visible ? "hidden" : !activeHere ? `bound @WS${(vm.boundWsIndex ?? 0) + 1}` : `${isFocused ? "focused" : "visible"} · ${Math.round(vm.box.w * 100)}×${Math.round(vm.box.h * 100)}% @ ${Math.round(vm.box.x * 100)},${Math.round(vm.box.y * 100)}%`;
+          const entry = `${marker} ${idx + 1} │ ${(pinTag + vm.name + boundTag).padEnd(14, " ")} (${wsName})  [${status}]`;
           if (!q || entry.toLowerCase().includes(q)) {
             lines.push(entry);
           }
@@ -7128,6 +7298,39 @@
             return;
           }
           setVirtualMonitorPosition(targetVm, nums[0], nums[1]);
+          return;
+        }
+        if (cmd === "bind") {
+          const targetVm = getFocusedVirtualMonitor(ss) || ss.virtualMonitors.find((v) => v.id === ss.lastVirtualMonitorId) || ss.virtualMonitors.find((v) => v.visible) || null;
+          if (!targetVm) {
+            notifyToast("No Virtual Monitor to bind", 1.3);
+            return;
+          }
+          let targetWsIdx = ss.activeWsIndex;
+          if (rest) {
+            const parsed = Number(rest.replace(/^ws\s*/i, ""));
+            if (!isNaN(parsed) && parsed >= 1 && parsed <= ss.workspaces.length) {
+              targetWsIdx = parsed - 1;
+            } else {
+              const wsMatch = ss.workspaces.find((w) => w.name.toLowerCase().includes(rest.toLowerCase()));
+              if (wsMatch) {
+                targetWsIdx = wsMatch.index;
+              } else {
+                notifyToast(`No workspace matching "${rest}"`, 1.4);
+                return;
+              }
+            }
+          }
+          bindVirtualMonitorToWorkspace(targetVm, targetWsIdx, scr);
+          return;
+        }
+        if (cmd === "unbind") {
+          const targetVm = rest ? findVirtualMonitorByQuery(ss, rest) : getFocusedVirtualMonitor(ss) || ss.virtualMonitors.find((v) => v.boundWsIndex !== void 0 && v.boundWsIndex !== null) || ss.virtualMonitors[0] || null;
+          if (!targetVm) {
+            notifyToast(rest ? `No Virtual Monitor matching "${rest}"` : "No Virtual Monitor to unbind", 1.4);
+            return;
+          }
+          bindVirtualMonitorToWorkspace(targetVm, null, scr);
           return;
         }
         if (cmd === "hide") {
@@ -7846,6 +8049,8 @@ pad ${p.top}/${p.right}/${p.bottom}/${p.left}`;
       (f, isFocused, rect) => {
         const star = isFocused ? "*" : "";
         const pin = draft.pinnedIds.has(f.id) ? "[P]" : "";
+        const bws = draft.boundWsById[f.id];
+        const tagPin = bws !== void 0 && bws !== null ? `[T${bws + 1}]` : "";
         const pct = `${Math.round(rect.width / 10)}×${Math.round(rect.height / 10)}%`;
         const padLine = formatPadTag(f.id);
         if (f.id === PHYSICAL_MONITOR_NODE_ID) {
@@ -7855,14 +8060,14 @@ ${wsName2}
 ${pct}${padLine}`;
         }
         if (isDraftNewId(f.id)) {
-          return `${star}${pin}+${f.id}
+          return `${star}${pin}${tagPin}+${f.id}
 (new VM)
 ${pct}${padLine}`;
         }
         const vm = ss.virtualMonitors.find((v) => v.id === f.id);
         const vmName = vm ? vm.name : f.id;
         const wsName = vm ? ss.workspaces[vm.wsIndex]?.name || `WS ${vm.wsIndex + 1}` : "";
-        return `${star}${pin}${vmName}
+        return `${star}${pin}${tagPin}${vmName}
 ${wsName}
 ${pct}${padLine}`;
       },
@@ -7887,9 +8092,9 @@ ${pct}${padLine}`;
     lines.push(
       map,
       "  u : H-Split  │  o : V-Split  │  Space : Explode  │  r : Remove",
-      "  HJKL / Arr : Focus  │  Shift+HJKL : Swap  │  Ctrl+HJKL : Resize  │  = : 50/50",
-      "  Alt+HJKL : +Pad  │  Alt+Shift+HJKL : -Pad  │  Shift+p : Pad preset  │  ⌫ : Clear pad",
-      "  [ / ] : Gap ±2px  │  p : Pin VM  │  f : Float VM  │  0 : Reset  │  Enter : Apply"
+      "  HJKL/Arr : Focus  │  Shift+HJKL : Swap  │  Ctrl+HJKL : Resize  │  = : 50/50",
+      "  Alt+HJKL : +Pad  │  Alt+Shift+HJKL : -Pad  │  Shift+p : Preset  │  ⌫ : Clear",
+      "  [ / ] : Gap ±2px  │  p : Pin VM  │  t : Bind WS  │  f : Float  │  0 : Reset"
     );
     const text = lines.join("\n");
     if (!monitorDesignerModal) {
@@ -7975,6 +8180,7 @@ ${pct}${padLine}`;
     bindTemp("space", [], () => runDraft((d) => draftExplode(d)));
     bindTemp("r", [], () => runDraft((d) => draftRemoveSelected(d)));
     bindTemp("p", [], () => runDraft((d) => draftTogglePinSelected(d)));
+    bindTemp("t", [], () => runDraft((d) => draftToggleBindTagSelected(d, ss.activeWsIndex, ss)));
     bindTemp("p", ["shift"], () => runDraft((d) => draftCyclePadPreset(d)));
     bindTemp("delete", [], () => runDraft((d) => draftClearPad(d)));
     bindTemp("f", [], () => runDraft((d) => draftFloatSelected(d)));

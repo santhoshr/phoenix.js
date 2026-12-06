@@ -197,6 +197,13 @@ function applySavedVirtualMonitorsToScreenState(ss: ScreenState, savedScreen: Sa
     if (!svm || typeof svm.wsIndex !== 'number') continue;
     const wsIdx = Math.max(0, Math.min(ss.workspaces.length - 1, svm.wsIndex));
     const box = clampSavedBox(svm.box) || { x: 0.14, y: 0.14, w: 0.72, h: 0.72 };
+    const rawBound =
+      typeof svm.boundWsIndex === 'number' &&
+      svm.boundWsIndex >= 0 &&
+      svm.boundWsIndex < ss.workspaces.length &&
+      svm.boundWsIndex !== wsIdx
+        ? svm.boundWsIndex
+        : null;
     restoredVms.push({
       id: svm.id || nextNodeId('VM'),
       name: (svm.name && svm.name.trim()) || `VM${i + 1}`,
@@ -204,6 +211,7 @@ function applySavedVirtualMonitorsToScreenState(ss: ScreenState, savedScreen: Sa
       visible: Boolean(svm.visible),
       box,
       pinned: Boolean(svm.pinned),
+      boundWsIndex: rawBound,
       pad: svm.pad
         ? {
             top: Math.max(0, Number(svm.pad.top) || 0),
@@ -388,6 +396,8 @@ export function saveCurrentLayout(): boolean {
       visible: vm.visible,
       box: { ...vm.box },
       pinned: Boolean(vm.pinned),
+      boundWsIndex:
+        vm.boundWsIndex !== undefined && vm.boundWsIndex !== null ? vm.boundWsIndex : null,
       pad: vm.pad ? { ...vm.pad } : { top: 0, right: 0, bottom: 0, left: 0 },
     }));
     totalVms += savedVms.length;
