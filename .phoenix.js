@@ -2046,6 +2046,48 @@
   }
 
   // src/workspaces.ts
+  var USER_IGNORED_APP_NAMES = [
+    "Wi-Fi",
+    "com.apple.PressAndHold",
+    "Karabiner-Console-User-Server"
+  ];
+  var USER_IGNORED_BUNDLE_IDS = [
+    "com.apple.PressAndHold",
+    "com.apple.wifi.WiFiAgent",
+    "org.pqrs.Karabiner-Console-User-Server"
+  ];
+  var IGNORED_BUNDLE_PREFIXES = [
+    "com.apple.WebKit",
+    "com.apple.Core",
+    "com.apple.AppKit",
+    "com.apple.Siri",
+    "com.apple.accessibility",
+    "com.apple.security",
+    "com.apple.TextInput",
+    "com.apple.ViewBridge",
+    "com.apple.Cloud",
+    "com.apple.AirPlay",
+    "com.apple.InputMethodKit",
+    "com.apple.AmbientDisplay",
+    "com.apple.OSDUIHelper",
+    "com.apple.universalcontrol",
+    "com.apple.dock.",
+    "com.apple.QuickLook",
+    "com.apple.PassKit",
+    "com.apple.LocalAuthentication",
+    "com.apple.AuthenticationServices",
+    "com.apple.StoreKit",
+    "com.apple.RemoteManagement",
+    "com.apple.ScreenTime",
+    "com.apple.FamilyControls",
+    "com.apple.Notification",
+    "com.apple.UserNotification",
+    "com.apple.Safari.SafeBrowsing",
+    "com.apple.controlcenter",
+    "com.apple.wifi"
+  ];
+  var USER_IGNORED_APP_NAMES_SET = new Set(USER_IGNORED_APP_NAMES.map((n) => n.toLowerCase()));
+  var USER_IGNORED_BUNDLE_IDS_SET = new Set(USER_IGNORED_BUNDLE_IDS);
   function sameSpaceTarget(a, b) {
     if (!a || !b || a.type !== b.type) return false;
     return a.type === "workspace" ? b.type === "workspace" && a.wsIndex === b.wsIndex : b.type === "fullscreen" && a.spaceHash === b.spaceHash;
@@ -2144,40 +2186,12 @@
     }
     return removed;
   }
-  var IGNORED_BUNDLE_PREFIXES = [
-    "com.apple.WebKit",
-    "com.apple.Core",
-    "com.apple.AppKit",
-    "com.apple.Siri",
-    "com.apple.accessibility",
-    "com.apple.security",
-    "com.apple.TextInput",
-    "com.apple.ViewBridge",
-    "com.apple.Cloud",
-    "com.apple.AirPlay",
-    "com.apple.InputMethodKit",
-    "com.apple.AmbientDisplay",
-    "com.apple.OSDUIHelper",
-    "com.apple.universalcontrol",
-    "com.apple.dock.",
-    "com.apple.QuickLook",
-    "com.apple.PassKit",
-    "com.apple.LocalAuthentication",
-    "com.apple.AuthenticationServices",
-    "com.apple.StoreKit",
-    "com.apple.RemoteManagement",
-    "com.apple.ScreenTime",
-    "com.apple.FamilyControls",
-    "com.apple.Notification",
-    "com.apple.UserNotification",
-    "com.apple.Safari.SafeBrowsing"
-  ];
   function isLikelyGuiApp(app) {
     if (!app) return false;
     try {
       if (app.isTerminated() || app.isHidden()) return false;
       const bid = app.bundleIdentifier();
-      if (!bid || IGNORED_BUNDLE_IDS.has(bid)) return false;
+      if (!bid || IGNORED_BUNDLE_IDS.has(bid) || USER_IGNORED_BUNDLE_IDS_SET.has(bid)) return false;
       const lowerBid = bid.toLowerCase();
       if (lowerBid.includes(".helper") || lowerBid.includes(".agent") || lowerBid.includes(".xpc") || lowerBid.includes("renderer") || lowerBid.includes("plugin") || lowerBid.includes("daemon") || lowerBid.includes("updater") || lowerBid.includes("crashpad") || lowerBid.includes("notifier") || lowerBid.includes("service")) {
         return false;
@@ -2187,6 +2201,7 @@
       }
       const name = app.name();
       if (!name || name.trim().length === 0) return false;
+      if (USER_IGNORED_APP_NAMES_SET.has(name.trim().toLowerCase())) return false;
       return true;
     } catch (e) {
       return false;

@@ -33,6 +33,56 @@ import type {
   WorkspaceState,
 } from './types/wm';
 
+// ============================================================================
+// USER-EDITABLE STARTUP / SCAN IGNORE LISTS
+// Add or remove slow zero-window background apps shown in `<space>debug` here.
+// ============================================================================
+export const USER_IGNORED_APP_NAMES: string[] = [
+  'Wi-Fi',
+  'com.apple.PressAndHold',
+  'Karabiner-Console-User-Server',
+];
+
+export const USER_IGNORED_BUNDLE_IDS: string[] = [
+  'com.apple.PressAndHold',
+  'com.apple.wifi.WiFiAgent',
+  'org.pqrs.Karabiner-Console-User-Server',
+];
+
+export const IGNORED_BUNDLE_PREFIXES: string[] = [
+  'com.apple.WebKit',
+  'com.apple.Core',
+  'com.apple.AppKit',
+  'com.apple.Siri',
+  'com.apple.accessibility',
+  'com.apple.security',
+  'com.apple.TextInput',
+  'com.apple.ViewBridge',
+  'com.apple.Cloud',
+  'com.apple.AirPlay',
+  'com.apple.InputMethodKit',
+  'com.apple.AmbientDisplay',
+  'com.apple.OSDUIHelper',
+  'com.apple.universalcontrol',
+  'com.apple.dock.',
+  'com.apple.QuickLook',
+  'com.apple.PassKit',
+  'com.apple.LocalAuthentication',
+  'com.apple.AuthenticationServices',
+  'com.apple.StoreKit',
+  'com.apple.RemoteManagement',
+  'com.apple.ScreenTime',
+  'com.apple.FamilyControls',
+  'com.apple.Notification',
+  'com.apple.UserNotification',
+  'com.apple.Safari.SafeBrowsing',
+  'com.apple.controlcenter',
+  'com.apple.wifi',
+];
+
+const USER_IGNORED_APP_NAMES_SET = new Set(USER_IGNORED_APP_NAMES.map((n) => n.toLowerCase()));
+const USER_IGNORED_BUNDLE_IDS_SET = new Set(USER_IGNORED_BUNDLE_IDS);
+
 export function sameSpaceTarget(a: PrevSpaceTarget | null | undefined, b: PrevSpaceTarget | null | undefined): boolean {
   if (!a || !b || a.type !== b.type) return false;
   return a.type === 'workspace'
@@ -151,41 +201,12 @@ export function pruneFullScreenSpaces(scr: Screen | undefined, activeFsHashSet: 
   return removed;
 }
 
-const IGNORED_BUNDLE_PREFIXES = [
-  'com.apple.WebKit',
-  'com.apple.Core',
-  'com.apple.AppKit',
-  'com.apple.Siri',
-  'com.apple.accessibility',
-  'com.apple.security',
-  'com.apple.TextInput',
-  'com.apple.ViewBridge',
-  'com.apple.Cloud',
-  'com.apple.AirPlay',
-  'com.apple.InputMethodKit',
-  'com.apple.AmbientDisplay',
-  'com.apple.OSDUIHelper',
-  'com.apple.universalcontrol',
-  'com.apple.dock.',
-  'com.apple.QuickLook',
-  'com.apple.PassKit',
-  'com.apple.LocalAuthentication',
-  'com.apple.AuthenticationServices',
-  'com.apple.StoreKit',
-  'com.apple.RemoteManagement',
-  'com.apple.ScreenTime',
-  'com.apple.FamilyControls',
-  'com.apple.Notification',
-  'com.apple.UserNotification',
-  'com.apple.Safari.SafeBrowsing',
-];
-
 export function isLikelyGuiApp(app: App | null | undefined): boolean {
   if (!app) return false;
   try {
     if (app.isTerminated() || app.isHidden()) return false;
     const bid = app.bundleIdentifier();
-    if (!bid || IGNORED_BUNDLE_IDS.has(bid)) return false;
+    if (!bid || IGNORED_BUNDLE_IDS.has(bid) || USER_IGNORED_BUNDLE_IDS_SET.has(bid)) return false;
     const lowerBid = bid.toLowerCase();
     if (
       lowerBid.includes('.helper') ||
@@ -206,6 +227,7 @@ export function isLikelyGuiApp(app: App | null | undefined): boolean {
     }
     const name = app.name();
     if (!name || name.trim().length === 0) return false;
+    if (USER_IGNORED_APP_NAMES_SET.has(name.trim().toLowerCase())) return false;
     return true;
   } catch (e) {
     return false;
