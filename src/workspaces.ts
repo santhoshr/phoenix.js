@@ -648,11 +648,14 @@ export function cycleWorkspace(delta: number): void {
       curTargetIdx = targets.findIndex((t) => t.type === 'workspace' && t.wsIndex === pending.wsIndex);
     }
   }
+  const focusedVm = !onFullScreen ? getFocusedVirtualMonitor(ss) : null;
+  const curWsIdx = focusedVm ? focusedVm.wsIndex : ss.activeWsIndex;
+
   if (curTargetIdx === -1) {
     if (onFullScreen && curSpaceHash !== null) {
       curTargetIdx = targets.findIndex((t) => t.type === 'fullscreen' && t.spaceHash === curSpaceHash);
     } else {
-      curTargetIdx = targets.findIndex((t) => t.type === 'workspace' && t.wsIndex === ss.activeWsIndex);
+      curTargetIdx = targets.findIndex((t) => t.type === 'workspace' && t.wsIndex === curWsIdx);
     }
   }
 
@@ -664,13 +667,13 @@ export function cycleWorkspace(delta: number): void {
   } else if (!onFullScreen) {
     if (step > 0) {
       nextTarget =
-        targets.find((t) => t.type === 'workspace' && t.wsIndex > ss.activeWsIndex) ||
+        targets.find((t) => t.type === 'workspace' && t.wsIndex > curWsIdx) ||
         targets.find((t) => t.type === 'fullscreen') ||
         targets[0];
     } else {
       for (let i = targets.length - 1; i >= 0; i--) {
         const t = targets[i];
-        if (t.type === 'workspace' && t.wsIndex < ss.activeWsIndex) {
+        if (t.type === 'workspace' && t.wsIndex < curWsIdx) {
           nextTarget = t;
           break;
         }
