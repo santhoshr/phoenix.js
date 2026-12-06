@@ -2,6 +2,7 @@ import { CONFIG } from './config';
 import { renderFrameTabBars, renderPersistentHUD } from './hud';
 import {
   STATE,
+  applyMonitorPadding,
   boxToRect,
   currentScreen,
   getFocusedVirtualMonitor,
@@ -555,7 +556,10 @@ export function applyLayout(screen?: Screen, options?: ApplyLayoutOptions): void
     }
 
     const physWs = ss.workspaces[ss.activeWsIndex];
-    const physBounds = ss.physicalBox ? boxToRect(svf, ss.physicalBox) : svf;
+    const physBounds = applyMonitorPadding(
+      ss.physicalBox ? boxToRect(svf, ss.physicalBox) : svf,
+      ss.physicalPad
+    );
     const visibleVms = ss.virtualMonitors.filter((v) => v.visible);
 
     const activeMonitorHasWindow = spFocused
@@ -585,7 +589,7 @@ export function applyLayout(screen?: Screen, options?: ApplyLayoutOptions): void
         if (vm.id === focusedVm.id) continue;
         const vmWs = ss.workspaces[vm.wsIndex];
         if (!vmWs) continue;
-        layoutWorkspaceInBounds(vmWs, boxToRect(svf, vm.box), false, shouldRestackAll, {
+        layoutWorkspaceInBounds(vmWs, applyMonitorPadding(boxToRect(svf, vm.box), vm.pad), false, shouldRestackAll, {
           ...opts,
           raiseActive: false,
         });
@@ -594,7 +598,7 @@ export function applyLayout(screen?: Screen, options?: ApplyLayoutOptions): void
       if (focusedVmWs) {
         layoutWorkspaceInBounds(
           focusedVmWs,
-          boxToRect(svf, focusedVm.box),
+          applyMonitorPadding(boxToRect(svf, focusedVm.box), focusedVm.pad),
           Boolean(opts.focusActive) && !spFocused,
           shouldRaiseFocusedLayer && !spFocused,
           opts
@@ -604,7 +608,7 @@ export function applyLayout(screen?: Screen, options?: ApplyLayoutOptions): void
       for (const vm of visibleVms) {
         const vmWs = ss.workspaces[vm.wsIndex];
         if (!vmWs) continue;
-        layoutWorkspaceInBounds(vmWs, boxToRect(svf, vm.box), false, shouldRestackAll, {
+        layoutWorkspaceInBounds(vmWs, applyMonitorPadding(boxToRect(svf, vm.box), vm.pad), false, shouldRestackAll, {
           ...opts,
           raiseActive: false,
         });

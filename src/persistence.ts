@@ -1,5 +1,6 @@
 import {
   ALTMETA_LABEL,
+  CONFIG,
   STORAGE_WM_MODE_KEY,
   getLayoutStorageKey,
   getWindowsStorageKey,
@@ -203,11 +204,27 @@ function applySavedVirtualMonitorsToScreenState(ss: ScreenState, savedScreen: Sa
       visible: Boolean(svm.visible),
       box,
       pinned: Boolean(svm.pinned),
+      pad: svm.pad
+        ? {
+            top: Math.max(0, Number(svm.pad.top) || 0),
+            right: Math.max(0, Number(svm.pad.right) || 0),
+            bottom: Math.max(0, Number(svm.pad.bottom) || 0),
+            left: Math.max(0, Number(svm.pad.left) || 0),
+          }
+        : { top: 0, right: 0, bottom: 0, left: 0 },
     });
   }
 
   ss.virtualMonitors = restoredVms;
   ss.physicalBox = clampSavedBox(savedScreen.physicalBox);
+  if (savedScreen.physicalPad && typeof savedScreen.physicalPad === 'object') {
+    ss.physicalPad = {
+      top: Math.max(0, Number(savedScreen.physicalPad.top) || 0),
+      right: Math.max(0, Number(savedScreen.physicalPad.right) || 0),
+      bottom: Math.max(0, Number(savedScreen.physicalPad.bottom) || 0),
+      left: Math.max(0, Number(savedScreen.physicalPad.left) || 0),
+    };
+  }
   ss.monitorTree = deserializeMonitorTreeNode(savedScreen.monitorTree);
   const activeVmExists =
     savedScreen.activeVirtualMonitorId &&
@@ -371,6 +388,7 @@ export function saveCurrentLayout(): boolean {
       visible: vm.visible,
       box: { ...vm.box },
       pinned: Boolean(vm.pinned),
+      pad: vm.pad ? { ...vm.pad } : { top: 0, right: 0, bottom: 0, left: 0 },
     }));
     totalVms += savedVms.length;
     serializedScreens[sid] = {
@@ -391,6 +409,7 @@ export function saveCurrentLayout(): boolean {
       virtualMonitors: savedVms,
       activeVirtualMonitorId: ss.activeVirtualMonitorId,
       physicalBox: ss.physicalBox ? { ...ss.physicalBox } : null,
+      physicalPad: { ...ss.physicalPad },
       monitorTree: serializeLayoutNode(ss.monitorTree),
     };
   }
@@ -398,6 +417,7 @@ export function saveCurrentLayout(): boolean {
   const payload: SavedLayoutPayload = {
     version: 2,
     savedAt: nowMs(),
+    gap: CONFIG.GAP,
     screens: serializedScreens,
   };
 
@@ -435,6 +455,10 @@ export function restoreSavedVirtualMonitors(): boolean {
     const modeTag = STATE.wmMode === 'herbstluftwm' ? 'hlwm' : 'NotionWM';
     notifyToast(`No saved ${modeTag} Virtual Monitors found (press ${ALTMETA_LABEL}+F5 to save)`, 1.5);
     return false;
+  }
+
+  if (typeof saved.gap === 'number' && !isNaN(saved.gap)) {
+    CONFIG.GAP = Math.min(40, Math.max(0, Math.round(saved.gap)));
   }
 
   const screens = Screen.all();
@@ -478,6 +502,10 @@ export function restoreSavedLayout(silent?: boolean): boolean {
       notifyToast(`No saved ${modeTag} layout found (press ${ALTMETA_LABEL}+F5 to save)`, 1.5);
     }
     return false;
+  }
+
+  if (typeof saved.gap === 'number' && !isNaN(saved.gap)) {
+    CONFIG.GAP = Math.min(40, Math.max(0, Math.round(saved.gap)));
   }
 
   const screens = Screen.all();

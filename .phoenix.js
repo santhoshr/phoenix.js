@@ -228,6 +228,7 @@
         activeVirtualMonitorId: null,
         lastVirtualMonitorId: null,
         physicalBox: null,
+        physicalPad: { top: 0, right: 0, bottom: 0, left: 0 },
         monitorTree: null
       };
     }
@@ -239,6 +240,28 @@
       y: Math.round(svf.y + svf.height * box.y),
       width: Math.max(160, Math.round(svf.width * box.w)),
       height: Math.max(120, Math.round(svf.height * box.h))
+    };
+  }
+  function applyMonitorPadding(rect, pad) {
+    if (!pad) return rect;
+    const top = Math.max(0, Math.round(pad.top || 0));
+    const right = Math.max(0, Math.round(pad.right || 0));
+    const bottom = Math.max(0, Math.round(pad.bottom || 0));
+    const left = Math.max(0, Math.round(pad.left || 0));
+    if (top === 0 && right === 0 && bottom === 0 && left === 0) return rect;
+    const maxHoriz = Math.max(0, rect.width - 200);
+    const maxVert = Math.max(0, rect.height - 140);
+    const scaleX = left + right > maxHoriz && left + right > 0 ? maxHoriz / (left + right) : 1;
+    const scaleY = top + bottom > maxVert && top + bottom > 0 ? maxVert / (top + bottom) : 1;
+    const effLeft = Math.round(left * scaleX);
+    const effRight = Math.round(right * scaleX);
+    const effTop = Math.round(top * scaleY);
+    const effBottom = Math.round(bottom * scaleY);
+    return {
+      x: rect.x + effLeft,
+      y: rect.y + effTop,
+      width: Math.max(200, rect.width - effLeft - effRight),
+      height: Math.max(140, rect.height - effTop - effBottom)
     };
   }
   function getFocusedVirtualMonitor(screenState) {
@@ -299,7 +322,7 @@
         screen: scr,
         screenState: ss,
         workspace: ws2,
-        bounds: boxToRect(svf, vm.box),
+        bounds: applyMonitorPadding(boxToRect(svf, vm.box), vm.pad),
         get root() {
           return ws2.root;
         },
@@ -315,7 +338,10 @@
       };
     }
     const ws = ss.workspaces[ss.activeWsIndex];
-    const bounds = ss.physicalBox ? boxToRect(svf, ss.physicalBox) : svf;
+    const bounds = applyMonitorPadding(
+      ss.physicalBox ? boxToRect(svf, ss.physicalBox) : svf,
+      ss.physicalPad
+    );
     return {
       isScratchpad: false,
       screen: scr,
@@ -1057,9 +1083,6 @@
       ""
     );
     const lines = [header];
-    if (STATE.monitorLayoutMode) {
-      lines.push("u:H-split │ o:V-split │ ⌃Space:explode │ r:rm │ HJKL:focus │ ⇧HJKL:swap │ ⌃HJKL:size │ Enter:apply │ Esc:cancel");
-    }
     if (STATE.restoreProgress) {
       const p = STATE.restoreProgress;
       const verb = p.action === "opening" ? "opening…" : "restoring";
@@ -1213,7 +1236,10 @@
     };
     const physWs = ss.workspaces[ss.activeWsIndex];
     if (physWs && !physWs.floating) {
-      const physBounds = ss.physicalBox ? boxToRect(svf, ss.physicalBox) : svf;
+      const physBounds = applyMonitorPadding(
+        ss.physicalBox ? boxToRect(svf, ss.physicalBox) : svf,
+        ss.physicalPad
+      );
       renderTreeBars(physWs.root, physWs.activeFrameId, physBounds, !focusedVm && !spFocused);
     }
     for (const vm of ss.virtualMonitors) {
@@ -1221,7 +1247,12 @@
       const vmWs = ss.workspaces[vm.wsIndex];
       if (!vmWs || vmWs.floating) continue;
       const isVmFocused = Boolean(focusedVm && focusedVm.id === vm.id && !spFocused);
-      renderTreeBars(vmWs.root, vmWs.activeFrameId, boxToRect(svf, vm.box), isVmFocused);
+      renderTreeBars(
+        vmWs.root,
+        vmWs.activeFrameId,
+        applyMonitorPadding(boxToRect(svf, vm.box), vm.pad),
+        isVmFocused
+      );
     }
     if (sp.visible) {
       renderTreeBars(sp.root, sp.activeFrameId, boxToRect(svf, sp.box), spFocused);
@@ -1699,7 +1730,10 @@
         }
       }
       const physWs = ss.workspaces[ss.activeWsIndex];
-      const physBounds = ss.physicalBox ? boxToRect(svf, ss.physicalBox) : svf;
+      const physBounds = applyMonitorPadding(
+        ss.physicalBox ? boxToRect(svf, ss.physicalBox) : svf,
+        ss.physicalPad
+      );
       const visibleVms = ss.virtualMonitors.filter((v) => v.visible);
       const activeMonitorHasWindow = spFocused ? spHasWindow : focusedVm ? workspaceHasAnyWindow(ss.workspaces[focusedVm.wsIndex]) : workspaceHasAnyWindow(physWs);
       const shouldRestackAll = Boolean(opts.raiseAll) && Boolean(opts.focusActive) && activeMonitorHasWindow;
@@ -1716,7 +1750,7 @@
           if (vm.id === focusedVm.id) continue;
           const vmWs = ss.workspaces[vm.wsIndex];
           if (!vmWs) continue;
-          layoutWorkspaceInBounds(vmWs, boxToRect(svf, vm.box), false, shouldRestackAll, {
+          layoutWorkspaceInBounds(vmWs, applyMonitorPadding(boxToRect(svf, vm.box), vm.pad), false, shouldRestackAll, {
             ...opts,
             raiseActive: false
           });
@@ -1725,7 +1759,7 @@
         if (focusedVmWs) {
           layoutWorkspaceInBounds(
             focusedVmWs,
-            boxToRect(svf, focusedVm.box),
+            applyMonitorPadding(boxToRect(svf, focusedVm.box), focusedVm.pad),
             Boolean(opts.focusActive) && !spFocused,
             shouldRaiseFocusedLayer && !spFocused,
             opts
@@ -1735,7 +1769,7 @@
         for (const vm of visibleVms) {
           const vmWs = ss.workspaces[vm.wsIndex];
           if (!vmWs) continue;
-          layoutWorkspaceInBounds(vmWs, boxToRect(svf, vm.box), false, shouldRestackAll, {
+          layoutWorkspaceInBounds(vmWs, applyMonitorPadding(boxToRect(svf, vm.box), vm.pad), false, shouldRestackAll, {
             ...opts,
             raiseActive: false
           });
@@ -4580,11 +4614,25 @@
         wsIndex: wsIdx,
         visible: Boolean(svm.visible),
         box,
-        pinned: Boolean(svm.pinned)
+        pinned: Boolean(svm.pinned),
+        pad: svm.pad ? {
+          top: Math.max(0, Number(svm.pad.top) || 0),
+          right: Math.max(0, Number(svm.pad.right) || 0),
+          bottom: Math.max(0, Number(svm.pad.bottom) || 0),
+          left: Math.max(0, Number(svm.pad.left) || 0)
+        } : { top: 0, right: 0, bottom: 0, left: 0 }
       });
     }
     ss.virtualMonitors = restoredVms;
     ss.physicalBox = clampSavedBox(savedScreen.physicalBox);
+    if (savedScreen.physicalPad && typeof savedScreen.physicalPad === "object") {
+      ss.physicalPad = {
+        top: Math.max(0, Number(savedScreen.physicalPad.top) || 0),
+        right: Math.max(0, Number(savedScreen.physicalPad.right) || 0),
+        bottom: Math.max(0, Number(savedScreen.physicalPad.bottom) || 0),
+        left: Math.max(0, Number(savedScreen.physicalPad.left) || 0)
+      };
+    }
     ss.monitorTree = deserializeMonitorTreeNode(savedScreen.monitorTree);
     const activeVmExists = savedScreen.activeVirtualMonitorId && restoredVms.some((v) => v.id === savedScreen.activeVirtualMonitorId && v.visible);
     ss.activeVirtualMonitorId = activeVmExists ? savedScreen.activeVirtualMonitorId || null : null;
@@ -4707,7 +4755,8 @@
         wsIndex: vm.wsIndex,
         visible: vm.visible,
         box: { ...vm.box },
-        pinned: Boolean(vm.pinned)
+        pinned: Boolean(vm.pinned),
+        pad: vm.pad ? { ...vm.pad } : { top: 0, right: 0, bottom: 0, left: 0 }
       }));
       totalVms += savedVms.length;
       serializedScreens[sid] = {
@@ -4728,12 +4777,14 @@
         virtualMonitors: savedVms,
         activeVirtualMonitorId: ss2.activeVirtualMonitorId,
         physicalBox: ss2.physicalBox ? { ...ss2.physicalBox } : null,
+        physicalPad: { ...ss2.physicalPad },
         monitorTree: serializeLayoutNode(ss2.monitorTree)
       };
     }
     const payload = {
       version: 2,
       savedAt: nowMs(),
+      gap: CONFIG.GAP,
       screens: serializedScreens
     };
     try {
@@ -4766,6 +4817,9 @@
       const modeTag = STATE.wmMode === "herbstluftwm" ? "hlwm" : "NotionWM";
       notifyToast(`No saved ${modeTag} Virtual Monitors found (press ${ALTMETA_LABEL}+F5 to save)`, 1.5);
       return false;
+    }
+    if (typeof saved.gap === "number" && !isNaN(saved.gap)) {
+      CONFIG.GAP = Math.min(40, Math.max(0, Math.round(saved.gap)));
     }
     const screens = Screen.all();
     let restoredVmsTotal = 0;
@@ -4804,6 +4858,9 @@
         notifyToast(`No saved ${modeTag} layout found (press ${ALTMETA_LABEL}+F5 to save)`, 1.5);
       }
       return false;
+    }
+    if (typeof saved.gap === "number" && !isNaN(saved.gap)) {
+      CONFIG.GAP = Math.min(40, Math.max(0, Math.round(saved.gap)));
     }
     const screens = Screen.all();
     let savedWinPayload;
@@ -5984,12 +6041,30 @@
     const pinnedIds = new Set(
       ss.virtualMonitors.filter((v) => v.pinned).map((v) => v.id)
     );
+    const pads = {
+      [PHYSICAL_MONITOR_NODE_ID]: {
+        top: ss.physicalPad?.top || 0,
+        right: ss.physicalPad?.right || 0,
+        bottom: ss.physicalPad?.bottom || 0,
+        left: ss.physicalPad?.left || 0
+      }
+    };
+    for (const vm of ss.virtualMonitors) {
+      pads[vm.id] = {
+        top: vm.pad?.top || 0,
+        right: vm.pad?.right || 0,
+        bottom: vm.pad?.bottom || 0,
+        left: vm.pad?.left || 0
+      };
+    }
     return {
       root,
       selectedId,
       removedVmIds: /* @__PURE__ */ new Set(),
       floatedVmIds: /* @__PURE__ */ new Set(),
       pinnedIds,
+      pads,
+      gap: CONFIG.GAP,
       newCounter: 0
     };
   }
@@ -6077,7 +6152,7 @@
       return "Physical Monitor cannot be floated";
     }
     if (isDraftNewId(draft.selectedId)) {
-      return "Press Enter to create VM first, or x to remove draft slot";
+      return "Press Enter to create VM first, or r to remove draft slot";
     }
     const floatedId = draft.selectedId;
     const nextRoot = removeLeafIdFromTree(draft.root, floatedId);
@@ -6099,6 +6174,24 @@
       draft.pinnedIds.add(draft.selectedId);
     }
     return null;
+  }
+  function draftAdjustGap(draft, delta) {
+    draft.gap = Math.min(40, Math.max(0, draft.gap + delta));
+  }
+  function draftAdjustPad(draft, side, delta) {
+    const cur = draft.pads[draft.selectedId] || { top: 0, right: 0, bottom: 0, left: 0 };
+    cur[side] = Math.min(400, Math.max(0, (cur[side] || 0) + delta));
+    draft.pads[draft.selectedId] = cur;
+  }
+  var PAD_PRESETS = [0, 16, 40, 80];
+  function draftCyclePadPreset(draft) {
+    const cur = draft.pads[draft.selectedId] || { top: 0, right: 0, bottom: 0, left: 0 };
+    const maxVal = Math.max(cur.top, cur.right, cur.bottom, cur.left);
+    const nextVal = PAD_PRESETS.find((p) => p > maxVal) ?? 0;
+    draft.pads[draft.selectedId] = { top: nextVal, right: nextVal, bottom: nextVal, left: nextVal };
+  }
+  function draftClearPad(draft) {
+    draft.pads[draft.selectedId] = { top: 0, right: 0, bottom: 0, left: 0 };
   }
   function draftResetToPhysicalOnly(draft) {
     for (const leaf of getLeafFrames(draft.root)) {
@@ -6144,6 +6237,7 @@
       }
       const oldDraftId = leaf.id;
       const isPinned = draft.pinnedIds.has(oldDraftId);
+      const draftPad = draft.pads[oldDraftId];
       const num = ss.virtualMonitors.length + 1;
       const vm = {
         id: nextNodeId("VM"),
@@ -6151,11 +6245,16 @@
         wsIndex: freeWs,
         visible: true,
         box: nextDefaultVmBox(ss.virtualMonitors.length),
-        pinned: isPinned
+        pinned: isPinned,
+        pad: draftPad ? { ...draftPad } : { top: 0, right: 0, bottom: 0, left: 0 }
       };
       if (isPinned) {
         draft.pinnedIds.delete(oldDraftId);
         draft.pinnedIds.add(vm.id);
+      }
+      if (draftPad) {
+        draft.pads[vm.id] = { ...draftPad };
+        delete draft.pads[oldDraftId];
       }
       ss.virtualMonitors.push(vm);
       if (resolvedSelectedId === oldDraftId) {
@@ -6164,9 +6263,17 @@
       leaf.id = vm.id;
       createdCount++;
     }
+    CONFIG.GAP = draft.gap;
+    const physPad = draft.pads[PHYSICAL_MONITOR_NODE_ID];
+    if (physPad) {
+      ss.physicalPad = { ...physPad };
+    }
     for (const vm of ss.virtualMonitors) {
       if (findFrameById(finalRoot, vm.id)) {
         vm.pinned = draft.pinnedIds.has(vm.id);
+      }
+      if (draft.pads[vm.id]) {
+        vm.pad = { ...draft.pads[vm.id] };
       }
     }
     if (!finalRoot || finalRoot.type === "frame" && finalRoot.id === PHYSICAL_MONITOR_NODE_ID) {
@@ -7544,51 +7651,64 @@
       0,
       ss.workspaces.length - getVisibleWorkspaceIndices(ss).size + draft.removedVmIds.size - newCount
     );
+    const formatPadTag = (id) => {
+      const p = draft.pads[id];
+      if (!p || !p.top && !p.right && !p.bottom && !p.left) return "";
+      return `
+pad ${p.top}/${p.right}/${p.bottom}/${p.left}`;
+    };
     const map = buildAsciiSplitMap(
       draft.root,
       draft.selectedId,
       unitBounds,
       (f, isFocused, rect) => {
         const star = isFocused ? "*" : "";
-        const pin = draft.pinnedIds.has(f.id) ? "📌" : "";
+        const pin = draft.pinnedIds.has(f.id) ? "[P]" : "";
         const pct = `${Math.round(rect.width / 10)}×${Math.round(rect.height / 10)}%`;
+        const padLine = formatPadTag(f.id);
         if (f.id === PHYSICAL_MONITOR_NODE_ID) {
           const wsName2 = ss.workspaces[ss.activeWsIndex]?.name || `WS ${ss.activeWsIndex + 1}`;
           return `${star}Physical
 ${wsName2}
-${pct}`;
+${pct}${padLine}`;
         }
         if (isDraftNewId(f.id)) {
           return `${star}${pin}+${f.id}
 (new VM)
-${pct}`;
+${pct}${padLine}`;
         }
         const vm = ss.virtualMonitors.find((v) => v.id === f.id);
         const vmName = vm ? vm.name : f.id;
         const wsName = vm ? ss.workspaces[vm.wsIndex]?.name || `WS ${vm.wsIndex + 1}` : "";
         return `${star}${pin}${vmName}
 ${wsName}
-${pct}`;
+${pct}${padLine}`;
       },
       64,
       18
     );
+    const selPad = draft.pads[draft.selectedId] || { top: 0, right: 0, bottom: 0, left: 0 };
     const statusParts = [
       `Tiles: ${leaves.length}`,
       newCount > 0 ? `Pending: +${newCount} VM` : "Pending: none",
+      `Gap: ${draft.gap}px`,
+      `Pad(T/R/B/L): ${selPad.top}/${selPad.right}/${selPad.bottom}/${selPad.left}`,
       `Free WS: ${freeWsCount}`
     ];
-    if (overlappingVms.length > 0) {
-      statusParts.push(`Overlapping (untouched): ${overlappingVms.map((v) => v.name).join(", ")}`);
-    }
     const lines = [
       "─── ◫ Monitor Layout Designer (DRAFT — Enter: Apply │ Esc: Cancel) ───",
-      statusNote ? `⚠ ${statusNote}` : statusParts.join("  │  "),
-      map,
-      "  u : H-Split  │  o : V-Split  │  Ctrl+Space : Explode  │  r : Remove",
-      "  HJKL / Arr : Focus  │  Shift+HJKL : Swap  │  Ctrl+HJKL : Resize  │  = : 50/50",
-      "  p : Pin VM  │  f : Float VM  │  0 : Reset  │  Enter : Apply  │  Esc : Cancel"
+      statusNote ? `⚠ ${statusNote}` : statusParts.join("  │  ")
     ];
+    if (overlappingVms.length > 0) {
+      lines.push(`Overlapping (untouched): ${overlappingVms.map((v) => v.name).join(", ")}`);
+    }
+    lines.push(
+      map,
+      "  u : H-Split  │  o : V-Split  │  Space : Explode  │  r : Remove",
+      "  HJKL / Arr : Focus  │  Shift+HJKL : Swap  │  Ctrl+HJKL : Resize  │  = : 50/50",
+      "  Alt+HJKL : +Pad  │  Alt+Shift+HJKL : -Pad  │  Shift+p : Pad preset  │  ⌫ : Clear pad",
+      "  [ / ] : Gap ±2px  │  p : Pin VM  │  f : Float VM  │  0 : Reset  │  Enter : Apply"
+    );
     const text = lines.join("\n");
     if (!monitorDesignerModal) {
       const m = new Modal();
@@ -7670,11 +7790,31 @@ ${pct}`;
     bindTemp("=", ["shift"], () => runDraft((d) => draftEqualizeAll(d)));
     bindTemp("u", [], () => runDraft((d) => draftSplit(d, "h")));
     bindTemp("o", [], () => runDraft((d) => draftSplit(d, "v")));
-    bindTemp("space", ["ctrl"], () => runDraft((d) => draftExplode(d)));
+    bindTemp("space", [], () => runDraft((d) => draftExplode(d)));
     bindTemp("r", [], () => runDraft((d) => draftRemoveSelected(d)));
     bindTemp("p", [], () => runDraft((d) => draftTogglePinSelected(d)));
+    bindTemp("p", ["shift"], () => runDraft((d) => draftCyclePadPreset(d)));
+    bindTemp("delete", [], () => runDraft((d) => draftClearPad(d)));
     bindTemp("f", [], () => runDraft((d) => draftFloatSelected(d)));
     bindTemp("0", [], () => runDraft((d) => draftResetToPhysicalOnly(d)));
+    bindTemp("[", [], () => runDraft((d) => draftAdjustGap(d, -2)));
+    bindTemp("]", [], () => runDraft((d) => draftAdjustGap(d, 2)));
+    bindTemp("h", ["alt"], () => runDraft((d) => draftAdjustPad(d, "left", 12)));
+    bindTemp("j", ["alt"], () => runDraft((d) => draftAdjustPad(d, "bottom", 12)));
+    bindTemp("k", ["alt"], () => runDraft((d) => draftAdjustPad(d, "top", 12)));
+    bindTemp("l", ["alt"], () => runDraft((d) => draftAdjustPad(d, "right", 12)));
+    bindTemp("left", ["alt"], () => runDraft((d) => draftAdjustPad(d, "left", 12)));
+    bindTemp("down", ["alt"], () => runDraft((d) => draftAdjustPad(d, "bottom", 12)));
+    bindTemp("up", ["alt"], () => runDraft((d) => draftAdjustPad(d, "top", 12)));
+    bindTemp("right", ["alt"], () => runDraft((d) => draftAdjustPad(d, "right", 12)));
+    bindTemp("h", ["alt", "shift"], () => runDraft((d) => draftAdjustPad(d, "left", -12)));
+    bindTemp("j", ["alt", "shift"], () => runDraft((d) => draftAdjustPad(d, "bottom", -12)));
+    bindTemp("k", ["alt", "shift"], () => runDraft((d) => draftAdjustPad(d, "top", -12)));
+    bindTemp("l", ["alt", "shift"], () => runDraft((d) => draftAdjustPad(d, "right", -12)));
+    bindTemp("left", ["alt", "shift"], () => runDraft((d) => draftAdjustPad(d, "left", -12)));
+    bindTemp("down", ["alt", "shift"], () => runDraft((d) => draftAdjustPad(d, "bottom", -12)));
+    bindTemp("up", ["alt", "shift"], () => runDraft((d) => draftAdjustPad(d, "top", -12)));
+    bindTemp("right", ["alt", "shift"], () => runDraft((d) => draftAdjustPad(d, "right", -12)));
     bindTemp("escape", [], () => exitMonitorLayoutMode(false));
     bindTemp("return", [], () => exitMonitorLayoutMode(true));
     bindTemp("keypadEnter", [], () => exitMonitorLayoutMode(true));

@@ -18,6 +18,7 @@ import type {
   CardinalDirection,
   FrameNode,
   LayoutNode,
+  MonitorPadding,
   ScratchpadBox,
   ScreenState,
   SplitDirection,
@@ -559,6 +560,8 @@ export interface MonitorLayoutDraft {
   removedVmIds: Set<string>;
   floatedVmIds: Set<string>;
   pinnedIds: Set<string>;
+  pads: Record<string, MonitorPadding>;
+  gap: number;
   newCounter: number;
 }
 
@@ -611,12 +614,30 @@ export function createMonitorDraft(ss: ScreenState): MonitorLayoutDraft {
   const pinnedIds = new Set<string>(
     ss.virtualMonitors.filter((v) => v.pinned).map((v) => v.id)
   );
+  const pads: Record<string, MonitorPadding> = {
+    [PHYSICAL_MONITOR_NODE_ID]: {
+      top: ss.physicalPad?.top || 0,
+      right: ss.physicalPad?.right || 0,
+      bottom: ss.physicalPad?.bottom || 0,
+      left: ss.physicalPad?.left || 0,
+    },
+  };
+  for (const vm of ss.virtualMonitors) {
+    pads[vm.id] = {
+      top: vm.pad?.top || 0,
+      right: vm.pad?.right || 0,
+      bottom: vm.pad?.bottom || 0,
+      left: vm.pad?.left || 0,
+    };
+  }
   return {
     root,
     selectedId,
     removedVmIds: new Set<string>(),
     floatedVmIds: new Set<string>(),
     pinnedIds,
+    pads,
+    gap: CONFIG.GAP,
     newCounter: 0,
   };
 }
@@ -714,7 +735,7 @@ export function draftFloatSelected(draft: MonitorLayoutDraft): string | null {
     return 'Physical Monitor cannot be floated';
   }
   if (isDraftNewId(draft.selectedId)) {
-    return 'Press Enter to create VM first, or x to remove draft slot';
+    return 'Press Enter to create VM first, or r to remove draft slot';
   }
   const floatedId = draft.selectedId;
   const nextRoot = removeLeafIdFromTree(draft.root, floatedId);
@@ -737,6 +758,33 @@ export function draftTogglePinSelected(draft: MonitorLayoutDraft): string | null
     draft.pinnedIds.add(draft.selectedId);
   }
   return null;
+}
+
+export function draftAdjustGap(draft: MonitorLayoutDraft, delta: number): void {
+  draft.gap = Math.min(40, Math.max(0, draft.gap + delta));
+}
+
+export function draftAdjustPad(
+  draft: MonitorLayoutDraft,
+  side: keyof MonitorPadding,
+  delta: number
+): void {
+  const cur = draft.pads[draft.selectedId] || { top: 0, right: 0, bottom: 0, left: 0 };
+  cur[side] = Math.min(400, Math.max(0, (cur[side] || 0) + delta));
+  draft.pads[draft.selectedId] = cur;
+}
+
+const PAD_PRESETS = [0, 16, 40, 80];
+
+export function draftCyclePadPreset(draft: MonitorLayoutDraft): void {
+  const cur = draft.pads[draft.selectedId] || { top: 0, right: 0, bottom: 0, left: 0 };
+  const maxVal = Math.max(cur.top, cur.right, cur.bottom, cur.left);
+  const nextVal = PAD_PRESETS.find((p) => p > maxVal) ?? 0;
+  draft.pads[draft.selectedId] = { top: nextVal, right: nextVal, bottom: nextVal, left: nextVal };
+}
+
+export function draftClearPad(draft: MonitorLayoutDraft): void {
+  draft.pads[draft.selectedId] = { top: 0, right: 0, bottom: 0, left: 0 };
 }
 
 export function draftResetToPhysicalOnly(draft: MonitorLayoutDraft): void {
@@ -797,6 +845,7 @@ export function commitMonitorDraft(draft: MonitorLayoutDraft, scr?: Screen): voi
     }
     const oldDraftId = leaf.id;
     const isPinned = draft.pinnedIds.has(oldDraftId);
+    const draftPad = draft.pads[oldDraftId];
     const num = ss.virtualMonitors.length + 1;
     const vm: VirtualMonitor = {
       id: nextNodeId('VM'),
@@ -805,10 +854,15 @@ export function commitMonitorDraft(draft: MonitorLayoutDraft, scr?: Screen): voi
       visible: true,
       box: nextDefaultVmBox(ss.virtualMonitors.length),
       pinned: isPinned,
+      pad: draftPad ? { ...draftPad } : { top: 0, right: 0, bottom: 0, left: 0 },
     };
     if (isPinned) {
       draft.pinnedIds.delete(oldDraftId);
       draft.pinnedIds.add(vm.id);
+    }
+    if (draftPad) {
+      draft.pads[vm.id] = { ...draftPad };
+      delete draft.pads[oldDraftId];
     }
     ss.virtualMonitors.push(vm);
     if (resolvedSelectedId === oldDraftId) {
@@ -818,10 +872,18 @@ export function commitMonitorDraft(draft: MonitorLayoutDraft, scr?: Screen): voi
     createdCount++;
   }
 
-  // Persist pin state for all existing VMs that were in the draft
+  // Persist gap, physicalPad, pin state, and per-VM padding
+  CONFIG.GAP = draft.gap;
+  const physPad = draft.pads[PHYSICAL_MONITOR_NODE_ID];
+  if (physPad) {
+    ss.physicalPad = { ...physPad };
+  }
   for (const vm of ss.virtualMonitors) {
     if (findFrameById(finalRoot, vm.id)) {
       vm.pinned = draft.pinnedIds.has(vm.id);
+    }
+    if (draft.pads[vm.id]) {
+      vm.pad = { ...draft.pads[vm.id] };
     }
   }
 

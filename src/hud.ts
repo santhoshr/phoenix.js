@@ -1,6 +1,7 @@
 import { ALTMETA_SYM, CONFIG, META_SYM, OFFSCREEN_ORIGIN } from './config';
 import {
   STATE,
+  applyMonitorPadding,
   boxToRect,
   currentScreen,
   getActiveWorkspace,
@@ -246,9 +247,6 @@ export function renderPersistentHUD(screen?: Screen): void {
   );
 
   const lines = [header];
-  if (STATE.monitorLayoutMode) {
-    lines.push('u:H-split │ o:V-split │ ⌃Space:explode │ r:rm │ HJKL:focus │ ⇧HJKL:swap │ ⌃HJKL:size │ Enter:apply │ Esc:cancel');
-  }
   if (STATE.restoreProgress) {
     const p = STATE.restoreProgress;
     const verb = p.action === 'opening' ? 'opening…' : 'restoring';
@@ -430,7 +428,10 @@ export function renderFrameTabBars(screen?: Screen): void {
   // 1. Physical monitor (skip if in workspace floating mode)
   const physWs = ss.workspaces[ss.activeWsIndex];
   if (physWs && !physWs.floating) {
-    const physBounds = ss.physicalBox ? boxToRect(svf, ss.physicalBox) : svf;
+    const physBounds = applyMonitorPadding(
+      ss.physicalBox ? boxToRect(svf, ss.physicalBox) : svf,
+      ss.physicalPad
+    );
     renderTreeBars(physWs.root, physWs.activeFrameId, physBounds, !focusedVm && !spFocused);
   }
 
@@ -440,7 +441,12 @@ export function renderFrameTabBars(screen?: Screen): void {
     const vmWs = ss.workspaces[vm.wsIndex];
     if (!vmWs || vmWs.floating) continue;
     const isVmFocused = Boolean(focusedVm && focusedVm.id === vm.id && !spFocused);
-    renderTreeBars(vmWs.root, vmWs.activeFrameId, boxToRect(svf, vm.box), isVmFocused);
+    renderTreeBars(
+      vmWs.root,
+      vmWs.activeFrameId,
+      applyMonitorPadding(boxToRect(svf, vm.box), vm.pad),
+      isVmFocused
+    );
   }
 
   // 3. Scratchpad (if visible)

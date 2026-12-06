@@ -25,6 +25,10 @@ import {
   PHYSICAL_MONITOR_NODE_ID,
   commitMonitorDraft,
   createMonitorDraft,
+  draftAdjustGap,
+  draftAdjustPad,
+  draftClearPad,
+  draftCyclePadPreset,
   draftCycleSelection,
   draftEqualizeAll,
   draftExplode,
@@ -284,47 +288,60 @@ function renderMonitorDesignerHUD(scr?: Screen, statusNote?: string | null): voi
     ss.workspaces.length - getVisibleWorkspaceIndices(ss).size + draft.removedVmIds.size - newCount
   );
 
+  const formatPadTag = (id: string): string => {
+    const p = draft.pads[id];
+    if (!p || (!p.top && !p.right && !p.bottom && !p.left)) return '';
+    return `\npad ${p.top}/${p.right}/${p.bottom}/${p.left}`;
+  };
+
   const map = buildAsciiSplitMap(
     draft.root,
     draft.selectedId,
     unitBounds,
     (f, isFocused, rect) => {
       const star = isFocused ? '*' : '';
-      const pin = draft.pinnedIds.has(f.id) ? '📌' : '';
+      const pin = draft.pinnedIds.has(f.id) ? '[P]' : '';
       const pct = `${Math.round(rect.width / 10)}×${Math.round(rect.height / 10)}%`;
+      const padLine = formatPadTag(f.id);
       if (f.id === PHYSICAL_MONITOR_NODE_ID) {
         const wsName = ss.workspaces[ss.activeWsIndex]?.name || `WS ${ss.activeWsIndex + 1}`;
-        return `${star}Physical\n${wsName}\n${pct}`;
+        return `${star}Physical\n${wsName}\n${pct}${padLine}`;
       }
       if (isDraftNewId(f.id)) {
-        return `${star}${pin}+${f.id}\n(new VM)\n${pct}`;
+        return `${star}${pin}+${f.id}\n(new VM)\n${pct}${padLine}`;
       }
       const vm = ss.virtualMonitors.find((v) => v.id === f.id);
       const vmName = vm ? vm.name : f.id;
       const wsName = vm ? ss.workspaces[vm.wsIndex]?.name || `WS ${vm.wsIndex + 1}` : '';
-      return `${star}${pin}${vmName}\n${wsName}\n${pct}`;
+      return `${star}${pin}${vmName}\n${wsName}\n${pct}${padLine}`;
     },
     64,
     18
   );
 
+  const selPad = draft.pads[draft.selectedId] || { top: 0, right: 0, bottom: 0, left: 0 };
   const statusParts = [
     `Tiles: ${leaves.length}`,
     newCount > 0 ? `Pending: +${newCount} VM` : 'Pending: none',
+    `Gap: ${draft.gap}px`,
+    `Pad(T/R/B/L): ${selPad.top}/${selPad.right}/${selPad.bottom}/${selPad.left}`,
     `Free WS: ${freeWsCount}`,
   ];
-  if (overlappingVms.length > 0) {
-    statusParts.push(`Overlapping (untouched): ${overlappingVms.map((v) => v.name).join(', ')}`);
-  }
 
   const lines: string[] = [
     '─── ◫ Monitor Layout Designer (DRAFT — Enter: Apply │ Esc: Cancel) ───',
     statusNote ? `⚠ ${statusNote}` : statusParts.join('  │  '),
-    map,
-    '  u : H-Split  │  o : V-Split  │  Ctrl+Space : Explode  │  r : Remove',
-    '  HJKL / Arr : Focus  │  Shift+HJKL : Swap  │  Ctrl+HJKL : Resize  │  = : 50/50',
-    '  p : Pin VM  │  f : Float VM  │  0 : Reset  │  Enter : Apply  │  Esc : Cancel',
   ];
+  if (overlappingVms.length > 0) {
+    lines.push(`Overlapping (untouched): ${overlappingVms.map((v) => v.name).join(', ')}`);
+  }
+  lines.push(
+    map,
+    '  u : H-Split  │  o : V-Split  │  Space : Explode  │  r : Remove',
+    '  HJKL / Arr : Focus  │  Shift+HJKL : Swap  │  Ctrl+HJKL : Resize  │  = : 50/50',
+    '  Alt+HJKL : +Pad  │  Alt+Shift+HJKL : -Pad  │  Shift+p : Pad preset  │  ⌫ : Clear pad',
+    '  [ / ] : Gap ±2px  │  p : Pin VM  │  f : Float VM  │  0 : Reset  │  Enter : Apply'
+  );
 
   const text = lines.join('\n');
   if (!monitorDesignerModal) {
@@ -418,14 +435,38 @@ export function enterMonitorLayoutMode(): void {
   bindTemp('=', [], () => runDraft((d) => draftResetSplit(d)));
   bindTemp('=', ['shift'], () => runDraft((d) => draftEqualizeAll(d)));
 
-  // Split, Explode, Remove (hlwm: u=bottom, o=right, Ctrl+Space=explode, r=remove)
+  // Split, Explode, Remove (u=bottom, o=right, Space=explode, r=remove)
   bindTemp('u', [], () => runDraft((d) => draftSplit(d, 'h')));
   bindTemp('o', [], () => runDraft((d) => draftSplit(d, 'v')));
-  bindTemp('space', ['ctrl'], () => runDraft((d) => draftExplode(d)));
+  bindTemp('space', [], () => runDraft((d) => draftExplode(d)));
   bindTemp('r', [], () => runDraft((d) => draftRemoveSelected(d)));
   bindTemp('p', [], () => runDraft((d) => draftTogglePinSelected(d)));
+  bindTemp('p', ['shift'], () => runDraft((d) => draftCyclePadPreset(d)));
+  bindTemp('delete', [], () => runDraft((d) => draftClearPad(d)));
   bindTemp('f', [], () => runDraft((d) => draftFloatSelected(d)));
   bindTemp('0', [], () => runDraft((d) => draftResetToPhysicalOnly(d)));
+
+  // Gap adjustment: [ / ] (±2px)
+  bindTemp('[', [], () => runDraft((d) => draftAdjustGap(d, -2)));
+  bindTemp(']', [], () => runDraft((d) => draftAdjustGap(d, 2)));
+
+  // Per-monitor padding: Alt+HJKL/Arrows (+12px), Alt+Shift+HJKL/Arrows (-12px)
+  bindTemp('h', ['alt'], () => runDraft((d) => draftAdjustPad(d, 'left', 12)));
+  bindTemp('j', ['alt'], () => runDraft((d) => draftAdjustPad(d, 'bottom', 12)));
+  bindTemp('k', ['alt'], () => runDraft((d) => draftAdjustPad(d, 'top', 12)));
+  bindTemp('l', ['alt'], () => runDraft((d) => draftAdjustPad(d, 'right', 12)));
+  bindTemp('left', ['alt'], () => runDraft((d) => draftAdjustPad(d, 'left', 12)));
+  bindTemp('down', ['alt'], () => runDraft((d) => draftAdjustPad(d, 'bottom', 12)));
+  bindTemp('up', ['alt'], () => runDraft((d) => draftAdjustPad(d, 'top', 12)));
+  bindTemp('right', ['alt'], () => runDraft((d) => draftAdjustPad(d, 'right', 12)));
+  bindTemp('h', ['alt', 'shift'], () => runDraft((d) => draftAdjustPad(d, 'left', -12)));
+  bindTemp('j', ['alt', 'shift'], () => runDraft((d) => draftAdjustPad(d, 'bottom', -12)));
+  bindTemp('k', ['alt', 'shift'], () => runDraft((d) => draftAdjustPad(d, 'top', -12)));
+  bindTemp('l', ['alt', 'shift'], () => runDraft((d) => draftAdjustPad(d, 'right', -12)));
+  bindTemp('left', ['alt', 'shift'], () => runDraft((d) => draftAdjustPad(d, 'left', -12)));
+  bindTemp('down', ['alt', 'shift'], () => runDraft((d) => draftAdjustPad(d, 'bottom', -12)));
+  bindTemp('up', ['alt', 'shift'], () => runDraft((d) => draftAdjustPad(d, 'top', -12)));
+  bindTemp('right', ['alt', 'shift'], () => runDraft((d) => draftAdjustPad(d, 'right', -12)));
 
   // Cancel vs Commit
   bindTemp('escape', [], () => exitMonitorLayoutMode(false));

@@ -50,6 +50,13 @@ export interface ScratchpadState {
   box: ScratchpadBox;
 }
 
+export interface MonitorPadding {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
 export interface VirtualMonitor {
   id: string;
   name: string;
@@ -57,6 +64,7 @@ export interface VirtualMonitor {
   visible: boolean;
   box: ScratchpadBox;
   pinned?: boolean;
+  pad?: MonitorPadding;
 }
 
 export type PrevSpaceTarget =
@@ -75,6 +83,7 @@ export interface ScreenState {
   activeVirtualMonitorId: string | null;
   lastVirtualMonitorId: string | null;
   physicalBox: ScratchpadBox | null;
+  physicalPad: MonitorPadding;
   monitorTree: LayoutNode | null;
 }
 
@@ -243,6 +252,7 @@ export interface SavedVirtualMonitor {
   visible: boolean;
   box: ScratchpadBox;
   pinned?: boolean;
+  pad?: MonitorPadding;
 }
 
 export interface SavedScreen {
@@ -253,12 +263,14 @@ export interface SavedScreen {
   virtualMonitors?: SavedVirtualMonitor[];
   activeVirtualMonitorId?: string | null;
   physicalBox?: ScratchpadBox | null;
+  physicalPad?: MonitorPadding;
   monitorTree?: SavedLayoutNode | null;
 }
 
 export interface SavedLayoutPayload {
   version: number;
   savedAt: number;
+  gap?: number;
   screens: Record<string, SavedScreen>;
 }
 

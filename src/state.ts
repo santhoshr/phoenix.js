@@ -2,6 +2,7 @@ import { CONFIG } from './config';
 import type {
   FrameNode,
   LayoutNode,
+  MonitorPadding,
   ScratchpadBox,
   ScreenState,
   SplitNode,
@@ -172,6 +173,7 @@ export function getScreenState(screen?: Screen): ScreenState | null {
       activeVirtualMonitorId: null,
       lastVirtualMonitorId: null,
       physicalBox: null,
+      physicalPad: { top: 0, right: 0, bottom: 0, left: 0 },
       monitorTree: null,
     };
   }
@@ -184,6 +186,31 @@ export function boxToRect(svf: Rectangle, box: ScratchpadBox): Rectangle {
     y: Math.round(svf.y + svf.height * box.y),
     width: Math.max(160, Math.round(svf.width * box.w)),
     height: Math.max(120, Math.round(svf.height * box.h)),
+  };
+}
+
+export function applyMonitorPadding(rect: Rectangle, pad?: MonitorPadding | null): Rectangle {
+  if (!pad) return rect;
+  const top = Math.max(0, Math.round(pad.top || 0));
+  const right = Math.max(0, Math.round(pad.right || 0));
+  const bottom = Math.max(0, Math.round(pad.bottom || 0));
+  const left = Math.max(0, Math.round(pad.left || 0));
+  if (top === 0 && right === 0 && bottom === 0 && left === 0) return rect;
+
+  const maxHoriz = Math.max(0, rect.width - 200);
+  const maxVert = Math.max(0, rect.height - 140);
+  const scaleX = left + right > maxHoriz && left + right > 0 ? maxHoriz / (left + right) : 1;
+  const scaleY = top + bottom > maxVert && top + bottom > 0 ? maxVert / (top + bottom) : 1;
+  const effLeft = Math.round(left * scaleX);
+  const effRight = Math.round(right * scaleX);
+  const effTop = Math.round(top * scaleY);
+  const effBottom = Math.round(bottom * scaleY);
+
+  return {
+    x: rect.x + effLeft,
+    y: rect.y + effTop,
+    width: Math.max(200, rect.width - effLeft - effRight),
+    height: Math.max(140, rect.height - effTop - effBottom),
   };
 }
 
@@ -250,7 +277,7 @@ export function getActiveTreeContext(screen?: Screen): TreeContext {
       screen: scr,
       screenState: ss,
       workspace: ws,
-      bounds: boxToRect(svf, vm.box),
+      bounds: applyMonitorPadding(boxToRect(svf, vm.box), vm.pad),
       get root(): LayoutNode {
         return ws.root;
       },
@@ -267,7 +294,10 @@ export function getActiveTreeContext(screen?: Screen): TreeContext {
   }
 
   const ws = ss.workspaces[ss.activeWsIndex];
-  const bounds = ss.physicalBox ? boxToRect(svf, ss.physicalBox) : svf;
+  const bounds = applyMonitorPadding(
+    ss.physicalBox ? boxToRect(svf, ss.physicalBox) : svf,
+    ss.physicalPad
+  );
   return {
     isScratchpad: false,
     screen: scr,
