@@ -101,6 +101,7 @@ export const STATE: WMState = {
   ignoreEventsUntil: 0,
   restoreProgress: null,
   windowKeybinds: [],
+  keyOverrides: [],
   startupDebugLog: '',
 };
 

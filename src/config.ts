@@ -12,9 +12,12 @@ import type { HideStrategy, HudCorner, WMMode } from './types/wm';
 //   Ctrl+Alt           : META: ['ctrl', 'alt'],        ALTMETA: ['ctrl', 'alt', 'shift']
 //   CapsLock as Hyper  : META: ['ctrl', 'alt', 'cmd'], ALTMETA: ['ctrl', 'alt', 'cmd', 'shift']
 //   Alt only           : META: ['alt'],                ALTMETA: ['alt', 'shift']
+export const DEFAULT_META: ModifierKey[] = ['alt'];
+export const DEFAULT_ALTMETA: ModifierKey[] = ['alt', 'shift'];
+
 export const KEY_CONFIG: { META: ModifierKey[]; ALTMETA: ModifierKey[] } = {
-  META: ['alt'],
-  ALTMETA: ['alt', 'shift'],
+  META: [...DEFAULT_META],
+  ALTMETA: [...DEFAULT_ALTMETA],
 };
 
 export function formatModName(mods: ModifierKey[]): string {
@@ -43,10 +46,31 @@ export function formatModSymbols(mods: ModifierKey[]): string {
   return (mods || []).map((m) => map[String(m).toLowerCase()] || m).join('');
 }
 
-export const META_LABEL = formatModName(KEY_CONFIG.META);
-export const ALTMETA_LABEL = formatModName(KEY_CONFIG.ALTMETA);
-export const META_SYM = formatModSymbols(KEY_CONFIG.META);
-export const ALTMETA_SYM = formatModSymbols(KEY_CONFIG.ALTMETA);
+export let META_LABEL = formatModName(KEY_CONFIG.META);
+export let ALTMETA_LABEL = formatModName(KEY_CONFIG.ALTMETA);
+export let META_SYM = formatModSymbols(KEY_CONFIG.META);
+export let ALTMETA_SYM = formatModSymbols(KEY_CONFIG.ALTMETA);
+
+export function setMetaModifiers(metaMods: ModifierKey[], altMetaMods?: ModifierKey[]): void {
+  const nextMeta: ModifierKey[] = [...metaMods];
+  const nextAltMeta: ModifierKey[] = altMetaMods
+    ? [...altMetaMods]
+    : nextMeta.includes('shift')
+    ? [...nextMeta]
+    : [...nextMeta, 'shift'];
+
+  KEY_CONFIG.META = nextMeta;
+  KEY_CONFIG.ALTMETA = nextAltMeta;
+  CONFIG.META = nextMeta;
+  CONFIG.ALTMETA = nextAltMeta;
+  CONFIG.MOD = nextMeta;
+  CONFIG.ALTMOD = nextAltMeta;
+
+  META_LABEL = formatModName(nextMeta);
+  ALTMETA_LABEL = formatModName(nextAltMeta);
+  META_SYM = formatModSymbols(nextMeta);
+  ALTMETA_SYM = formatModSymbols(nextAltMeta);
+}
 
 export const CONFIG = {
   META: KEY_CONFIG.META,
@@ -84,4 +108,4 @@ export function getWindowsStorageKey(mode: WMMode): string {
   return mode === 'herbstluftwm' ? 'hlwm_saved_windows_v1' : STORAGE_WINDOWS_KEY;
 }
 
-export const STORAGE_WINDOW_KEYBINDS_KEY = 'hlwm_window_keybinds_v1';
+export const STORAGE_USER_PREFS_KEY = 'hlwm_user_prefs_v1';

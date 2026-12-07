@@ -26,6 +26,7 @@ This project is a **modular TypeScript** codebase that compiles and bundles into
 - [src/actions.ts](file:///Users/s/Dev/phoenix.js/src/actions.ts) — NotionWM & shared actions: splits, alternating tab switching, tab scroll/reorder, shade, H/V maximize, tagging, scratchpad, and floating toggle
 - [src/workspaces.ts](file:///Users/s/Dev/phoenix.js/src/workspaces.ts) — Native full-screen Space tracking/discovery, alternating workspace switching, dynamic workspaces (`11+`), workspace cycling (including across pinned VMs), and multi-monitor focus
 - [src/persistence.ts](file:///Users/s/Dev/phoenix.js/src/persistence.ts) — Unified layout + VM + padding + gap + `floatRect` + window-assignment persistence (`ALTMETA + F5` save; `META + F5` / `F6` / `F7` restore)
+- [src/userPrefs.ts](file:///Users/s/Dev/phoenix.js/src/userPrefs.ts) — Generic auto-loaded user preferences persistence independent of `ALTMETA + F5` snapshots (`STATE.keyOverrides` from `<space>key` and `STATE.windowKeybinds` from `CTRL + ALTMETA + K`)
 - [src/modes.ts](file:///Users/s/Dev/phoenix.js/src/modes.ts) — Pause WM / Hotkeys Passthrough (`F12`), interactive Resize Mode (`ALTMETA + R` / `META + R`), and Monitor Layout Designer modal keybindings (`CTRL + META + F8`)
 - [src/prompts.ts](file:///Users/s/Dev/phoenix.js/src/prompts.ts) — Input modal, `META + G` (including empty `Enter`/`Tab` jump to previous tab in another workspace + auto-unminimize), VM Menu (`META + F8`), Workspace Menu (`META + F9`), shell prompt (`META + M`), terminal launcher, and searchable Help Overlay (`META + /`) with Space Command Palette
 - [src/events.ts](file:///Users/s/Dev/phoenix.js/src/events.ts) — Startup window sync (no auto-restore), auto-routing into empty splits, native tab adoption, and Phoenix `Event.on` handlers
@@ -83,6 +84,7 @@ A **`herbstluftwm`-first (with optional NotionWM mode) manual tiling, tabbed, sc
   - Tab bars render across all visible monitors (Physical, VMs, Scratchpad), hide in floating workspaces, and place per-window headers on multi-window frames (anchored to pseudotiled rect when applicable).
 - **Help Overlay (`META + /`) + Space Command Palette**:
   - Live filter with `/` or `?`; press **`Space`** to enter command mode (`helpCommandMode`):
+    - `<space>key` (`<space>key ` lists active overrides) — `rebind <old> <new>`, `add <src> <new>`, `remove <key|#>`, `reset` (auto-persisted via `src/userPrefs.ts`)
     - `<space>debug` — preview & `Enter` copies `STATE.startupDebugLog` via `pbcopy`
     - `<space>re` — reload Phoenix
     - `<space>quit` — quit Phoenix

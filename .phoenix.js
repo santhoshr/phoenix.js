@@ -3,9 +3,11 @@
 "use strict";
 (() => {
   // src/config.ts
+  var DEFAULT_META = ["alt"];
+  var DEFAULT_ALTMETA = ["alt", "shift"];
   var KEY_CONFIG = {
-    META: ["alt"],
-    ALTMETA: ["alt", "shift"]
+    META: [...DEFAULT_META],
+    ALTMETA: [...DEFAULT_ALTMETA]
   };
   function formatModName(mods) {
     const map = {
@@ -35,6 +37,20 @@
   var ALTMETA_LABEL = formatModName(KEY_CONFIG.ALTMETA);
   var META_SYM = formatModSymbols(KEY_CONFIG.META);
   var ALTMETA_SYM = formatModSymbols(KEY_CONFIG.ALTMETA);
+  function setMetaModifiers(metaMods, altMetaMods) {
+    const nextMeta = [...metaMods];
+    const nextAltMeta = altMetaMods ? [...altMetaMods] : nextMeta.includes("shift") ? [...nextMeta] : [...nextMeta, "shift"];
+    KEY_CONFIG.META = nextMeta;
+    KEY_CONFIG.ALTMETA = nextAltMeta;
+    CONFIG.META = nextMeta;
+    CONFIG.ALTMETA = nextAltMeta;
+    CONFIG.MOD = nextMeta;
+    CONFIG.ALTMOD = nextAltMeta;
+    META_LABEL = formatModName(nextMeta);
+    ALTMETA_LABEL = formatModName(nextAltMeta);
+    META_SYM = formatModSymbols(nextMeta);
+    ALTMETA_SYM = formatModSymbols(nextAltMeta);
+  }
   var CONFIG = {
     META: KEY_CONFIG.META,
     ALTMETA: KEY_CONFIG.ALTMETA,
@@ -74,7 +90,7 @@
   function getWindowsStorageKey(mode) {
     return mode === "herbstluftwm" ? "hlwm_saved_windows_v1" : STORAGE_WINDOWS_KEY;
   }
-  var STORAGE_WINDOW_KEYBINDS_KEY = "hlwm_window_keybinds_v1";
+  var STORAGE_USER_PREFS_KEY = "hlwm_user_prefs_v1";
 
   // src/state.ts
   var nodeIdCounter = 1;
@@ -162,6 +178,7 @@
     ignoreEventsUntil: 0,
     restoreProgress: null,
     windowKeybinds: [],
+    keyOverrides: [],
     startupDebugLog: ""
   };
   function nowMs() {
@@ -4782,6 +4799,115 @@
     notifyToast(`⤢ Zoom ON: ${getWindowShortName(activeHash).slice(0, 22)}`, 1.1);
   }
 
+  // src/userPrefs.ts
+  var VALID_MODS = /* @__PURE__ */ new Set(["ctrl", "control", "alt", "option", "cmd", "command", "shift"]);
+  function sanitizeModList(raw) {
+    if (!Array.isArray(raw) || raw.length === 0) return null;
+    const cleaned = raw.filter((m) => typeof m === "string" && VALID_MODS.has(m));
+    return cleaned.length > 0 ? cleaned : null;
+  }
+  function sanitizeWindowKeybinds(raw) {
+    if (!Array.isArray(raw)) return [];
+    return raw.filter(
+      (kb) => kb && typeof kb.spec === "string" && typeof kb.key === "string" && Array.isArray(kb.mods) && typeof kb.appName === "string"
+    ).map((kb) => ({
+      spec: kb.spec,
+      key: kb.key,
+      mods: [...kb.mods],
+      appName: kb.appName,
+      bundleId: typeof kb.bundleId === "string" ? kb.bundleId : null,
+      title: typeof kb.title === "string" ? kb.title : "",
+      winHash: null,
+      matchClass: Boolean(kb.matchClass)
+    }));
+  }
+  function sanitizeKeyOverrides(raw) {
+    if (!Array.isArray(raw)) return [];
+    return raw.filter(
+      (ov) => ov && (ov.op === "rebind" || ov.op === "add" || ov.op === "remove") && typeof ov.fromSpec === "string" && (ov.op === "remove" || typeof ov.toSpec === "string" && typeof ov.toKey === "string" && Array.isArray(ov.toMods))
+    ).map((ov) => ({
+      op: ov.op,
+      fromSpec: ov.fromSpec,
+      toSpec: typeof ov.toSpec === "string" ? ov.toSpec : void 0,
+      toKey: typeof ov.toKey === "string" ? ov.toKey : void 0,
+      toMods: Array.isArray(ov.toMods) ? [...ov.toMods] : void 0,
+      fromRaw: typeof ov.fromRaw === "string" ? ov.fromRaw : void 0,
+      toRaw: typeof ov.toRaw === "string" ? ov.toRaw : void 0
+    }));
+  }
+  function saveUserPrefs() {
+    if (typeof Storage === "undefined") return;
+    const payload = {
+      version: 1,
+      meta: [...KEY_CONFIG.META],
+      altMeta: [...KEY_CONFIG.ALTMETA],
+      windowKeybinds: STATE.windowKeybinds.map((kb) => ({
+        spec: kb.spec,
+        key: kb.key,
+        mods: [...kb.mods],
+        appName: kb.appName,
+        bundleId: kb.bundleId,
+        title: kb.title,
+        winHash: null,
+        matchClass: Boolean(kb.matchClass)
+      })),
+      keyOverrides: STATE.keyOverrides.map((ov) => ({
+        op: ov.op,
+        fromSpec: ov.fromSpec,
+        toSpec: ov.toSpec,
+        toKey: ov.toKey,
+        toMods: ov.toMods ? [...ov.toMods] : void 0,
+        fromRaw: ov.fromRaw,
+        toRaw: ov.toRaw
+      })),
+      hudVisible: STATE.hudVisible,
+      showFrameTabBars: CONFIG.SHOW_FRAME_TAB_BARS,
+      gap: CONFIG.GAP
+    };
+    try {
+      Storage.set(STORAGE_USER_PREFS_KEY, payload);
+    } catch (e) {
+    }
+  }
+  function loadUserPrefs() {
+    if (typeof Storage === "undefined") return;
+    try {
+      const stored = Storage.get(STORAGE_USER_PREFS_KEY);
+      if (!stored || typeof stored !== "object") return;
+      const savedMeta = sanitizeModList(stored.meta);
+      const savedAltMeta = sanitizeModList(stored.altMeta);
+      if (savedMeta) {
+        setMetaModifiers(savedMeta, savedAltMeta || void 0);
+      }
+      STATE.windowKeybinds = sanitizeWindowKeybinds(stored.windowKeybinds);
+      STATE.keyOverrides = sanitizeKeyOverrides(stored.keyOverrides);
+      if (typeof stored.hudVisible === "boolean") {
+        STATE.hudVisible = stored.hudVisible;
+      }
+      if (typeof stored.showFrameTabBars === "boolean") {
+        CONFIG.SHOW_FRAME_TAB_BARS = stored.showFrameTabBars;
+      }
+      if (typeof stored.gap === "number" && !isNaN(stored.gap)) {
+        CONFIG.GAP = Math.min(40, Math.max(0, Math.round(stored.gap)));
+      }
+    } catch (e) {
+    }
+  }
+  function resetUserPrefs() {
+    setMetaModifiers(DEFAULT_META, DEFAULT_ALTMETA);
+    STATE.windowKeybinds = [];
+    STATE.keyOverrides = [];
+    STATE.hudVisible = true;
+    CONFIG.SHOW_FRAME_TAB_BARS = false;
+    CONFIG.GAP = 4;
+    if (typeof Storage !== "undefined") {
+      try {
+        Storage.remove(STORAGE_USER_PREFS_KEY);
+      } catch (e) {
+      }
+    }
+  }
+
   // src/virtualMonitors.ts
   var PHYSICAL_MONITOR_NODE_ID = "physical";
   function createMonitorLeaf(monitorId) {
@@ -5543,7 +5669,10 @@
       leaf.id = vm.id;
       createdCount++;
     }
-    CONFIG.GAP = draft.gap;
+    if (CONFIG.GAP !== draft.gap) {
+      CONFIG.GAP = draft.gap;
+      saveUserPrefs();
+    }
     const physPad = draft.pads[PHYSICAL_MONITOR_NODE_ID];
     if (physPad) {
       ss.physicalPad = { ...physPad };
@@ -5600,8 +5729,7 @@
     m: "cmd",
     cmd: "cmd",
     command: "cmd",
-    super: "cmd",
-    meta: "cmd"
+    super: "cmd"
   };
   var MOD_ORDER = ["ctrl", "alt", "shift", "cmd"];
   var MOD_TO_VIM_SHORT = {
@@ -5610,6 +5738,17 @@
     shift: "s",
     cmd: "m"
   };
+  function canonicalKeySpec(key, mods) {
+    const normSet = /* @__PURE__ */ new Set();
+    for (const m of mods) {
+      if (m === "control") normSet.add("ctrl");
+      else if (m === "option") normSet.add("alt");
+      else if (m === "command") normSet.add("cmd");
+      else normSet.add(m);
+    }
+    const ordered = MOD_ORDER.filter((m) => normSet.has(m));
+    return [...ordered.map((m) => MOD_TO_VIM_SHORT[m]), key.toLowerCase()].join("-");
+  }
   var VIM_KEY_ALIASES = {
     cr: "return",
     enter: "return",
@@ -5654,6 +5793,14 @@
     const modTokens = tokens.slice(0, -1);
     const modSet = /* @__PURE__ */ new Set();
     for (const mt of modTokens) {
+      if (mt === "meta" || mt === "mod") {
+        for (const m of CONFIG.MOD) modSet.add(m);
+        continue;
+      }
+      if (mt === "altmeta" || mt === "altmod") {
+        for (const m of CONFIG.ALTMOD) modSet.add(m);
+        continue;
+      }
       const mapped = VIM_MOD_ALIASES[mt];
       if (!mapped) return null;
       modSet.add(mapped);
@@ -5669,7 +5816,7 @@
       return null;
     }
     const mods = MOD_ORDER.filter((m) => modSet.has(m));
-    const spec = [...mods.map((m) => MOD_TO_VIM_SHORT[m]), key].join("-");
+    const spec = canonicalKeySpec(key, mods);
     return { key, mods, spec };
   }
   function formatVmKeybindsSummary(vm) {
@@ -6120,17 +6267,7 @@
       version: 2,
       savedAt: nowMs(),
       gap: CONFIG.GAP,
-      screens: serializedScreens,
-      windowKeybinds: STATE.windowKeybinds.map((kb) => ({
-        spec: kb.spec,
-        key: kb.key,
-        mods: [...kb.mods],
-        appName: kb.appName,
-        bundleId: kb.bundleId,
-        title: kb.title,
-        winHash: null,
-        matchClass: Boolean(kb.matchClass)
-      }))
+      screens: serializedScreens
     };
     try {
       Storage.set(getLayoutStorageKey(STATE.wmMode), payload);
@@ -6167,21 +6304,6 @@
     }
     if (typeof saved.gap === "number" && !isNaN(saved.gap)) {
       CONFIG.GAP = Math.min(40, Math.max(0, Math.round(saved.gap)));
-    }
-    if (Array.isArray(saved.windowKeybinds)) {
-      STATE.windowKeybinds = saved.windowKeybinds.filter(
-        (kb) => kb && typeof kb.spec === "string" && typeof kb.key === "string" && Array.isArray(kb.mods) && typeof kb.appName === "string"
-      ).map((kb) => ({
-        spec: kb.spec,
-        key: kb.key,
-        mods: [...kb.mods],
-        appName: kb.appName,
-        bundleId: typeof kb.bundleId === "string" ? kb.bundleId : null,
-        title: typeof kb.title === "string" ? kb.title : "",
-        winHash: null,
-        matchClass: Boolean(kb.matchClass)
-      }));
-      syncWindowKeybindings(false);
     }
     const screens = Screen.all();
     let restoredVmsTotal = 0;
@@ -6223,21 +6345,6 @@
     }
     if (typeof saved.gap === "number" && !isNaN(saved.gap)) {
       CONFIG.GAP = Math.min(40, Math.max(0, Math.round(saved.gap)));
-    }
-    if (Array.isArray(saved.windowKeybinds)) {
-      STATE.windowKeybinds = saved.windowKeybinds.filter(
-        (kb) => kb && typeof kb.spec === "string" && typeof kb.key === "string" && Array.isArray(kb.mods) && typeof kb.appName === "string"
-      ).map((kb) => ({
-        spec: kb.spec,
-        key: kb.key,
-        mods: [...kb.mods],
-        appName: kb.appName,
-        bundleId: typeof kb.bundleId === "string" ? kb.bundleId : null,
-        title: typeof kb.title === "string" ? kb.title : "",
-        winHash: null,
-        matchClass: Boolean(kb.matchClass)
-      }));
-      syncWindowKeybindings(false);
     }
     const screens = Screen.all();
     let savedWinPayload;
@@ -7410,44 +7517,7 @@
   }
   var registeredWindowHotkeys = [];
   function saveWindowKeybindsToStorage() {
-    if (typeof Storage === "undefined") return;
-    try {
-      Storage.set(
-        STORAGE_WINDOW_KEYBINDS_KEY,
-        STATE.windowKeybinds.map((kb) => ({
-          spec: kb.spec,
-          key: kb.key,
-          mods: [...kb.mods],
-          appName: kb.appName,
-          bundleId: kb.bundleId,
-          title: kb.title,
-          winHash: null,
-          matchClass: Boolean(kb.matchClass)
-        }))
-      );
-    } catch (e) {
-    }
-  }
-  function loadSavedWindowKeybinds() {
-    if (typeof Storage === "undefined") return;
-    try {
-      const raw = Storage.get(STORAGE_WINDOW_KEYBINDS_KEY);
-      if (!Array.isArray(raw)) return;
-      STATE.windowKeybinds = raw.filter(
-        (kb) => kb && typeof kb.spec === "string" && typeof kb.key === "string" && Array.isArray(kb.mods) && typeof kb.appName === "string"
-      ).map((kb) => ({
-        spec: kb.spec,
-        key: kb.key,
-        mods: [...kb.mods],
-        appName: kb.appName,
-        bundleId: typeof kb.bundleId === "string" ? kb.bundleId : null,
-        title: typeof kb.title === "string" ? kb.title : "",
-        winHash: null,
-        matchClass: Boolean(kb.matchClass)
-      }));
-      syncWindowKeybindings(false);
-    } catch (e) {
-    }
+    saveUserPrefs();
   }
   function resolveWindowHashForKeybind(kb) {
     if (kb.winHash && STATE.windows[kb.winHash]?.win) {
@@ -8410,6 +8480,36 @@
   }
   var HELP_PALETTE_COMMANDS = [
     {
+      name: "key",
+      desc: "Override shortcuts: key rebind <old> <new> | add <src> <new> | remove <key|#> | reset",
+      run: () => {
+        notifyToast("Usage: <space>key rebind|add|remove|reset ...", 1.8);
+      }
+    },
+    {
+      name: "meta",
+      desc: "Remap META & ALTMETA modifiers: meta <mods> [altmetaMods] | meta altmeta <mods> | meta reset",
+      run: () => {
+        notifyToast(`META = ${META_LABEL}, ALTMETA = ${ALTMETA_LABEL} (usage: <space>meta c-a)`, 1.9);
+      }
+    },
+    {
+      name: "reset",
+      desc: "Clear common user prefs (META/ALTMETA, key overrides, app shortcuts, HUD/bars, gap)",
+      run: () => {
+        resetUserPrefs();
+        registerAllKeybindings();
+        syncWindowKeybindings(true);
+        const scr = currentScreen();
+        if (scr) {
+          applyLayout(scr, { forceResize: true, raiseAll: false, raiseActive: true, focusActive: false });
+          renderPersistentHUD(scr);
+          renderFrameTabBars(scr);
+        }
+        notifyToast("↺ Cleared common user prefs & restored defaults", 1.8);
+      }
+    },
+    {
       name: "debug",
       desc: "Copy startup timing debug log to clipboard (pbcopy)",
       run: () => {
@@ -8532,6 +8632,51 @@
       return tokens.every((tok) => lower.includes(tok));
     });
   }
+  function buildKeyOverridesHelpLines(rawRest) {
+    const lines = [];
+    if (STATE.keyOverrides.length === 0) {
+      lines.push("  (No custom key overrides yet — all built-in shortcuts are at defaults)");
+    } else {
+      const rmMatch = rawRest.match(/^(?:remove|rm|del|delete)\s*(.*)$/i);
+      const numTokens = rmMatch ? rmMatch[1].trim().split(/[\s,]+/).filter(Boolean) : [];
+      const allNums = numTokens.length > 0 && numTokens.every((t) => /^\d+$/.test(t));
+      const selectedNums = allNums ? new Set(numTokens.map((t) => parseInt(t, 10))) : null;
+      STATE.keyOverrides.forEach((ov, idx) => {
+        const num = idx + 1;
+        const mark = selectedNums && selectedNums.has(num) ? "✗" : " ";
+        const curFromSpec = (ov.fromRaw ? parseVimKeySpec(ov.fromRaw)?.spec : null) || ov.fromSpec;
+        const fromLabel = ov.fromRaw && ov.fromRaw !== curFromSpec ? `${ov.fromRaw} (${curFromSpec})` : curFromSpec;
+        if (ov.op === "remove") {
+          lines.push(`${mark} ${String(num).padStart(2, " ")} │ remove  ${fromLabel}`);
+        } else {
+          const curToSpec = (ov.toRaw ? parseVimKeySpec(ov.toRaw)?.spec : null) || ov.toSpec || "";
+          const toLabel = ov.toRaw && ov.toRaw !== curToSpec ? `${ov.toRaw} (${curToSpec})` : curToSpec;
+          const arrow = ov.op === "rebind" ? "→" : "+→";
+          lines.push(`${mark} ${String(num).padStart(2, " ")} │ ${ov.op.padEnd(6, " ")}  ${fromLabel} ${arrow} ${toLabel}`);
+        }
+      });
+    }
+    lines.push(
+      "─── Usage (supports meta/altmeta & vim c/a/s/m modifiers) ───",
+      "  <space>key rebind altmeta-s meta-s  : Move built-in shortcut to new key",
+      "  <space>key add a-s-r a-space        : Duplicate shortcut onto another key",
+      "  <space>key remove <key | # # ...>   : Disable shortcut or remove override #",
+      "  <space>key reset                    : Restore all built-in defaults"
+    );
+    return lines;
+  }
+  function buildMetaHelpLines() {
+    return [
+      `  Current META    : ${META_LABEL}`,
+      `  Current ALTMETA : ${ALTMETA_LABEL}`,
+      "─── Usage (modifiers: c=Ctrl, a=Alt, s=Shift, m=Cmd) ───",
+      "  <space>meta c-a            : Set META=Ctrl+Alt, ALTMETA=Ctrl+Alt+Shift",
+      "  <space>meta c-a-m          : Set META=Ctrl+Alt+Cmd (Hyper), ALTMETA=+Shift",
+      "  <space>meta a c-s          : Set META=Alt and ALTMETA=Ctrl+Shift explicitly",
+      "  <space>meta altmeta m-s    : Change ALTMETA only (keep current META)",
+      "  <space>meta reset          : Restore default META=Alt, ALTMETA=Alt+Shift"
+    ];
+  }
   function renderHelpOverlay(filterQuery) {
     const scr = currentScreen();
     if (!scr) return;
@@ -8539,16 +8684,20 @@
       STATE.helpFilter = String(filterQuery || "");
     }
     const isCmdMode = helpCommandMode || STATE.helpFilter.startsWith(" ");
-    const cmdQuery = (helpCommandMode ? STATE.helpFilter : STATE.helpFilter.slice(1)).trim().toLowerCase();
+    const rawCmdText = helpCommandMode ? STATE.helpFilter : STATE.helpFilter.slice(1);
+    const cmdQuery = rawCmdText.trim().toLowerCase();
     const isDebugCmd = isCmdMode && cmdQuery === "debug";
+    const isKeyCmd = isCmdMode && (cmdQuery === "key" || /^key\s/i.test(rawCmdText.trimStart()));
+    const isMetaCmd = isCmdMode && (cmdQuery === "meta" || /^meta\s/i.test(rawCmdText.trimStart()));
+    const keyRest = isKeyCmd ? rawCmdText.trimStart().replace(/^key\s*/i, "") : "";
     const allLines = activeHelpLines();
     const matched = isCmdMode ? [] : filterHelpLines(STATE.helpFilter);
     const matchedCmds = isCmdMode ? filterHelpPaletteCommands(cmdQuery) : [];
     const hasFilter = STATE.helpFilter.trim().length > 0;
     const wmTitle = STATE.wmMode === "herbstluftwm" ? "herbstluftwm" : "NotionWM";
-    const header = isDebugCmd ? `─── ${wmTitle} Startup Debug (Press Enter to copy to clipboard) ───` : isCmdMode ? `─── ${wmTitle} Commands (<space>cmd) ───` : hasFilter ? `─── ${wmTitle} Keybindings │ Filter: "${STATE.helpFilter.trim()}" (${matched.length}/${allLines.length}) ───` : `─── ${wmTitle} Keybindings (META = ${META_LABEL}, ALTMETA = ${ALTMETA_LABEL}) ───`;
-    const body = isDebugCmd ? (STATE.startupDebugLog || "(No startup debug log captured yet)").split("\n") : isCmdMode ? matchedCmds.length > 0 ? matchedCmds.map((c) => `  <space>${c.name}`.padEnd(18, " ") + `: ${c.desc}`) : [`  (No command matching "${cmdQuery}")`] : matched.length > 0 ? matched : [`  (No matching keybindings for "${STATE.helpFilter.trim()}")`];
-    const footer = isDebugCmd ? "─── Press Enter to copy debug log to clipboard  │  Esc: close ───" : isCmdMode ? "─── Type command + Enter to run  │  Esc: close ───" : STATE.helpSearching ? "─── Type to filter  │  Leading Space for commands  │  Enter: keep  │  Esc: close ───" : "─── Press / or ? to filter  │  Space for commands  │  Esc: close ───";
+    const header = isDebugCmd ? `─── ${wmTitle} Startup Debug (Press Enter to copy to clipboard) ───` : isKeyCmd ? `─── ${wmTitle} Key Overrides (<space>key rebind|add|remove|reset) ───` : isMetaCmd ? `─── ${wmTitle} Modifier Remap (<space>meta <mods> [altmetaMods]) ───` : isCmdMode ? `─── ${wmTitle} Commands (<space>cmd) ───` : hasFilter ? `─── ${wmTitle} Keybindings │ Filter: "${STATE.helpFilter.trim()}" (${matched.length}/${allLines.length}) ───` : `─── ${wmTitle} Keybindings (META = ${META_LABEL}, ALTMETA = ${ALTMETA_LABEL}) ───`;
+    const body = isDebugCmd ? (STATE.startupDebugLog || "(No startup debug log captured yet)").split("\n") : isKeyCmd ? buildKeyOverridesHelpLines(keyRest) : isMetaCmd ? buildMetaHelpLines() : isCmdMode ? matchedCmds.length > 0 ? matchedCmds.map((c) => `  <space>${c.name}`.padEnd(18, " ") + `: ${c.desc}`) : [`  (No command matching "${cmdQuery}")`] : matched.length > 0 ? matched : [`  (No matching keybindings for "${STATE.helpFilter.trim()}")`];
+    const footer = isDebugCmd ? "─── Press Enter to copy debug log to clipboard  │  Esc: close ───" : isKeyCmd ? "─── Press Enter to apply key override (persists automatically)  │  Esc: close ───" : isMetaCmd ? "─── Press Enter to remap META/ALTMETA (persists automatically)  │  Esc: close ───" : isCmdMode ? "─── Type command + Enter to run  │  Esc: close ───" : STATE.helpSearching ? "─── Type to filter  │  Leading Space for commands  │  Enter: keep  │  Esc: close ───" : "─── Press / or ? to filter  │  Space for commands  │  Esc: close ───";
     const text = [header].concat(body, [footer]).join("\n");
     if (!STATE.helpModal) {
       const m = new Modal();
@@ -8619,7 +8768,7 @@
     m.animationDuration = 0;
     m.hasShadow = true;
     m.isInput = true;
-    m.inputPlaceholder = asCommandMode ? "Command (debug, re, quit, rl, rv, rf, r)... [Enter: run, Esc: close]" : "Filter help, or start with Space for commands (debug, re, quit, rl, rv, rf, r)...";
+    m.inputPlaceholder = asCommandMode ? "Command (key, meta, reset, debug, re, quit, rl, rv, rf, r)... [Enter: run, Esc: close]" : "Filter help, or start with Space for commands (key, meta, reset, debug, re, quit, rl, rv, rf, r)...";
     if (!asCommandMode && STATE.helpFilter) {
       m.text = STATE.helpFilter;
     }
@@ -8632,6 +8781,20 @@
       const rawVal = String(value || "");
       if (helpCommandMode || rawVal.startsWith(" ")) {
         const cmdQuery = (helpCommandMode ? rawVal : rawVal.slice(1)).trim();
+        if (/^key\s+/i.test(cmdQuery)) {
+          const keyArgs = cmdQuery.replace(/^key\s+/i, "");
+          closeHelpOverlay();
+          const res = applyKeyOverrideCommand(keyArgs);
+          notifyToast(res.ok ? `⌨ ${res.message}` : `⚠ ${res.message}`, 1.8);
+          return;
+        }
+        if (/^meta\s+/i.test(cmdQuery)) {
+          const metaArgs = cmdQuery.replace(/^meta\s+/i, "");
+          closeHelpOverlay();
+          const res = applyMetaCommand(metaArgs);
+          notifyToast(res.ok ? `⌨ ${res.message}` : `⚠ ${res.message}`, 1.8);
+          return;
+        }
         const exact = findHelpPaletteCommand(cmdQuery);
         const filtered = filterHelpPaletteCommands(cmdQuery);
         const targetCmd = exact || (cmdQuery.length > 0 && filtered.length === 1 ? filtered[0] : null);
@@ -8641,7 +8804,7 @@
           return;
         }
         notifyToast(
-          cmdQuery ? `Unknown command "${cmdQuery}"` : "Type a command (debug, re, quit, rl, rv, rf, r)",
+          cmdQuery ? `Unknown command "${cmdQuery}"` : "Type a command (key, debug, re, quit, rl, rv, rf, r)",
           1.5
         );
         closeHelpOverlay();
@@ -9157,13 +9320,34 @@ ${pct}${padLine}`;
   var ALTMOD = CONFIG.ALTMOD;
   var CTRLMOD = MOD.includes("ctrl") || MOD.includes("control") ? MOD : ["ctrl", ...MOD];
   var CTRLALTMOD = ALTMOD.includes("ctrl") || ALTMOD.includes("control") ? ALTMOD : ["ctrl", ...ALTMOD];
+  function refreshModifierArrays() {
+    MOD = CONFIG.MOD;
+    ALTMOD = CONFIG.ALTMOD;
+    CTRLMOD = MOD.includes("ctrl") || MOD.includes("control") ? MOD : ["ctrl", ...MOD];
+    CTRLALTMOD = ALTMOD.includes("ctrl") || ALTMOD.includes("control") ? ALTMOD : ["ctrl", ...ALTMOD];
+  }
+  function clearMasterKeys() {
+    for (const kh of STATE.masterKeys) {
+      try {
+        kh.disable();
+      } catch (e) {
+      }
+    }
+    STATE.masterKeys = [];
+  }
+  var pendingDefaultBindings = null;
+  var lastDefaultBindingsMap = /* @__PURE__ */ new Map();
   function bindKey(key, modifiers, callback) {
+    const spec = canonicalKeySpec(key, modifiers);
+    if (pendingDefaultBindings) {
+      pendingDefaultBindings.push({ spec, key, mods: [...modifiers], callback });
+      return;
+    }
     const kh = new Key(key, modifiers, () => {
       if (STATE.wmPaused || STATE.hotkeysPassthrough) return;
       callback();
     });
     STATE.managedKeys.push(kh);
-    return kh;
   }
   function bindMasterKey(key, modifiers, callback) {
     const kh = new Key(key, modifiers, callback);
@@ -9365,10 +9549,12 @@ ${pct}${padLine}`;
     bindKey("/", MOD, () => showKeybindingsHelp());
     bindKey("u", ALTMOD, () => {
       STATE.hudVisible = !STATE.hudVisible;
+      saveUserPrefs();
       renderPersistentHUD();
     });
     bindKey("b", MOD, () => {
       CONFIG.SHOW_FRAME_TAB_BARS = !CONFIG.SHOW_FRAME_TAB_BARS;
+      saveUserPrefs();
       renderFrameTabBars();
       notifyToast(`Per-frame tab bars: ${CONFIG.SHOW_FRAME_TAB_BARS ? "ON" : "OFF"}`, 1.1);
     });
@@ -9439,7 +9625,9 @@ ${pct}${padLine}`;
     bindKey("z", MOD, () => toggleShadeFocusedWindow());
   }
   function registerModeKeybindings() {
+    refreshModifierArrays();
     clearManagedKeys();
+    pendingDefaultBindings = [];
     registerSharedKeybindings();
     if (true) {
       registerHerbstluftWMKeybindings();
@@ -9450,9 +9638,254 @@ ${pct}${padLine}`;
     } else {
       registerNotionWMKeybindings();
     }
+    const collected = pendingDefaultBindings;
+    pendingDefaultBindings = null;
+    const defaultMap = /* @__PURE__ */ new Map();
+    for (const def of collected) {
+      defaultMap.set(def.spec, def);
+    }
+    lastDefaultBindingsMap = defaultMap;
+    const effectiveMap = new Map(defaultMap);
+    for (const ov of STATE.keyOverrides) {
+      const dynFrom = ov.fromRaw ? parseVimKeySpec(ov.fromRaw) : null;
+      const resolvedFromSpec = dynFrom ? dynFrom.spec : ov.fromSpec;
+      if (ov.op === "remove") {
+        effectiveMap.delete(resolvedFromSpec);
+        continue;
+      }
+      const dynTo = ov.toRaw ? parseVimKeySpec(ov.toRaw) : null;
+      const resolvedToSpec = dynTo ? dynTo.spec : ov.toSpec;
+      const resolvedToKey = dynTo ? dynTo.key : ov.toKey;
+      const resolvedToMods = dynTo ? dynTo.mods : ov.toMods;
+      const src = defaultMap.get(resolvedFromSpec) || effectiveMap.get(resolvedFromSpec);
+      if (!src || !resolvedToSpec || !resolvedToKey || !resolvedToMods) continue;
+      if (ov.op === "rebind") {
+        effectiveMap.delete(resolvedFromSpec);
+      }
+      effectiveMap.set(resolvedToSpec, {
+        spec: resolvedToSpec,
+        key: resolvedToKey,
+        mods: [...resolvedToMods],
+        callback: src.callback
+      });
+    }
+    for (const def of effectiveMap.values()) {
+      const kh = new Key(def.key, def.mods, () => {
+        if (STATE.wmPaused || STATE.hotkeysPassthrough) return;
+        def.callback();
+      });
+      STATE.managedKeys.push(kh);
+    }
     syncManagedHotkeysRegistration();
   }
+  function applyKeyOverrideCommand(rawArgs) {
+    const parts = rawArgs.trim().split(/\s+/).filter(Boolean);
+    if (parts.length === 0) {
+      return {
+        ok: false,
+        message: "Usage: key rebind <old> <new> | add <src> <new> | remove <key|#> | reset"
+      };
+    }
+    const op = parts[0].toLowerCase();
+    if (op === "reset" || op === "clear") {
+      const count = STATE.keyOverrides.length;
+      STATE.keyOverrides = [];
+      saveUserPrefs();
+      registerModeKeybindings();
+      return {
+        ok: true,
+        message: `Reset ${count} key override${count === 1 ? "" : "s"} to defaults`
+      };
+    }
+    if (op === "remove" || op === "rm" || op === "del" || op === "delete") {
+      const rmTokens = parts.slice(1).join(" ").split(/[\s,]+/).filter(Boolean);
+      if (rmTokens.length === 0) {
+        return { ok: false, message: "Usage: key remove <key> or key remove <1 2 ...>" };
+      }
+      if (rmTokens.every((t) => /^\d+$/.test(t))) {
+        const nums = new Set(rmTokens.map((t) => parseInt(t, 10)));
+        const before = STATE.keyOverrides.length;
+        STATE.keyOverrides = STATE.keyOverrides.filter((_, idx) => !nums.has(idx + 1));
+        const removed = before - STATE.keyOverrides.length;
+        if (removed === 0) {
+          return { ok: false, message: `No key override at #${rmTokens.join(", #")}` };
+        }
+        saveUserPrefs();
+        registerModeKeybindings();
+        return {
+          ok: true,
+          message: `Removed ${removed} key override${removed === 1 ? "" : "s"}`
+        };
+      }
+      const rawTarget = parts.slice(1).join(" ").trim();
+      const parsed = parseVimKeySpec(rawTarget);
+      if (!parsed) {
+        return { ok: false, message: `Invalid key spec "${rawTarget}" (e.g. altmeta-s, a-space)` };
+      }
+      const resolveOvFrom = (ov) => (ov.fromRaw ? parseVimKeySpec(ov.fromRaw)?.spec : null) || ov.fromSpec;
+      const resolveOvTo = (ov) => (ov.toRaw ? parseVimKeySpec(ov.toRaw)?.spec : null) || ov.toSpec;
+      const existingCustomIdx = STATE.keyOverrides.findIndex(
+        (ov) => (ov.op === "add" || ov.op === "rebind") && resolveOvTo(ov) === parsed.spec
+      );
+      if (existingCustomIdx >= 0) {
+        STATE.keyOverrides.splice(existingCustomIdx, 1);
+        saveUserPrefs();
+        registerModeKeybindings();
+        return { ok: true, message: `Removed custom mapping on ${rawTarget} (${parsed.spec})` };
+      }
+      if (!lastDefaultBindingsMap.has(parsed.spec)) {
+        return { ok: false, message: `No built-in shortcut found for "${rawTarget}" (${parsed.spec})` };
+      }
+      STATE.keyOverrides = STATE.keyOverrides.filter(
+        (ov) => !(ov.op === "remove" && resolveOvFrom(ov) === parsed.spec)
+      );
+      STATE.keyOverrides.push({
+        op: "remove",
+        fromSpec: parsed.spec,
+        fromRaw: rawTarget
+      });
+      saveUserPrefs();
+      registerModeKeybindings();
+      return { ok: true, message: `Disabled shortcut ${rawTarget} (${parsed.spec})` };
+    }
+    if (op === "rebind" || op === "add") {
+      if (parts.length < 3) {
+        return { ok: false, message: `Usage: key ${op} <srcKey> <newKey>` };
+      }
+      const fromRaw = parts[1];
+      const toRaw = parts[2];
+      const fromParsed = parseVimKeySpec(fromRaw);
+      const toParsed = parseVimKeySpec(toRaw);
+      if (!fromParsed) {
+        return { ok: false, message: `Invalid source key "${fromRaw}" (e.g. altmeta-s, a-s-r)` };
+      }
+      if (!toParsed) {
+        return { ok: false, message: `Invalid target key "${toRaw}" (e.g. meta-s, a-space)` };
+      }
+      if (!lastDefaultBindingsMap.has(fromParsed.spec)) {
+        return {
+          ok: false,
+          message: `No built-in shortcut found for "${fromRaw}" (${fromParsed.spec})`
+        };
+      }
+      const resolveOvFrom = (ov) => (ov.fromRaw ? parseVimKeySpec(ov.fromRaw)?.spec : null) || ov.fromSpec;
+      const resolveOvTo = (ov) => (ov.toRaw ? parseVimKeySpec(ov.toRaw)?.spec : null) || ov.toSpec;
+      STATE.keyOverrides = STATE.keyOverrides.filter((ov) => {
+        if (op === "rebind" && ov.op === "rebind" && resolveOvFrom(ov) === fromParsed.spec) return false;
+        if (resolveOvTo(ov) === toParsed.spec) return false;
+        if (ov.op === "remove" && resolveOvFrom(ov) === toParsed.spec) return false;
+        return true;
+      });
+      STATE.keyOverrides.push({
+        op,
+        fromSpec: fromParsed.spec,
+        toSpec: toParsed.spec,
+        toKey: toParsed.key,
+        toMods: toParsed.mods,
+        fromRaw,
+        toRaw
+      });
+      saveUserPrefs();
+      registerModeKeybindings();
+      return {
+        ok: true,
+        message: op === "rebind" ? `Rebound ${fromRaw} (${fromParsed.spec}) → ${toRaw} (${toParsed.spec})` : `Added ${toRaw} (${toParsed.spec}) ← ${fromRaw} (${fromParsed.spec})`
+      };
+    }
+    return {
+      ok: false,
+      message: `Unknown key subcommand "${op}" (use rebind, add, remove, reset)`
+    };
+  }
+  var META_MOD_TOKENS = {
+    c: "ctrl",
+    ctrl: "ctrl",
+    control: "ctrl",
+    a: "alt",
+    alt: "alt",
+    opt: "alt",
+    option: "alt",
+    s: "shift",
+    shift: "shift",
+    m: "cmd",
+    cmd: "cmd",
+    command: "cmd",
+    super: "cmd"
+  };
+  var META_MOD_ORDER = ["ctrl", "alt", "shift", "cmd"];
+  function parseModifierSpec(raw) {
+    const cleaned = (raw || "").trim().replace(/^<|>$/g, "").toLowerCase();
+    if (!cleaned) return null;
+    const tokens = cleaned.split(/[-+]+/).filter(Boolean);
+    if (tokens.length === 0) return null;
+    const modSet = /* @__PURE__ */ new Set();
+    for (const t of tokens) {
+      const mapped = META_MOD_TOKENS[t];
+      if (!mapped) return null;
+      modSet.add(mapped);
+    }
+    return META_MOD_ORDER.filter((m) => modSet.has(m));
+  }
+  function applyMetaCommand(rawArgs) {
+    const parts = rawArgs.trim().split(/\s+/).filter(Boolean);
+    if (parts.length === 0) {
+      return {
+        ok: true,
+        message: `Current: META = ${META_LABEL}, ALTMETA = ${ALTMETA_LABEL}`
+      };
+    }
+    const first = parts[0].toLowerCase();
+    if (first === "reset") {
+      setMetaModifiers(DEFAULT_META, DEFAULT_ALTMETA);
+      saveUserPrefs();
+      registerAllKeybindings();
+      renderPersistentHUD();
+      return {
+        ok: true,
+        message: `Reset modifiers: META = ${META_LABEL}, ALTMETA = ${ALTMETA_LABEL}`
+      };
+    }
+    if (first === "altmeta" || first === "altmod") {
+      if (parts.length < 2) {
+        return { ok: false, message: "Usage: meta altmeta <mods> (e.g. meta altmeta c-a-s)" };
+      }
+      const nextAlt = parseModifierSpec(parts[1]);
+      if (!nextAlt) {
+        return { ok: false, message: `Invalid modifier spec "${parts[1]}" (use c/a/s/m, e.g. c-a-s)` };
+      }
+      setMetaModifiers(KEY_CONFIG.META, nextAlt);
+      saveUserPrefs();
+      registerAllKeybindings();
+      renderPersistentHUD();
+      return {
+        ok: true,
+        message: `Updated ALTMETA = ${ALTMETA_LABEL} (META = ${META_LABEL})`
+      };
+    }
+    const nextMeta = parseModifierSpec(parts[0]);
+    if (!nextMeta) {
+      return { ok: false, message: `Invalid modifier spec "${parts[0]}" (use c/a/s/m, e.g. c-a, m, c-a-m)` };
+    }
+    let nextAltMeta;
+    if (parts.length >= 2) {
+      const parsedAlt = parseModifierSpec(parts[1]);
+      if (!parsedAlt) {
+        return { ok: false, message: `Invalid ALTMETA spec "${parts[1]}" (use c/a/s/m, e.g. c-a-s)` };
+      }
+      nextAltMeta = parsedAlt;
+    }
+    setMetaModifiers(nextMeta, nextAltMeta);
+    saveUserPrefs();
+    registerAllKeybindings();
+    renderPersistentHUD();
+    return {
+      ok: true,
+      message: `Remapped META = ${META_LABEL}, ALTMETA = ${ALTMETA_LABEL}`
+    };
+  }
   function registerAllKeybindings() {
+    refreshModifierArrays();
+    clearMasterKeys();
     bindMasterKey("f12", MOD, () => togglePauseWindowManagement());
     bindMasterKey("f12", ALTMOD, () => toggleHotkeysPassthrough());
     if (false) {
@@ -9481,8 +9914,8 @@ ${pct}${padLine}`;
   registerEvents();
   var tEvMs = Date.now() - tEv0;
   var tKey0 = Date.now();
+  loadUserPrefs();
   registerAllKeybindings();
-  loadSavedWindowKeybinds();
   var tKeyMs = Date.now() - tKey0;
   var tScriptMs = Date.now() - tStart;
   var wmName = STATE.wmMode === "herbstluftwm" ? "herbstluftwm" : "NotionWM";

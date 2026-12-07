@@ -68,6 +68,18 @@ export interface VmKeybind {
   spec: string;
 }
 
+export type KeyOverrideOp = 'rebind' | 'add' | 'remove';
+
+export interface KeyOverrideEntry {
+  op: KeyOverrideOp;
+  fromSpec: string;
+  toSpec?: string;
+  toKey?: string;
+  toMods?: ModifierKey[];
+  fromRaw?: string;
+  toRaw?: string;
+}
+
 export interface WindowKeybind {
   spec: string;
   key: string;
@@ -399,5 +411,6 @@ export interface WMState {
   ignoreEventsUntil: number;
   restoreProgress: RestoreProgressState | null;
   windowKeybinds: WindowKeybind[];
+  keyOverrides: KeyOverrideEntry[];
   startupDebugLog: string;
 }

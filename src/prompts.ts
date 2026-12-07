@@ -3,10 +3,12 @@ import {
   getActiveContextWindow,
   getCurrentActiveTabHash,
 } from './actions';
-import { ALTMETA_LABEL, CONFIG, META_LABEL, OFFSCREEN_ORIGIN, STORAGE_WINDOW_KEYBINDS_KEY } from './config';
+import { ALTMETA_LABEL, CONFIG, META_LABEL, OFFSCREEN_ORIGIN } from './config';
 import { hlwmMoveFocusedWindowToWorkspace, unminimizeWindowByHash } from './herbstluftwm';
 import { notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
+import { applyKeyOverrideCommand, applyMetaCommand, registerAllKeybindings } from './keybindings';
 import { applyLayout } from './layout';
+import { resetUserPrefs, saveUserPrefs } from './userPrefs';
 import {
   restoreAndLaunchWindowAssignments,
   restoreSavedLayout,
@@ -599,50 +601,7 @@ export function querySendWindowToWorkspace(): void {
 const registeredWindowHotkeys: number[] = [];
 
 export function saveWindowKeybindsToStorage(): void {
-  if (typeof Storage === 'undefined') return;
-  try {
-    Storage.set(
-      STORAGE_WINDOW_KEYBINDS_KEY,
-      STATE.windowKeybinds.map((kb) => ({
-        spec: kb.spec,
-        key: kb.key,
-        mods: [...kb.mods],
-        appName: kb.appName,
-        bundleId: kb.bundleId,
-        title: kb.title,
-        winHash: null,
-        matchClass: Boolean(kb.matchClass),
-      }))
-    );
-  } catch (e) {}
-}
-
-export function loadSavedWindowKeybinds(): void {
-  if (typeof Storage === 'undefined') return;
-  try {
-    const raw = Storage.get(STORAGE_WINDOW_KEYBINDS_KEY);
-    if (!Array.isArray(raw)) return;
-    STATE.windowKeybinds = raw
-      .filter(
-        (kb) =>
-          kb &&
-          typeof kb.spec === 'string' &&
-          typeof kb.key === 'string' &&
-          Array.isArray(kb.mods) &&
-          typeof kb.appName === 'string'
-      )
-      .map((kb) => ({
-        spec: kb.spec,
-        key: kb.key,
-        mods: [...kb.mods],
-        appName: kb.appName,
-        bundleId: typeof kb.bundleId === 'string' ? kb.bundleId : null,
-        title: typeof kb.title === 'string' ? kb.title : '',
-        winHash: null,
-        matchClass: Boolean(kb.matchClass),
-      }));
-    syncWindowKeybindings(false);
-  } catch (e) {}
+  saveUserPrefs();
 }
 
 function resolveWindowHashForKeybind(kb: {
@@ -1855,6 +1814,36 @@ interface HelpPaletteCommand {
 
 const HELP_PALETTE_COMMANDS: HelpPaletteCommand[] = [
   {
+    name: 'key',
+    desc: 'Override shortcuts: key rebind <old> <new> | add <src> <new> | remove <key|#> | reset',
+    run: () => {
+      notifyToast('Usage: <space>key rebind|add|remove|reset ...', 1.8);
+    },
+  },
+  {
+    name: 'meta',
+    desc: 'Remap META & ALTMETA modifiers: meta <mods> [altmetaMods] | meta altmeta <mods> | meta reset',
+    run: () => {
+      notifyToast(`META = ${META_LABEL}, ALTMETA = ${ALTMETA_LABEL} (usage: <space>meta c-a)`, 1.9);
+    },
+  },
+  {
+    name: 'reset',
+    desc: 'Clear common user prefs (META/ALTMETA, key overrides, app shortcuts, HUD/bars, gap)',
+    run: () => {
+      resetUserPrefs();
+      registerAllKeybindings();
+      syncWindowKeybindings(true);
+      const scr = currentScreen();
+      if (scr) {
+        applyLayout(scr, { forceResize: true, raiseAll: false, raiseActive: true, focusActive: false });
+        renderPersistentHUD(scr);
+        renderFrameTabBars(scr);
+      }
+      notifyToast('↺ Cleared common user prefs & restored defaults', 1.8);
+    },
+  },
+  {
     name: 'debug',
     desc: 'Copy startup timing debug log to clipboard (pbcopy)',
     run: () => {
@@ -1982,6 +1971,56 @@ function filterHelpLines(query: string): string[] {
   });
 }
 
+function buildKeyOverridesHelpLines(rawRest: string): string[] {
+  const lines: string[] = [];
+  if (STATE.keyOverrides.length === 0) {
+    lines.push('  (No custom key overrides yet — all built-in shortcuts are at defaults)');
+  } else {
+    const rmMatch = rawRest.match(/^(?:remove|rm|del|delete)\s*(.*)$/i);
+    const numTokens = rmMatch ? rmMatch[1].trim().split(/[\s,]+/).filter(Boolean) : [];
+    const allNums = numTokens.length > 0 && numTokens.every((t) => /^\d+$/.test(t));
+    const selectedNums = allNums ? new Set(numTokens.map((t) => parseInt(t, 10))) : null;
+
+    STATE.keyOverrides.forEach((ov, idx) => {
+      const num = idx + 1;
+      const mark = selectedNums && selectedNums.has(num) ? '✗' : ' ';
+      const curFromSpec = (ov.fromRaw ? parseVimKeySpec(ov.fromRaw)?.spec : null) || ov.fromSpec;
+      const fromLabel =
+        ov.fromRaw && ov.fromRaw !== curFromSpec ? `${ov.fromRaw} (${curFromSpec})` : curFromSpec;
+      if (ov.op === 'remove') {
+        lines.push(`${mark} ${String(num).padStart(2, ' ')} │ remove  ${fromLabel}`);
+      } else {
+        const curToSpec = (ov.toRaw ? parseVimKeySpec(ov.toRaw)?.spec : null) || ov.toSpec || '';
+        const toLabel =
+          ov.toRaw && ov.toRaw !== curToSpec ? `${ov.toRaw} (${curToSpec})` : curToSpec;
+        const arrow = ov.op === 'rebind' ? '→' : '+→';
+        lines.push(`${mark} ${String(num).padStart(2, ' ')} │ ${ov.op.padEnd(6, ' ')}  ${fromLabel} ${arrow} ${toLabel}`);
+      }
+    });
+  }
+  lines.push(
+    '─── Usage (supports meta/altmeta & vim c/a/s/m modifiers) ───',
+    '  <space>key rebind altmeta-s meta-s  : Move built-in shortcut to new key',
+    '  <space>key add a-s-r a-space        : Duplicate shortcut onto another key',
+    '  <space>key remove <key | # # ...>   : Disable shortcut or remove override #',
+    '  <space>key reset                    : Restore all built-in defaults'
+  );
+  return lines;
+}
+
+function buildMetaHelpLines(): string[] {
+  return [
+    `  Current META    : ${META_LABEL}`,
+    `  Current ALTMETA : ${ALTMETA_LABEL}`,
+    '─── Usage (modifiers: c=Ctrl, a=Alt, s=Shift, m=Cmd) ───',
+    '  <space>meta c-a            : Set META=Ctrl+Alt, ALTMETA=Ctrl+Alt+Shift',
+    '  <space>meta c-a-m          : Set META=Ctrl+Alt+Cmd (Hyper), ALTMETA=+Shift',
+    '  <space>meta a c-s          : Set META=Alt and ALTMETA=Ctrl+Shift explicitly',
+    '  <space>meta altmeta m-s    : Change ALTMETA only (keep current META)',
+    '  <space>meta reset          : Restore default META=Alt, ALTMETA=Alt+Shift',
+  ];
+}
+
 function renderHelpOverlay(filterQuery?: string): void {
   const scr = currentScreen();
   if (!scr) return;
@@ -1990,8 +2029,12 @@ function renderHelpOverlay(filterQuery?: string): void {
   }
 
   const isCmdMode = helpCommandMode || STATE.helpFilter.startsWith(' ');
-  const cmdQuery = (helpCommandMode ? STATE.helpFilter : STATE.helpFilter.slice(1)).trim().toLowerCase();
+  const rawCmdText = helpCommandMode ? STATE.helpFilter : STATE.helpFilter.slice(1);
+  const cmdQuery = rawCmdText.trim().toLowerCase();
   const isDebugCmd = isCmdMode && cmdQuery === 'debug';
+  const isKeyCmd = isCmdMode && (cmdQuery === 'key' || /^key\s/i.test(rawCmdText.trimStart()));
+  const isMetaCmd = isCmdMode && (cmdQuery === 'meta' || /^meta\s/i.test(rawCmdText.trimStart()));
+  const keyRest = isKeyCmd ? rawCmdText.trimStart().replace(/^key\s*/i, '') : '';
   const allLines = activeHelpLines();
   const matched = isCmdMode ? [] : filterHelpLines(STATE.helpFilter);
   const matchedCmds = isCmdMode ? filterHelpPaletteCommands(cmdQuery) : [];
@@ -1999,6 +2042,10 @@ function renderHelpOverlay(filterQuery?: string): void {
   const wmTitle = STATE.wmMode === 'herbstluftwm' ? 'herbstluftwm' : 'NotionWM';
   const header = isDebugCmd
     ? `─── ${wmTitle} Startup Debug (Press Enter to copy to clipboard) ───`
+    : isKeyCmd
+    ? `─── ${wmTitle} Key Overrides (<space>key rebind|add|remove|reset) ───`
+    : isMetaCmd
+    ? `─── ${wmTitle} Modifier Remap (<space>meta <mods> [altmetaMods]) ───`
     : isCmdMode
     ? `─── ${wmTitle} Commands (<space>cmd) ───`
     : hasFilter
@@ -2006,6 +2053,10 @@ function renderHelpOverlay(filterQuery?: string): void {
     : `─── ${wmTitle} Keybindings (META = ${META_LABEL}, ALTMETA = ${ALTMETA_LABEL}) ───`;
   const body = isDebugCmd
     ? (STATE.startupDebugLog || '(No startup debug log captured yet)').split('\n')
+    : isKeyCmd
+    ? buildKeyOverridesHelpLines(keyRest)
+    : isMetaCmd
+    ? buildMetaHelpLines()
     : isCmdMode
     ? matchedCmds.length > 0
       ? matchedCmds.map((c) => `  <space>${c.name}`.padEnd(18, ' ') + `: ${c.desc}`)
@@ -2015,6 +2066,10 @@ function renderHelpOverlay(filterQuery?: string): void {
     : [`  (No matching keybindings for "${STATE.helpFilter.trim()}")`];
   const footer = isDebugCmd
     ? '─── Press Enter to copy debug log to clipboard  │  Esc: close ───'
+    : isKeyCmd
+    ? '─── Press Enter to apply key override (persists automatically)  │  Esc: close ───'
+    : isMetaCmd
+    ? '─── Press Enter to remap META/ALTMETA (persists automatically)  │  Esc: close ───'
     : isCmdMode
     ? '─── Type command + Enter to run  │  Esc: close ───'
     : STATE.helpSearching
@@ -2099,8 +2154,8 @@ function openHelpSearchInput(asCommandMode = false): void {
   m.hasShadow = true;
   m.isInput = true;
   m.inputPlaceholder = asCommandMode
-    ? 'Command (debug, re, quit, rl, rv, rf, r)... [Enter: run, Esc: close]'
-    : 'Filter help, or start with Space for commands (debug, re, quit, rl, rv, rf, r)...';
+    ? 'Command (key, meta, reset, debug, re, quit, rl, rv, rf, r)... [Enter: run, Esc: close]'
+    : 'Filter help, or start with Space for commands (key, meta, reset, debug, re, quit, rl, rv, rf, r)...';
   if (!asCommandMode && STATE.helpFilter) {
     m.text = STATE.helpFilter;
   }
@@ -2113,6 +2168,20 @@ function openHelpSearchInput(asCommandMode = false): void {
     const rawVal = String(value || '');
     if (helpCommandMode || rawVal.startsWith(' ')) {
       const cmdQuery = (helpCommandMode ? rawVal : rawVal.slice(1)).trim();
+      if (/^key\s+/i.test(cmdQuery)) {
+        const keyArgs = cmdQuery.replace(/^key\s+/i, '');
+        closeHelpOverlay();
+        const res = applyKeyOverrideCommand(keyArgs);
+        notifyToast(res.ok ? `⌨ ${res.message}` : `⚠ ${res.message}`, 1.8);
+        return;
+      }
+      if (/^meta\s+/i.test(cmdQuery)) {
+        const metaArgs = cmdQuery.replace(/^meta\s+/i, '');
+        closeHelpOverlay();
+        const res = applyMetaCommand(metaArgs);
+        notifyToast(res.ok ? `⌨ ${res.message}` : `⚠ ${res.message}`, 1.8);
+        return;
+      }
       const exact = findHelpPaletteCommand(cmdQuery);
       const filtered = filterHelpPaletteCommands(cmdQuery);
       const targetCmd = exact || (cmdQuery.length > 0 && filtered.length === 1 ? filtered[0] : null);
@@ -2122,7 +2191,7 @@ function openHelpSearchInput(asCommandMode = false): void {
         return;
       }
       notifyToast(
-        cmdQuery ? `Unknown command "${cmdQuery}"` : 'Type a command (debug, re, quit, rl, rv, rf, r)',
+        cmdQuery ? `Unknown command "${cmdQuery}"` : 'Type a command (key, debug, re, quit, rl, rv, rf, r)',
         1.5
       );
       closeHelpOverlay();

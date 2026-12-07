@@ -29,6 +29,7 @@ import type {
   VmKeybindAction,
 } from './types/wm';
 import { CONFIG } from './config';
+import { saveUserPrefs } from './userPrefs';
 
 export const PHYSICAL_MONITOR_NODE_ID = 'physical';
 
@@ -973,7 +974,10 @@ export function commitMonitorDraft(draft: MonitorLayoutDraft, scr?: Screen): voi
   }
 
   // Persist gap, physicalPad, pin state, and per-VM padding
-  CONFIG.GAP = draft.gap;
+  if (CONFIG.GAP !== draft.gap) {
+    CONFIG.GAP = draft.gap;
+    saveUserPrefs();
+  }
   const physPad = draft.pads[PHYSICAL_MONITOR_NODE_ID];
   if (physPad) {
     ss.physicalPad = { ...physPad };
@@ -1043,7 +1047,6 @@ const VIM_MOD_ALIASES: Record<string, ModifierKey> = {
   cmd: 'cmd',
   command: 'cmd',
   super: 'cmd',
-  meta: 'cmd',
 };
 
 const MOD_ORDER: ModifierKey[] = ['ctrl', 'alt', 'shift', 'cmd'];
@@ -1053,6 +1056,18 @@ const MOD_TO_VIM_SHORT: Partial<Record<ModifierKey, string>> = {
   shift: 's',
   cmd: 'm',
 };
+
+export function canonicalKeySpec(key: string, mods: ModifierKey[]): string {
+  const normSet = new Set<ModifierKey>();
+  for (const m of mods) {
+    if (m === 'control') normSet.add('ctrl');
+    else if (m === 'option') normSet.add('alt');
+    else if (m === 'command') normSet.add('cmd');
+    else normSet.add(m);
+  }
+  const ordered = MOD_ORDER.filter((m) => normSet.has(m));
+  return [...ordered.map((m) => MOD_TO_VIM_SHORT[m]), key.toLowerCase()].join('-');
+}
 
 const VIM_KEY_ALIASES: Record<string, string> = {
   cr: 'return',
@@ -1085,11 +1100,12 @@ const VIM_KEY_ALIASES: Record<string, string> = {
 };
 
 /**
- * Parses a vim-style key spec such as:
- *   "c-s-f8" -> { mods: ['ctrl', 'shift'], key: 'f8', spec: 'c-s-f8' }
- *   "a-a"    -> { mods: ['alt'], key: 'a', spec: 'a-a' }
- *   "m-m"    -> { mods: ['cmd'], key: 'm', spec: 'm-m' }
- * Also accepts angle brackets ("<c-s-f8>") and "+" separators ("ctrl+shift+f8").
+ * Parses a vim-style or WM-style key spec such as:
+ *   "c-s-f8"    -> { mods: ['ctrl', 'shift'], key: 'f8', spec: 'c-s-f8' }
+ *   "altmeta-s" -> { mods: CONFIG.ALTMOD, key: 's', spec: 'a-s-s' }
+ *   "meta-s"    -> { mods: CONFIG.MOD, key: 's', spec: 'a-s' }
+ *   "a-space"   -> { mods: ['alt'], key: 'space', spec: 'a-space' }
+ *   "m-m"       -> { mods: ['cmd'], key: 'm', spec: 'm-m' }
  */
 export function parseVimKeySpec(
   rawSpec: string
@@ -1112,6 +1128,14 @@ export function parseVimKeySpec(
 
   const modSet = new Set<ModifierKey>();
   for (const mt of modTokens) {
+    if (mt === 'meta' || mt === 'mod') {
+      for (const m of CONFIG.MOD) modSet.add(m);
+      continue;
+    }
+    if (mt === 'altmeta' || mt === 'altmod') {
+      for (const m of CONFIG.ALTMOD) modSet.add(m);
+      continue;
+    }
     const mapped = VIM_MOD_ALIASES[mt];
     if (!mapped) return null;
     modSet.add(mapped);
@@ -1131,7 +1155,7 @@ export function parseVimKeySpec(
   }
 
   const mods = MOD_ORDER.filter((m) => modSet.has(m));
-  const spec = [...mods.map((m) => MOD_TO_VIM_SHORT[m]), key].join('-');
+  const spec = canonicalKeySpec(key, mods);
   return { key, mods, spec };
 }
 

@@ -7,7 +7,6 @@ import {
 } from './config';
 import { notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
 import { applyLayout } from './layout';
-import { syncWindowKeybindings } from './prompts';
 import {
   STATE,
   createDefaultWorkspaceTree,
@@ -451,16 +450,6 @@ export function saveCurrentLayout(): boolean {
     savedAt: nowMs(),
     gap: CONFIG.GAP,
     screens: serializedScreens,
-    windowKeybinds: STATE.windowKeybinds.map((kb) => ({
-      spec: kb.spec,
-      key: kb.key,
-      mods: [...kb.mods],
-      appName: kb.appName,
-      bundleId: kb.bundleId,
-      title: kb.title,
-      winHash: null,
-      matchClass: Boolean(kb.matchClass),
-    })),
   };
 
   try {
@@ -504,29 +493,6 @@ export function restoreSavedVirtualMonitors(): boolean {
 
   if (typeof saved.gap === 'number' && !isNaN(saved.gap)) {
     CONFIG.GAP = Math.min(40, Math.max(0, Math.round(saved.gap)));
-  }
-
-  if (Array.isArray(saved.windowKeybinds)) {
-    STATE.windowKeybinds = saved.windowKeybinds
-      .filter(
-        (kb) =>
-          kb &&
-          typeof kb.spec === 'string' &&
-          typeof kb.key === 'string' &&
-          Array.isArray(kb.mods) &&
-          typeof kb.appName === 'string'
-      )
-      .map((kb) => ({
-        spec: kb.spec,
-        key: kb.key,
-        mods: [...kb.mods],
-        appName: kb.appName,
-        bundleId: typeof kb.bundleId === 'string' ? kb.bundleId : null,
-        title: typeof kb.title === 'string' ? kb.title : '',
-        winHash: null,
-        matchClass: Boolean(kb.matchClass),
-      }));
-    syncWindowKeybindings(false);
   }
 
   const screens = Screen.all();
@@ -574,29 +540,6 @@ export function restoreSavedLayout(silent?: boolean): boolean {
 
   if (typeof saved.gap === 'number' && !isNaN(saved.gap)) {
     CONFIG.GAP = Math.min(40, Math.max(0, Math.round(saved.gap)));
-  }
-
-  if (Array.isArray(saved.windowKeybinds)) {
-    STATE.windowKeybinds = saved.windowKeybinds
-      .filter(
-        (kb) =>
-          kb &&
-          typeof kb.spec === 'string' &&
-          typeof kb.key === 'string' &&
-          Array.isArray(kb.mods) &&
-          typeof kb.appName === 'string'
-      )
-      .map((kb) => ({
-        spec: kb.spec,
-        key: kb.key,
-        mods: [...kb.mods],
-        appName: kb.appName,
-        bundleId: typeof kb.bundleId === 'string' ? kb.bundleId : null,
-        title: typeof kb.title === 'string' ? kb.title : '',
-        winHash: null,
-        matchClass: Boolean(kb.matchClass),
-      }));
-    syncWindowKeybindings(false);
   }
 
   const screens = Screen.all();

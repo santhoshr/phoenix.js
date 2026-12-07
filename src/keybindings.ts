@@ -15,7 +15,15 @@ import {
   toggleShadeFocusedWindow,
   toggleTagFocusedWindow,
 } from './actions';
-import { CONFIG } from './config';
+import {
+  ALTMETA_LABEL,
+  CONFIG,
+  DEFAULT_ALTMETA,
+  DEFAULT_META,
+  KEY_CONFIG,
+  META_LABEL,
+  setMetaModifiers,
+} from './config';
 import {
   hlwmCycleAllWindows,
   hlwmCycleLayout,
@@ -70,28 +78,62 @@ import {
   getScreenState,
 } from './state';
 import { getLeafFrames, normalizeFrameTabsAndScroll } from './tree';
+import { saveUserPrefs } from './userPrefs';
 import {
+  canonicalKeySpec,
   cycleVirtualMonitorsOnScreen,
+  parseVimKeySpec,
   virtualizeOrDockCurrentWorkspace,
 } from './virtualMonitors';
 import { cycleWorkspace, focusScreen, switchToWorkspace } from './workspaces';
 import type { WMMode } from './types/wm';
 
-const MOD = CONFIG.MOD;
-const ALTMOD = CONFIG.ALTMOD;
-const CTRLMOD: ModifierKey[] = MOD.includes('ctrl') || MOD.includes('control') ? MOD : ['ctrl', ...MOD];
-const CTRLALTMOD: ModifierKey[] = ALTMOD.includes('ctrl') || ALTMOD.includes('control') ? ALTMOD : ['ctrl', ...ALTMOD];
+let MOD = CONFIG.MOD;
+let ALTMOD = CONFIG.ALTMOD;
+let CTRLMOD: ModifierKey[] = MOD.includes('ctrl') || MOD.includes('control') ? MOD : ['ctrl', ...MOD];
+let CTRLALTMOD: ModifierKey[] = ALTMOD.includes('ctrl') || ALTMOD.includes('control') ? ALTMOD : ['ctrl', ...ALTMOD];
+
+function refreshModifierArrays(): void {
+  MOD = CONFIG.MOD;
+  ALTMOD = CONFIG.ALTMOD;
+  CTRLMOD = MOD.includes('ctrl') || MOD.includes('control') ? MOD : ['ctrl', ...MOD];
+  CTRLALTMOD = ALTMOD.includes('ctrl') || ALTMOD.includes('control') ? ALTMOD : ['ctrl', ...ALTMOD];
+}
+
+function clearMasterKeys(): void {
+  for (const kh of STATE.masterKeys) {
+    try {
+      kh.disable();
+    } catch (e) {}
+  }
+  STATE.masterKeys = [];
+}
+
+interface ManagedBindingDef {
+  spec: string;
+  key: string;
+  mods: ModifierKey[];
+  callback: () => void;
+}
+
+let pendingDefaultBindings: ManagedBindingDef[] | null = null;
+let lastDefaultBindingsMap = new Map<string, ManagedBindingDef>();
 
 /**
- * Registers a managed hotkey that can be cleanly enabled/disabled by F12 or swapped on F11 mode switch.
+ * Registers a managed hotkey (buffered during registerModeKeybindings so user keyOverrides
+ * for rebind/add/remove are applied cleanly before instantiating Carbon hotkeys).
  */
-export function bindKey(key: string, modifiers: ModifierKey[], callback: () => void): Key {
+export function bindKey(key: string, modifiers: ModifierKey[], callback: () => void): void {
+  const spec = canonicalKeySpec(key, modifiers);
+  if (pendingDefaultBindings) {
+    pendingDefaultBindings.push({ spec, key, mods: [...modifiers], callback });
+    return;
+  }
   const kh = new Key(key, modifiers, () => {
     if (STATE.wmPaused || STATE.hotkeysPassthrough) return;
     callback();
   });
   STATE.managedKeys.push(kh);
-  return kh;
 }
 
 /**
@@ -338,10 +380,12 @@ function registerSharedKeybindings(): void {
   bindKey('/', MOD, () => showKeybindingsHelp());
   bindKey('u', ALTMOD, () => {
     STATE.hudVisible = !STATE.hudVisible;
+    saveUserPrefs();
     renderPersistentHUD();
   });
   bindKey('b', MOD, () => {
     CONFIG.SHOW_FRAME_TAB_BARS = !CONFIG.SHOW_FRAME_TAB_BARS;
+    saveUserPrefs();
     renderFrameTabBars();
     notifyToast(`Per-frame tab bars: ${CONFIG.SHOW_FRAME_TAB_BARS ? 'ON' : 'OFF'}`, 1.1);
   });
@@ -506,7 +550,9 @@ function registerHerbstluftWMKeybindings(): void {
 }
 
 export function registerModeKeybindings(): void {
+  refreshModifierArrays();
   clearManagedKeys();
+  pendingDefaultBindings = [];
   registerSharedKeybindings();
   if (__BUILD_WM_MODE__ === 'herbstluftwm') {
     registerHerbstluftWMKeybindings();
@@ -517,10 +563,300 @@ export function registerModeKeybindings(): void {
   } else {
     registerNotionWMKeybindings();
   }
+
+  const collected = pendingDefaultBindings;
+  pendingDefaultBindings = null;
+
+  // Snapshot built-in defaults (last write wins if a mode overrides a shared key)
+  const defaultMap = new Map<string, ManagedBindingDef>();
+  for (const def of collected) {
+    defaultMap.set(def.spec, def);
+  }
+  lastDefaultBindingsMap = defaultMap;
+
+  // Apply user key overrides (rebind / add / remove) in order.
+  // Re-resolve fromRaw / toRaw dynamically against the CURRENT CONFIG.MOD / CONFIG.ALTMOD
+  // so symbolic references like "meta-backspace" or "altmeta-c" always follow <space>meta changes!
+  const effectiveMap = new Map<string, ManagedBindingDef>(defaultMap);
+  for (const ov of STATE.keyOverrides) {
+    const dynFrom = ov.fromRaw ? parseVimKeySpec(ov.fromRaw) : null;
+    const resolvedFromSpec = dynFrom ? dynFrom.spec : ov.fromSpec;
+    if (ov.op === 'remove') {
+      effectiveMap.delete(resolvedFromSpec);
+      continue;
+    }
+    const dynTo = ov.toRaw ? parseVimKeySpec(ov.toRaw) : null;
+    const resolvedToSpec = dynTo ? dynTo.spec : ov.toSpec;
+    const resolvedToKey = dynTo ? dynTo.key : ov.toKey;
+    const resolvedToMods = dynTo ? dynTo.mods : ov.toMods;
+
+    const src = defaultMap.get(resolvedFromSpec) || effectiveMap.get(resolvedFromSpec);
+    if (!src || !resolvedToSpec || !resolvedToKey || !resolvedToMods) continue;
+    if (ov.op === 'rebind') {
+      effectiveMap.delete(resolvedFromSpec);
+    }
+    effectiveMap.set(resolvedToSpec, {
+      spec: resolvedToSpec,
+      key: resolvedToKey,
+      mods: [...resolvedToMods],
+      callback: src.callback,
+    });
+  }
+
+  // Instantiate final Carbon hotkeys
+  for (const def of effectiveMap.values()) {
+    const kh = new Key(def.key, def.mods, () => {
+      if (STATE.wmPaused || STATE.hotkeysPassthrough) return;
+      def.callback();
+    });
+    STATE.managedKeys.push(kh);
+  }
+
   syncManagedHotkeysRegistration();
 }
 
+export function applyKeyOverrideCommand(rawArgs: string): { ok: boolean; message: string } {
+  const parts = rawArgs.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) {
+    return {
+      ok: false,
+      message: 'Usage: key rebind <old> <new> | add <src> <new> | remove <key|#> | reset',
+    };
+  }
+
+  const op = parts[0].toLowerCase();
+
+  if (op === 'reset' || op === 'clear') {
+    const count = STATE.keyOverrides.length;
+    STATE.keyOverrides = [];
+    saveUserPrefs();
+    registerModeKeybindings();
+    return {
+      ok: true,
+      message: `Reset ${count} key override${count === 1 ? '' : 's'} to defaults`,
+    };
+  }
+
+  if (op === 'remove' || op === 'rm' || op === 'del' || op === 'delete') {
+    const rmTokens = parts.slice(1).join(' ').split(/[\s,]+/).filter(Boolean);
+    if (rmTokens.length === 0) {
+      return { ok: false, message: 'Usage: key remove <key> or key remove <1 2 ...>' };
+    }
+
+    // 1. Remove existing override(s) by 1-based running number
+    if (rmTokens.every((t) => /^\d+$/.test(t))) {
+      const nums = new Set(rmTokens.map((t) => parseInt(t, 10)));
+      const before = STATE.keyOverrides.length;
+      STATE.keyOverrides = STATE.keyOverrides.filter((_, idx) => !nums.has(idx + 1));
+      const removed = before - STATE.keyOverrides.length;
+      if (removed === 0) {
+        return { ok: false, message: `No key override at #${rmTokens.join(', #')}` };
+      }
+      saveUserPrefs();
+      registerModeKeybindings();
+      return {
+        ok: true,
+        message: `Removed ${removed} key override${removed === 1 ? '' : 's'}`,
+      };
+    }
+
+    const rawTarget = parts.slice(1).join(' ').trim();
+    const parsed = parseVimKeySpec(rawTarget);
+    if (!parsed) {
+      return { ok: false, message: `Invalid key spec "${rawTarget}" (e.g. altmeta-s, a-space)` };
+    }
+
+    const resolveOvFrom = (ov: (typeof STATE.keyOverrides)[number]) =>
+      (ov.fromRaw ? parseVimKeySpec(ov.fromRaw)?.spec : null) || ov.fromSpec;
+    const resolveOvTo = (ov: (typeof STATE.keyOverrides)[number]) =>
+      (ov.toRaw ? parseVimKeySpec(ov.toRaw)?.spec : null) || ov.toSpec;
+
+    // If this spec matches an existing custom rebind/add target, remove that override;
+    // otherwise record a 'remove' override to disable the built-in shortcut.
+    const existingCustomIdx = STATE.keyOverrides.findIndex(
+      (ov) => (ov.op === 'add' || ov.op === 'rebind') && resolveOvTo(ov) === parsed.spec
+    );
+    if (existingCustomIdx >= 0) {
+      STATE.keyOverrides.splice(existingCustomIdx, 1);
+      saveUserPrefs();
+      registerModeKeybindings();
+      return { ok: true, message: `Removed custom mapping on ${rawTarget} (${parsed.spec})` };
+    }
+
+    if (!lastDefaultBindingsMap.has(parsed.spec)) {
+      return { ok: false, message: `No built-in shortcut found for "${rawTarget}" (${parsed.spec})` };
+    }
+
+    STATE.keyOverrides = STATE.keyOverrides.filter(
+      (ov) => !(ov.op === 'remove' && resolveOvFrom(ov) === parsed.spec)
+    );
+    STATE.keyOverrides.push({
+      op: 'remove',
+      fromSpec: parsed.spec,
+      fromRaw: rawTarget,
+    });
+    saveUserPrefs();
+    registerModeKeybindings();
+    return { ok: true, message: `Disabled shortcut ${rawTarget} (${parsed.spec})` };
+  }
+
+  if (op === 'rebind' || op === 'add') {
+    if (parts.length < 3) {
+      return { ok: false, message: `Usage: key ${op} <srcKey> <newKey>` };
+    }
+    const fromRaw = parts[1];
+    const toRaw = parts[2];
+    const fromParsed = parseVimKeySpec(fromRaw);
+    const toParsed = parseVimKeySpec(toRaw);
+    if (!fromParsed) {
+      return { ok: false, message: `Invalid source key "${fromRaw}" (e.g. altmeta-s, a-s-r)` };
+    }
+    if (!toParsed) {
+      return { ok: false, message: `Invalid target key "${toRaw}" (e.g. meta-s, a-space)` };
+    }
+    if (!lastDefaultBindingsMap.has(fromParsed.spec)) {
+      return {
+        ok: false,
+        message: `No built-in shortcut found for "${fromRaw}" (${fromParsed.spec})`,
+      };
+    }
+
+    const resolveOvFrom = (ov: (typeof STATE.keyOverrides)[number]) =>
+      (ov.fromRaw ? parseVimKeySpec(ov.fromRaw)?.spec : null) || ov.fromSpec;
+    const resolveOvTo = (ov: (typeof STATE.keyOverrides)[number]) =>
+      (ov.toRaw ? parseVimKeySpec(ov.toRaw)?.spec : null) || ov.toSpec;
+
+    // Deduplicate identical override for same (op, fromSpec, toSpec) or previous rebind of same fromSpec
+    STATE.keyOverrides = STATE.keyOverrides.filter((ov) => {
+      if (op === 'rebind' && ov.op === 'rebind' && resolveOvFrom(ov) === fromParsed.spec) return false;
+      if (resolveOvTo(ov) === toParsed.spec) return false;
+      if (ov.op === 'remove' && resolveOvFrom(ov) === toParsed.spec) return false;
+      return true;
+    });
+    STATE.keyOverrides.push({
+      op,
+      fromSpec: fromParsed.spec,
+      toSpec: toParsed.spec,
+      toKey: toParsed.key,
+      toMods: toParsed.mods,
+      fromRaw,
+      toRaw,
+    });
+    saveUserPrefs();
+    registerModeKeybindings();
+    return {
+      ok: true,
+      message:
+        op === 'rebind'
+          ? `Rebound ${fromRaw} (${fromParsed.spec}) → ${toRaw} (${toParsed.spec})`
+          : `Added ${toRaw} (${toParsed.spec}) ← ${fromRaw} (${fromParsed.spec})`,
+    };
+  }
+
+  return {
+    ok: false,
+    message: `Unknown key subcommand "${op}" (use rebind, add, remove, reset)`,
+  };
+}
+
+const META_MOD_TOKENS: Record<string, ModifierKey> = {
+  c: 'ctrl',
+  ctrl: 'ctrl',
+  control: 'ctrl',
+  a: 'alt',
+  alt: 'alt',
+  opt: 'alt',
+  option: 'alt',
+  s: 'shift',
+  shift: 'shift',
+  m: 'cmd',
+  cmd: 'cmd',
+  command: 'cmd',
+  super: 'cmd',
+};
+
+const META_MOD_ORDER: ModifierKey[] = ['ctrl', 'alt', 'shift', 'cmd'];
+
+function parseModifierSpec(raw: string): ModifierKey[] | null {
+  const cleaned = (raw || '').trim().replace(/^<|>$/g, '').toLowerCase();
+  if (!cleaned) return null;
+  const tokens = cleaned.split(/[-+]+/).filter(Boolean);
+  if (tokens.length === 0) return null;
+  const modSet = new Set<ModifierKey>();
+  for (const t of tokens) {
+    const mapped = META_MOD_TOKENS[t];
+    if (!mapped) return null;
+    modSet.add(mapped);
+  }
+  return META_MOD_ORDER.filter((m) => modSet.has(m));
+}
+
+export function applyMetaCommand(rawArgs: string): { ok: boolean; message: string } {
+  const parts = rawArgs.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) {
+    return {
+      ok: true,
+      message: `Current: META = ${META_LABEL}, ALTMETA = ${ALTMETA_LABEL}`,
+    };
+  }
+
+  const first = parts[0].toLowerCase();
+  if (first === 'reset') {
+    setMetaModifiers(DEFAULT_META, DEFAULT_ALTMETA);
+    saveUserPrefs();
+    registerAllKeybindings();
+    renderPersistentHUD();
+    return {
+      ok: true,
+      message: `Reset modifiers: META = ${META_LABEL}, ALTMETA = ${ALTMETA_LABEL}`,
+    };
+  }
+
+  if (first === 'altmeta' || first === 'altmod') {
+    if (parts.length < 2) {
+      return { ok: false, message: 'Usage: meta altmeta <mods> (e.g. meta altmeta c-a-s)' };
+    }
+    const nextAlt = parseModifierSpec(parts[1]);
+    if (!nextAlt) {
+      return { ok: false, message: `Invalid modifier spec "${parts[1]}" (use c/a/s/m, e.g. c-a-s)` };
+    }
+    setMetaModifiers(KEY_CONFIG.META, nextAlt);
+    saveUserPrefs();
+    registerAllKeybindings();
+    renderPersistentHUD();
+    return {
+      ok: true,
+      message: `Updated ALTMETA = ${ALTMETA_LABEL} (META = ${META_LABEL})`,
+    };
+  }
+
+  const nextMeta = parseModifierSpec(parts[0]);
+  if (!nextMeta) {
+    return { ok: false, message: `Invalid modifier spec "${parts[0]}" (use c/a/s/m, e.g. c-a, m, c-a-m)` };
+  }
+
+  let nextAltMeta: ModifierKey[] | undefined;
+  if (parts.length >= 2) {
+    const parsedAlt = parseModifierSpec(parts[1]);
+    if (!parsedAlt) {
+      return { ok: false, message: `Invalid ALTMETA spec "${parts[1]}" (use c/a/s/m, e.g. c-a-s)` };
+    }
+    nextAltMeta = parsedAlt;
+  }
+
+  setMetaModifiers(nextMeta, nextAltMeta);
+  saveUserPrefs();
+  registerAllKeybindings();
+  renderPersistentHUD();
+  return {
+    ok: true,
+    message: `Remapped META = ${META_LABEL}, ALTMETA = ${ALTMETA_LABEL}`,
+  };
+}
+
 export function registerAllKeybindings(): void {
+  refreshModifierArrays();
+  clearMasterKeys();
   // --- Always-Active Master Controls ---
   bindMasterKey('f12', MOD, () => togglePauseWindowManagement());
   bindMasterKey('f12', ALTMOD, () => toggleHotkeysPassthrough());
