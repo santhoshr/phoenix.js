@@ -7287,6 +7287,81 @@
       { kind: "pull" }
     );
   }
+  function buildSendToWorkspacePanel(query) {
+    const scr = currentScreen();
+    const ss = getScreenState(scr);
+    const q = (query || "").trim().toLowerCase();
+    const lines = ["─── Target Workspaces (number, name, or VM name) ───"];
+    if (ss) {
+      const focusedVm = getFocusedVirtualMonitor(ss);
+      const activeWsIdx = focusedVm ? focusedVm.wsIndex : ss.activeWsIndex;
+      let shown = 0;
+      for (const ws of ss.workspaces) {
+        const num = ws.index + 1;
+        const winCount = getLeafFrames(ws.root).reduce((sum, f) => sum + f.tabs.length, 0);
+        const vmOwner = ss.virtualMonitors.find((v) => v.wsIndex === ws.index);
+        const isActive = ws.index === activeWsIdx;
+        const marker = isActive ? "▶" : " ";
+        const tag = vmOwner ? ` [${vmOwner.name}${vmOwner.visible ? "" : ":hidden"}]` : ws.index === ss.activeWsIndex ? " [Physical]" : "";
+        const entry = `${marker} ${String(num).padStart(2, " ")} │ ${ws.name} (${winCount} win)${tag}`;
+        if (!q || entry.toLowerCase().includes(q) || String(num) === q) {
+          lines.push(entry);
+          shown++;
+        }
+      }
+      if (shown === 0) {
+        lines.push(`  (No workspace or VM matching "${query.trim()}")`);
+      }
+    }
+    return lines.join("\n");
+  }
+  function querySendWindowToWorkspace() {
+    const scr = currentScreen();
+    const ss = getScreenState(scr);
+    if (!scr || !ss) return;
+    const win = getActiveContextWindow();
+    if (!win) {
+      notifyToast("No active window to send", 1.2);
+      return;
+    }
+    const winHash = Number(win.hash()) || 0;
+    const winLabel = winHash && STATE.windows[winHash] ? getWindowShortName(winHash).slice(0, 18) : safeWindowTitle(win).slice(0, 18) || "Window";
+    openInputPrompt(
+      `Send "${winLabel}" → WS (1-${ss.workspaces.length}, name, VM — Enter: prev WS):`,
+      (val) => {
+        const curScr = currentScreen();
+        const curSs = getScreenState(curScr);
+        if (!curScr || !curSs) return;
+        const focusedVm = getFocusedVirtualMonitor(curSs);
+        const curWsIdx = focusedVm ? focusedVm.wsIndex : curSs.activeWsIndex;
+        let targetWsIdx = null;
+        if (!val) {
+          if (curSs.prevWsIndex !== null && curSs.prevWsIndex !== curWsIdx) {
+            targetWsIdx = curSs.prevWsIndex;
+          } else {
+            notifyToast("No previous workspace to send to", 1.3);
+            return;
+          }
+        } else {
+          const matchedWs = findWorkspaceByQuery(curSs.workspaces, val);
+          if (matchedWs) {
+            targetWsIdx = matchedWs.index;
+          } else {
+            const matchedVm = findVirtualMonitorByQuery(curSs, val);
+            if (matchedVm) {
+              targetWsIdx = matchedVm.wsIndex;
+            }
+          }
+        }
+        if (targetWsIdx === null) {
+          notifyToast(`No workspace or VM matching "${val}"`, 1.4);
+          return;
+        }
+        hlwmMoveFocusedWindowToWorkspace(targetWsIdx);
+      },
+      { allowEmptyCommit: true, renderSubPanel: buildSendToWorkspacePanel }
+    );
+  }
   var WS_MENU_COMMANDS = [
     `Enter / Tab / ${META_LABEL}+F9 : Switch to previous workspace / full-screen app`,
     "1..N | <name>          : Switch to workspace by number, name, or FS app",
@@ -7798,6 +7873,7 @@
     "META+F9 / ALTMETA+F9   : WS Menu (1-N, N:Name, cr [name], rm, prev) / Reset WS or Scratchpad",
     "ALTMETA+U / META+B     : Toggle Desktop Splits HUD / Toggle per-frame top Tab Bars",
     "META+G / ALTMETA+G     : Go to window (G:any, Enter:WS, Tab:other WS) / Pull window to frame",
+    "CTRL+META+G            : Send focused window to workspace (by #, name, or VM name)",
     "META+J (or META+M)     : Run shell command query",
     "META+Return            : Launch / focus terminal emulator",
     "META+L / ALTMETA+L     : Sleep display (pmset) / Force re-apply layout (nudge)",
@@ -7834,6 +7910,7 @@
     "META+F9 / ALTMETA+F9   : WS Menu (1-N, N:Name, cr [name], rm, prev) / Reset WS",
     "ALTMETA+U / META+B     : Toggle Desktop Splits HUD / Toggle per-frame top Tab Bars",
     "META+G / ALTMETA+G     : Go to window (G:any, Enter:WS, Tab:other WS) / Pull window to frame",
+    "CTRL+META+G            : Send focused window to workspace (by #, name, or VM name)",
     "META+Return / META+M   : Launch terminal emulator / Run shell command query",
     "ALTMETA+M / CTRL+META+M: Minimize window (reclaim tile) / Unminimize last (LIFO)",
     "META+/                 : Show searchable keybindings help (/ or ? to filter, Esc to close)"
@@ -8796,6 +8873,7 @@ ${pct}${padLine}`;
     bindKey("return", MOD, () => launchTerminal());
     bindKey("g", MOD, () => queryGoToWindow());
     bindKey("g", ALTMOD, () => queryPullWindowToActiveFrame());
+    bindKey("g", CTRLMOD, () => querySendWindowToWorkspace());
     bindKey("m", MOD, () => queryShellCommand());
     bindKey("/", MOD, () => showKeybindingsHelp());
     bindKey("u", ALTMOD, () => {

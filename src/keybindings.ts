@@ -53,6 +53,7 @@ import {
   launchTerminal,
   queryGoToWindow,
   queryPullWindowToActiveFrame,
+  querySendWindowToWorkspace,
   queryShellCommand,
   queryVirtualMonitor,
   queryWorkspace,
@@ -329,6 +330,7 @@ function registerSharedKeybindings(): void {
   bindKey('return', MOD, () => launchTerminal());
   bindKey('g', MOD, () => queryGoToWindow());
   bindKey('g', ALTMOD, () => queryPullWindowToActiveFrame());
+  bindKey('g', CTRLMOD, () => querySendWindowToWorkspace());
   bindKey('m', MOD, () => queryShellCommand());
   bindKey('/', MOD, () => showKeybindingsHelp());
   bindKey('u', ALTMOD, () => {
