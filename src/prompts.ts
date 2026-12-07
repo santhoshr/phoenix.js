@@ -226,9 +226,10 @@ function focusWindowByHash(h: number): boolean {
   const loc = findWindowLocation(h);
   if (loc && loc.type === 'workspace') {
     const matchingVm = loc.screenState.virtualMonitors.find(
-      (v) => v.visible && v.wsIndex === loc.workspace.index
+      (v) => (v.visible || v.pinned) && v.wsIndex === loc.workspace.index
     );
     if (matchingVm) {
+      matchingVm.visible = true;
       if (
         matchingVm.boundWsIndex !== undefined &&
         matchingVm.boundWsIndex !== null &&

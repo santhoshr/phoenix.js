@@ -2422,9 +2422,11 @@
       if (index === focusedVm.wsIndex) return;
       const oldVmWs = focusedVm.wsIndex;
       const otherPinnedVm = ss.virtualMonitors.find(
-        (v) => v.visible && v.pinned && v.id !== focusedVm.id && v.wsIndex === index
+        (v) => v.pinned && v.id !== focusedVm.id && v.wsIndex === index
       );
       if (otherPinnedVm) {
+        const wasHidden = !otherPinnedVm.visible;
+        otherPinnedVm.visible = true;
         const needsHostSwitch = otherPinnedVm.boundWsIndex !== void 0 && otherPinnedVm.boundWsIndex !== null && otherPinnedVm.boundWsIndex !== ss.activeWsIndex;
         if (needsHostSwitch) {
           ss.prevWsIndex = ss.activeWsIndex;
@@ -2435,7 +2437,7 @@
         ss.scratchpad.focused = false;
         STATE.scratchpadReturnFs = null;
         STATE.helpReturnFs = null;
-        applyLayout(scr, { forceResize: needsHostSwitch, raiseAll: true, raiseActive: true, focusActive: true });
+        applyLayout(scr, { forceResize: wasHidden || needsHostSwitch, raiseAll: true, raiseActive: true, focusActive: true });
         return;
       }
       const otherVm = ss.virtualMonitors.find(
@@ -2488,9 +2490,11 @@
       }
     }
     const pinnedOwnerVm = ss.virtualMonitors.find(
-      (v) => v.visible && v.pinned && v.wsIndex === targetIndex
+      (v) => v.pinned && v.wsIndex === targetIndex
     );
     if (pinnedOwnerVm && targetIndex !== ss.activeWsIndex) {
+      const wasHidden = !pinnedOwnerVm.visible;
+      pinnedOwnerVm.visible = true;
       const needsHostSwitch = pinnedOwnerVm.boundWsIndex !== void 0 && pinnedOwnerVm.boundWsIndex !== null && pinnedOwnerVm.boundWsIndex !== ss.activeWsIndex;
       if (needsHostSwitch) {
         ss.prevWsIndex = ss.activeWsIndex;
@@ -2501,7 +2505,7 @@
       ss.scratchpad.focused = false;
       STATE.scratchpadReturnFs = null;
       STATE.helpReturnFs = null;
-      applyLayout(scr, { forceResize: needsHostSwitch, raiseAll: true, raiseActive: true, focusActive: true });
+      applyLayout(scr, { forceResize: wasHidden || needsHostSwitch, raiseAll: true, raiseActive: true, focusActive: true });
       return;
     }
     const conflictVm = ss.virtualMonitors.find(
@@ -2592,7 +2596,7 @@
     if (!ss) return;
     const step = delta >= 0 ? 1 : -1;
     const pinnedVmWsIndices = new Set(
-      ss.virtualMonitors.filter((v) => v.visible && v.pinned).map((v) => v.wsIndex)
+      ss.virtualMonitors.filter((v) => v.pinned).map((v) => v.wsIndex)
     );
     const targets = [];
     for (let i = 0; i < ss.workspaces.length; i++) {
@@ -7219,9 +7223,10 @@
     const loc = findWindowLocation(h);
     if (loc && loc.type === "workspace") {
       const matchingVm = loc.screenState.virtualMonitors.find(
-        (v) => v.visible && v.wsIndex === loc.workspace.index
+        (v) => (v.visible || v.pinned) && v.wsIndex === loc.workspace.index
       );
       if (matchingVm) {
+        matchingVm.visible = true;
         if (matchingVm.boundWsIndex !== void 0 && matchingVm.boundWsIndex !== null && matchingVm.boundWsIndex !== loc.screenState.activeWsIndex) {
           loc.screenState.prevWsIndex = loc.screenState.activeWsIndex;
           loc.screenState.activeWsIndex = matchingVm.boundWsIndex;
