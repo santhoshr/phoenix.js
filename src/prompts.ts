@@ -815,48 +815,92 @@ function describeWindowKeybindLocation(kb: {
   return 'floating';
 }
 
+function getOrderedWindowKeybinds(): {
+  kb: (typeof STATE.windowKeybinds)[number];
+  num: number;
+  groupIndex: number;
+  groupSize: number;
+}[] {
+  const specOrder: string[] = [];
+  const bySpec = new Map<string, typeof STATE.windowKeybinds>();
+  for (const kb of STATE.windowKeybinds) {
+    if (!bySpec.has(kb.spec)) {
+      specOrder.push(kb.spec);
+      bySpec.set(kb.spec, []);
+    }
+    bySpec.get(kb.spec)!.push(kb);
+  }
+  const result: {
+    kb: (typeof STATE.windowKeybinds)[number];
+    num: number;
+    groupIndex: number;
+    groupSize: number;
+  }[] = [];
+  let num = 1;
+  for (const spec of specOrder) {
+    const group = bySpec.get(spec)!;
+    group.forEach((kb, idx) => {
+      result.push({ kb, num: num++, groupIndex: idx, groupSize: group.length });
+    });
+  }
+  return result;
+}
+
+function fuzzyMatch(text: string, query: string): boolean {
+  const t = text.toLowerCase();
+  const q = query.toLowerCase();
+  if (t.includes(q)) return true;
+  let qi = 0;
+  for (let ti = 0; ti < t.length && qi < q.length; ti++) {
+    if (t[ti] === q[qi]) qi++;
+  }
+  return qi === q.length;
+}
+
 function buildWindowKeybindsPanel(query: string): string {
-  const q = (query || '').trim().toLowerCase();
+  const rawQ = (query || '').trim();
   const lines: string[] = ['─── App / Window Shortcuts (CTRL+ALTMETA+K) ───'];
 
   if (STATE.windowKeybinds.length === 0) {
     lines.push('  (No app/window shortcuts yet — type a vim key like "c-s-1", "a-e", or "m-1")');
   } else {
-    // Group entries by spec so shared shortcuts appear together with cycle counts
-    const specOrder: string[] = [];
-    const bySpec = new Map<string, typeof STATE.windowKeybinds>();
-    for (const kb of STATE.windowKeybinds) {
-      if (!bySpec.has(kb.spec)) {
-        specOrder.push(kb.spec);
-        bySpec.set(kb.spec, []);
-      }
-      bySpec.get(kb.spec)!.push(kb);
-    }
+    const ordered = getOrderedWindowKeybinds();
+    const rmMatch = rawQ.match(/^(?:rm|del|delete|unkeybind|unbind)\s*(.*)$/i);
+    const filterPart = rmMatch ? rmMatch[1].trim() : rawQ;
+    const filterTokens = filterPart ? filterPart.split(/[\s,]+/).filter(Boolean) : [];
+    const allNumericTokens =
+      rmMatch !== null &&
+      filterTokens.length > 0 &&
+      filterTokens.every((tok) => /^\d+$/.test(tok));
+    const selectedNums = allNumericTokens
+      ? new Set(filterTokens.map((tok) => parseInt(tok, 10)))
+      : null;
 
     let shown = 0;
-    for (const spec of specOrder) {
-      const group = bySpec.get(spec)!;
-      group.forEach((kb, idx) => {
-        const locLabel = describeWindowKeybindLocation(kb);
-        const titlePart = kb.title && kb.title !== kb.appName ? ` — ${kb.title.slice(0, 22)}` : '';
-        const keyCol = idx === 0 ? kb.spec.padEnd(10, ' ') : '  ↳'.padEnd(10, ' ');
-        const sharedTag = group.length > 1 ? ` (${idx + 1}/${group.length})` : '';
-        const entry = `  ${keyCol} → ${kb.appName}${titlePart} [${locLabel}]${sharedTag}`;
-        if (!q || entry.toLowerCase().includes(q) || kb.spec.toLowerCase().includes(q)) {
-          lines.push(entry);
-          shown++;
-        }
-      });
+    for (const item of ordered) {
+      const { kb, num, groupIndex, groupSize } = item;
+      const locLabel = describeWindowKeybindLocation(kb);
+      const titlePart = kb.title && kb.title !== kb.appName ? ` — ${kb.title.slice(0, 22)}` : '';
+      const keyCol = groupIndex === 0 ? kb.spec.padEnd(9, ' ') : '  ↳'.padEnd(9, ' ');
+      const sharedTag = groupSize > 1 ? ` (${groupIndex + 1}/${groupSize})` : '';
+      const mark = selectedNums && selectedNums.has(num) ? '✗' : ' ';
+      const entry = `${mark} ${String(num).padStart(2, ' ')} │ ${keyCol} → ${kb.appName}${titlePart} [${locLabel}]${sharedTag}`;
+      const searchable = `${num} ${kb.spec} ${kb.appName} ${kb.title || ''} ${locLabel}`;
+      if (!filterPart || allNumericTokens || fuzzyMatch(searchable, filterPart)) {
+        lines.push(entry);
+        shown++;
+      }
     }
     if (shown === 0) {
-      lines.push(`  (No existing shortcuts matching "${query.trim()}")`);
+      lines.push(`  (No existing shortcuts matching "${filterPart}")`);
     }
   }
 
   lines.push(
     '─── Commands ───',
     '  <c-a-s-m-key>          : Bind shortcut (shared keys cycle across bound apps on repeat)',
-    '  rm <key> [app]         : Remove all bindings for <key>, or one app from a shared key',
+    '  rm <# # ...>           : Remove by running number(s) (e.g. rm 1 or rm 1 2 3)',
+    '  rm <key> [app]         : Remove all for <key>, one app from shared key, or fuzzy app',
     '  clear                  : Remove all app/window shortcuts'
   );
   return lines.join('\n');
@@ -907,11 +951,36 @@ export function queryBindWindowKeybind(): void {
       }
 
       if (cmd === 'rm' || cmd === 'del' || cmd === 'delete' || cmd === 'unkeybind' || cmd === 'unbind') {
-        const rmArgs = parts.slice(1);
-        if (rmArgs.length === 0) {
-          notifyToast('Usage: rm <key> [app] (e.g. rm a-b or rm a-b Safari)', 1.5);
+        const rmRest = parts.slice(1).join(' ').trim();
+        const rmTokens = rmRest ? rmRest.split(/[\s,]+/).filter(Boolean) : [];
+        if (rmTokens.length === 0) {
+          notifyToast('Usage: rm <#|key> [app] (e.g. rm 1 2 3, rm a-b, rm a-b Safari)', 1.6);
           return;
         }
+
+        // 1. Remove by one or more 1-based running numbers (e.g. "rm 1" or "rm 1 2 3 44")
+        if (rmTokens.every((tok) => /^\d+$/.test(tok))) {
+          const ordered = getOrderedWindowKeybinds();
+          const numSet = new Set(rmTokens.map((tok) => parseInt(tok, 10)));
+          const toRemove = new Set(
+            ordered.filter((item) => numSet.has(item.num)).map((item) => item.kb)
+          );
+          if (toRemove.size === 0) {
+            notifyToast(`No shortcut at #${rmTokens.join(', #')}`, 1.4);
+            return;
+          }
+          STATE.windowKeybinds = STATE.windowKeybinds.filter((kb) => !toRemove.has(kb));
+          syncWindowKeybindings(true);
+          saveWindowKeybindsToStorage();
+          notifyToast(
+            `Removed ${toRemove.size} shortcut${toRemove.size === 1 ? '' : 's'}`,
+            1.3
+          );
+          return;
+        }
+
+        // 2. Remove by key spec (optionally filtered by app) or fuzzy app/title match
+        const rmArgs = parts.slice(1);
         const parsedFirst = parseVimKeySpec(rmArgs[0]);
         const targetSpec = parsedFirst ? parsedFirst.spec : rmArgs[0].toLowerCase();
         const appFilter = rmArgs.slice(1).join(' ').trim().toLowerCase();
@@ -921,26 +990,28 @@ export function queryBindWindowKeybind(): void {
             (kb) =>
               !(
                 kb.spec === targetSpec &&
-                (kb.appName.toLowerCase().includes(appFilter) ||
-                  (kb.title || '').toLowerCase().includes(appFilter))
+                fuzzyMatch(`${kb.appName} ${kb.title || ''}`, appFilter)
               )
           );
         } else {
           const rawTarget = rmArgs.join(' ').trim().toLowerCase();
           STATE.windowKeybinds = STATE.windowKeybinds.filter(
-            (kb) => kb.spec !== targetSpec && kb.appName.toLowerCase() !== rawTarget
+            (kb) =>
+              kb.spec !== targetSpec &&
+              !fuzzyMatch(`${kb.appName} ${kb.title || ''}`, rawTarget)
           );
         }
         if (STATE.windowKeybinds.length === before) {
           notifyToast(`No shortcut matching "${rmArgs.join(' ')}"`, 1.4);
           return;
         }
+        const removedCount = before - STATE.windowKeybinds.length;
         syncWindowKeybindings(true);
         saveWindowKeybindsToStorage();
         notifyToast(
           appFilter
-            ? `Removed "${appFilter}" from ${targetSpec}`
-            : `Removed shortcut "${targetSpec}"`,
+            ? `Removed ${removedCount} from ${targetSpec}`
+            : `Removed ${removedCount} shortcut${removedCount === 1 ? '' : 's'}`,
           1.3
         );
         return;
