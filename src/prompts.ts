@@ -695,30 +695,70 @@ function resolveWindowHashForKeybind(kb: {
 
 function executeWindowKeybind(spec: string): void {
   if (STATE.wmPaused || STATE.hotkeysPassthrough) return;
-  const kb = STATE.windowKeybinds.find((k) => k.spec === spec);
-  if (!kb) return;
+  const matching = STATE.windowKeybinds.filter((k) => k.spec === spec);
+  if (matching.length === 0) return;
 
-  const h = resolveWindowHashForKeybind(kb);
-  if (h !== null) {
-    kb.winHash = h;
-    focusWindowByHash(h);
-    return;
-  }
-
-  // Fallback: check native full-screen Spaces
   const scr = currentScreen();
-  if (scr) {
-    const fsTargets = getFullScreenTargetsForScreen(scr);
+  const fsTargets = scr ? getFullScreenTargetsForScreen(scr) : [];
+
+  type ResolvedTarget =
+    | { type: 'win'; hash: number; kb: (typeof matching)[number] }
+    | { type: 'fs'; spaceHash: number; target: (typeof fsTargets)[number]; kb: (typeof matching)[number] };
+
+  const resolved: ResolvedTarget[] = [];
+  const seenWinHashes = new Set<number>();
+  const seenFsHashes = new Set<number>();
+
+  for (const kb of matching) {
+    const h = resolveWindowHashForKeybind(kb);
+    if (h !== null && !seenWinHashes.has(h)) {
+      seenWinHashes.add(h);
+      kb.winHash = h;
+      resolved.push({ type: 'win', hash: h, kb });
+      continue;
+    }
     const fsMatch = fsTargets.find(
       (ft) => (ft.entry.appName || '').toLowerCase() === kb.appName.toLowerCase()
     );
-    if (fsMatch) {
-      focusFullScreenTarget(fsMatch, scr);
-      return;
+    if (fsMatch && !seenFsHashes.has(fsMatch.spaceHash)) {
+      seenFsHashes.add(fsMatch.spaceHash);
+      resolved.push({ type: 'fs', spaceHash: fsMatch.spaceHash, target: fsMatch, kb });
     }
   }
 
-  notifyToast(`Window not open: ${kb.appName}`, 1.2);
+  if (resolved.length === 0) {
+    const names = Array.from(new Set(matching.map((m) => m.appName))).join(', ');
+    notifyToast(`Not open: ${names}`, 1.2);
+    return;
+  }
+
+  // Determine if one of the shared targets is currently focused; if so, cycle to the next one
+  let curFocusedHash: number | null = null;
+  let curFsHash: number | null = null;
+  try {
+    const curSpace = scr?.currentSpace();
+    if (curSpace && curSpace.isFullScreen()) {
+      curFsHash = Number(curSpace.hash()) || null;
+    } else {
+      const fw = Window.focused() || getActiveContextWindow();
+      if (fw) curFocusedHash = Number(fw.hash()) || null;
+    }
+  } catch (e) {}
+
+  let curIdx = -1;
+  if (curFsHash !== null) {
+    curIdx = resolved.findIndex((r) => r.type === 'fs' && r.spaceHash === curFsHash);
+  } else if (curFocusedHash !== null) {
+    curIdx = resolved.findIndex((r) => r.type === 'win' && r.hash === curFocusedHash);
+  }
+
+  const nextIdx = curIdx >= 0 ? (curIdx + 1) % resolved.length : 0;
+  const chosen = resolved[nextIdx];
+  if (chosen.type === 'win') {
+    focusWindowByHash(chosen.hash);
+  } else if (scr) {
+    focusFullScreenTarget(chosen.target, scr);
+  }
 }
 
 export function syncWindowKeybindings(restoreDefaultKeys = true): void {
@@ -743,7 +783,11 @@ export function syncWindowKeybindings(restoreDefaultKeys = true): void {
     }
   }
 
+  // Register ONE Carbon hotkey per unique spec (shared specs cycle across all bound apps)
+  const registeredSpecs = new Set<string>();
   for (const kb of STATE.windowKeybinds) {
+    if (registeredSpecs.has(kb.spec)) continue;
+    registeredSpecs.add(kb.spec);
     try {
       const kh = Key.on(kb.key, kb.mods, () => {
         executeWindowKeybind(kb.spec);
@@ -778,15 +822,31 @@ function buildWindowKeybindsPanel(query: string): string {
   if (STATE.windowKeybinds.length === 0) {
     lines.push('  (No app/window shortcuts yet — type a vim key like "c-s-1", "a-e", or "m-1")');
   } else {
-    let shown = 0;
+    // Group entries by spec so shared shortcuts appear together with cycle counts
+    const specOrder: string[] = [];
+    const bySpec = new Map<string, typeof STATE.windowKeybinds>();
     for (const kb of STATE.windowKeybinds) {
-      const locLabel = describeWindowKeybindLocation(kb);
-      const titlePart = kb.title && kb.title !== kb.appName ? ` — ${kb.title.slice(0, 24)}` : '';
-      const entry = `  ${kb.spec.padEnd(10, ' ')} → ${kb.appName}${titlePart} [${locLabel}]`;
-      if (!q || entry.toLowerCase().includes(q)) {
-        lines.push(entry);
-        shown++;
+      if (!bySpec.has(kb.spec)) {
+        specOrder.push(kb.spec);
+        bySpec.set(kb.spec, []);
       }
+      bySpec.get(kb.spec)!.push(kb);
+    }
+
+    let shown = 0;
+    for (const spec of specOrder) {
+      const group = bySpec.get(spec)!;
+      group.forEach((kb, idx) => {
+        const locLabel = describeWindowKeybindLocation(kb);
+        const titlePart = kb.title && kb.title !== kb.appName ? ` — ${kb.title.slice(0, 22)}` : '';
+        const keyCol = idx === 0 ? kb.spec.padEnd(10, ' ') : '  ↳'.padEnd(10, ' ');
+        const sharedTag = group.length > 1 ? ` (${idx + 1}/${group.length})` : '';
+        const entry = `  ${keyCol} → ${kb.appName}${titlePart} [${locLabel}]${sharedTag}`;
+        if (!q || entry.toLowerCase().includes(q) || kb.spec.toLowerCase().includes(q)) {
+          lines.push(entry);
+          shown++;
+        }
+      });
     }
     if (shown === 0) {
       lines.push(`  (No existing shortcuts matching "${query.trim()}")`);
@@ -795,9 +855,9 @@ function buildWindowKeybindsPanel(query: string): string {
 
   lines.push(
     '─── Commands ───',
-    '  <c-a-s-m-key>        : Bind shortcut to focus current window (e.g. c-s-1, a-e, m-1)',
-    '  rm <key> | del <key> : Remove a shortcut (restores shadowed default key)',
-    '  clear                : Remove all app/window shortcuts'
+    '  <c-a-s-m-key>          : Bind shortcut (shared keys cycle across bound apps on repeat)',
+    '  rm <key> [app]         : Remove all bindings for <key>, or one app from a shared key',
+    '  clear                  : Remove all app/window shortcuts'
   );
   return lines.join('\n');
 }
@@ -847,24 +907,42 @@ export function queryBindWindowKeybind(): void {
       }
 
       if (cmd === 'rm' || cmd === 'del' || cmd === 'delete' || cmd === 'unkeybind' || cmd === 'unbind') {
-        const rawTarget = parts.slice(1).join(' ').trim();
-        if (!rawTarget) {
-          notifyToast('Usage: rm <key> (e.g. rm c-s-1)', 1.5);
+        const rmArgs = parts.slice(1);
+        if (rmArgs.length === 0) {
+          notifyToast('Usage: rm <key> [app] (e.g. rm a-b or rm a-b Safari)', 1.5);
           return;
         }
-        const parsed = parseVimKeySpec(rawTarget);
-        const targetSpec = parsed ? parsed.spec : rawTarget.toLowerCase();
+        const parsedFirst = parseVimKeySpec(rmArgs[0]);
+        const targetSpec = parsedFirst ? parsedFirst.spec : rmArgs[0].toLowerCase();
+        const appFilter = rmArgs.slice(1).join(' ').trim().toLowerCase();
         const before = STATE.windowKeybinds.length;
-        STATE.windowKeybinds = STATE.windowKeybinds.filter(
-          (kb) => kb.spec !== targetSpec && kb.appName.toLowerCase() !== rawTarget.toLowerCase()
-        );
+        if (appFilter) {
+          STATE.windowKeybinds = STATE.windowKeybinds.filter(
+            (kb) =>
+              !(
+                kb.spec === targetSpec &&
+                (kb.appName.toLowerCase().includes(appFilter) ||
+                  (kb.title || '').toLowerCase().includes(appFilter))
+              )
+          );
+        } else {
+          const rawTarget = rmArgs.join(' ').trim().toLowerCase();
+          STATE.windowKeybinds = STATE.windowKeybinds.filter(
+            (kb) => kb.spec !== targetSpec && kb.appName.toLowerCase() !== rawTarget
+          );
+        }
         if (STATE.windowKeybinds.length === before) {
-          notifyToast(`No shortcut matching "${rawTarget}"`, 1.4);
+          notifyToast(`No shortcut matching "${rmArgs.join(' ')}"`, 1.4);
           return;
         }
         syncWindowKeybindings(true);
         saveWindowKeybindsToStorage();
-        notifyToast(`Removed shortcut "${targetSpec}"`, 1.3);
+        notifyToast(
+          appFilter
+            ? `Removed "${appFilter}" from ${targetSpec}`
+            : `Removed shortcut "${targetSpec}"`,
+          1.3
+        );
         return;
       }
 
@@ -879,8 +957,17 @@ export function queryBindWindowKeybind(): void {
         return;
       }
 
-      // Replace any existing window shortcut with the same spec
-      STATE.windowKeybinds = STATE.windowKeybinds.filter((kb) => kb.spec !== parsed.spec);
+      // Allow multiple apps/windows to share the same key spec (repeat tap cycles among them);
+      // only deduplicate if the exact same window/app+title is already bound to this spec.
+      const isSameTarget = (kb: (typeof STATE.windowKeybinds)[number]): boolean => {
+        if (kb.spec !== parsed.spec) return false;
+        if (winHash && kb.winHash && kb.winHash === winHash) return true;
+        const sameApp =
+          (bundleId && kb.bundleId && kb.bundleId === bundleId) ||
+          kb.appName.toLowerCase() === appName.toLowerCase();
+        return sameApp && (kb.title || '').toLowerCase() === (title || '').toLowerCase();
+      };
+      STATE.windowKeybinds = STATE.windowKeybinds.filter((kb) => !isSameTarget(kb));
       STATE.windowKeybinds.push({
         spec: parsed.spec,
         key: parsed.key,
@@ -891,9 +978,15 @@ export function queryBindWindowKeybind(): void {
         winHash,
       });
 
+      const sharedCount = STATE.windowKeybinds.filter((kb) => kb.spec === parsed.spec).length;
       syncWindowKeybindings(true);
       saveWindowKeybindsToStorage();
-      notifyToast(`Bound ${parsed.spec} → ${appName}`, 1.4);
+      notifyToast(
+        sharedCount > 1
+          ? `Bound ${parsed.spec} → ${appName} (${sharedCount} shared — tap to cycle)`
+          : `Bound ${parsed.spec} → ${appName}`,
+        1.4
+      );
     },
     { renderSubPanel: buildWindowKeybindsPanel }
   );
