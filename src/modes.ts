@@ -12,7 +12,7 @@ import {
 } from './herbstluftwm';
 import { buildAsciiSplitMap, notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
 import { applyLayout } from './layout';
-import { closeHelpOverlay } from './prompts';
+import { closeHelpOverlay, syncWindowKeybindings } from './prompts';
 import {
   STATE,
   currentScreen,
@@ -79,6 +79,7 @@ export function syncManagedHotkeysRegistration(): void {
     } catch (e) {}
   }
   syncVirtualMonitorKeybindings(false);
+  syncWindowKeybindings(false);
 }
 
 export function togglePauseWindowManagement(): void {

@@ -83,3 +83,5 @@ export function getLayoutStorageKey(mode: WMMode): string {
 export function getWindowsStorageKey(mode: WMMode): string {
   return mode === 'herbstluftwm' ? 'hlwm_saved_windows_v1' : STORAGE_WINDOWS_KEY;
 }
+
+export const STORAGE_WINDOW_KEYBINDS_KEY = 'hlwm_window_keybinds_v1';

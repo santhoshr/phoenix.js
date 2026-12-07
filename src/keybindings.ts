@@ -51,6 +51,7 @@ import {
 import {
   closeHelpOverlay,
   launchTerminal,
+  queryBindWindowKeybind,
   queryGoToWindow,
   queryPullWindowToActiveFrame,
   querySendWindowToWorkspace,
@@ -79,6 +80,7 @@ import type { WMMode } from './types/wm';
 const MOD = CONFIG.MOD;
 const ALTMOD = CONFIG.ALTMOD;
 const CTRLMOD: ModifierKey[] = MOD.includes('ctrl') || MOD.includes('control') ? MOD : ['ctrl', ...MOD];
+const CTRLALTMOD: ModifierKey[] = ALTMOD.includes('ctrl') || ALTMOD.includes('control') ? ALTMOD : ['ctrl', ...ALTMOD];
 
 /**
  * Registers a managed hotkey that can be cleanly enabled/disabled by F12 or swapped on F11 mode switch.
@@ -331,6 +333,7 @@ function registerSharedKeybindings(): void {
   bindKey('g', MOD, () => queryGoToWindow());
   bindKey('g', ALTMOD, () => queryPullWindowToActiveFrame());
   bindKey('g', CTRLMOD, () => querySendWindowToWorkspace());
+  bindKey('k', CTRLALTMOD, () => queryBindWindowKeybind());
   bindKey('m', MOD, () => queryShellCommand());
   bindKey('/', MOD, () => showKeybindingsHelp());
   bindKey('u', ALTMOD, () => {

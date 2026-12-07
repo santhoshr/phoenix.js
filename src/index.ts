@@ -8,6 +8,7 @@ import { registerEvents, syncExistingWindows } from './events';
 import { notifyToast } from './hud';
 import { registerAllKeybindings } from './keybindings';
 import { loadSavedWMMode } from './persistence';
+import { loadSavedWindowKeybinds } from './prompts';
 import { STATE } from './state';
 
 const tStart = Date.now();
@@ -26,6 +27,7 @@ const tEvMs = Date.now() - tEv0;
 
 const tKey0 = Date.now();
 registerAllKeybindings();
+loadSavedWindowKeybinds();
 const tKeyMs = Date.now() - tKey0;
 const tScriptMs = Date.now() - tStart;
 

@@ -74,6 +74,7 @@
   function getWindowsStorageKey(mode) {
     return mode === "herbstluftwm" ? "hlwm_saved_windows_v1" : STORAGE_WINDOWS_KEY;
   }
+  var STORAGE_WINDOW_KEYBINDS_KEY = "hlwm_window_keybinds_v1";
 
   // src/state.ts
   var nodeIdCounter = 1;
@@ -160,6 +161,7 @@
     isApplyingLayout: false,
     ignoreEventsUntil: 0,
     restoreProgress: null,
+    windowKeybinds: [],
     startupDebugLog: ""
   };
   function nowMs() {
@@ -6118,7 +6120,16 @@
       version: 2,
       savedAt: nowMs(),
       gap: CONFIG.GAP,
-      screens: serializedScreens
+      screens: serializedScreens,
+      windowKeybinds: STATE.windowKeybinds.map((kb) => ({
+        spec: kb.spec,
+        key: kb.key,
+        mods: [...kb.mods],
+        appName: kb.appName,
+        bundleId: kb.bundleId,
+        title: kb.title,
+        winHash: null
+      }))
     };
     try {
       Storage.set(getLayoutStorageKey(STATE.wmMode), payload);
@@ -6155,6 +6166,20 @@
     }
     if (typeof saved.gap === "number" && !isNaN(saved.gap)) {
       CONFIG.GAP = Math.min(40, Math.max(0, Math.round(saved.gap)));
+    }
+    if (Array.isArray(saved.windowKeybinds)) {
+      STATE.windowKeybinds = saved.windowKeybinds.filter(
+        (kb) => kb && typeof kb.spec === "string" && typeof kb.key === "string" && Array.isArray(kb.mods) && typeof kb.appName === "string"
+      ).map((kb) => ({
+        spec: kb.spec,
+        key: kb.key,
+        mods: [...kb.mods],
+        appName: kb.appName,
+        bundleId: typeof kb.bundleId === "string" ? kb.bundleId : null,
+        title: typeof kb.title === "string" ? kb.title : "",
+        winHash: null
+      }));
+      syncWindowKeybindings(false);
     }
     const screens = Screen.all();
     let restoredVmsTotal = 0;
@@ -6196,6 +6221,20 @@
     }
     if (typeof saved.gap === "number" && !isNaN(saved.gap)) {
       CONFIG.GAP = Math.min(40, Math.max(0, Math.round(saved.gap)));
+    }
+    if (Array.isArray(saved.windowKeybinds)) {
+      STATE.windowKeybinds = saved.windowKeybinds.filter(
+        (kb) => kb && typeof kb.spec === "string" && typeof kb.key === "string" && Array.isArray(kb.mods) && typeof kb.appName === "string"
+      ).map((kb) => ({
+        spec: kb.spec,
+        key: kb.key,
+        mods: [...kb.mods],
+        appName: kb.appName,
+        bundleId: typeof kb.bundleId === "string" ? kb.bundleId : null,
+        title: typeof kb.title === "string" ? kb.title : "",
+        winHash: null
+      }));
+      syncWindowKeybindings(false);
     }
     const screens = Screen.all();
     let savedWinPayload;
@@ -7064,6 +7103,10 @@
         (v) => v.visible && v.wsIndex === loc.workspace.index
       );
       if (matchingVm) {
+        if (matchingVm.boundWsIndex !== void 0 && matchingVm.boundWsIndex !== null && matchingVm.boundWsIndex !== loc.screenState.activeWsIndex) {
+          loc.screenState.prevWsIndex = loc.screenState.activeWsIndex;
+          loc.screenState.activeWsIndex = matchingVm.boundWsIndex;
+        }
         loc.screenState.activeVirtualMonitorId = matchingVm.id;
         loc.screenState.lastVirtualMonitorId = matchingVm.id;
       } else {
@@ -7360,6 +7403,257 @@
         hlwmMoveFocusedWindowToWorkspace(targetWsIdx);
       },
       { allowEmptyCommit: true, renderSubPanel: buildSendToWorkspacePanel }
+    );
+  }
+  var registeredWindowHotkeys = [];
+  function saveWindowKeybindsToStorage() {
+    if (typeof Storage === "undefined") return;
+    try {
+      Storage.set(
+        STORAGE_WINDOW_KEYBINDS_KEY,
+        STATE.windowKeybinds.map((kb) => ({
+          spec: kb.spec,
+          key: kb.key,
+          mods: [...kb.mods],
+          appName: kb.appName,
+          bundleId: kb.bundleId,
+          title: kb.title,
+          winHash: null
+        }))
+      );
+    } catch (e) {
+    }
+  }
+  function loadSavedWindowKeybinds() {
+    if (typeof Storage === "undefined") return;
+    try {
+      const raw = Storage.get(STORAGE_WINDOW_KEYBINDS_KEY);
+      if (!Array.isArray(raw)) return;
+      STATE.windowKeybinds = raw.filter(
+        (kb) => kb && typeof kb.spec === "string" && typeof kb.key === "string" && Array.isArray(kb.mods) && typeof kb.appName === "string"
+      ).map((kb) => ({
+        spec: kb.spec,
+        key: kb.key,
+        mods: [...kb.mods],
+        appName: kb.appName,
+        bundleId: typeof kb.bundleId === "string" ? kb.bundleId : null,
+        title: typeof kb.title === "string" ? kb.title : "",
+        winHash: null
+      }));
+      syncWindowKeybindings(false);
+    } catch (e) {
+    }
+  }
+  function resolveWindowHashForKeybind(kb) {
+    if (kb.winHash && STATE.windows[kb.winHash]?.win) {
+      return kb.winHash;
+    }
+    const allHashes = Object.keys(STATE.windows).map(Number).filter((h) => Boolean(STATE.windows[h]?.win));
+    const ordered = [
+      ...STATE.focusHistory.filter((h) => Boolean(STATE.windows[h]?.win)),
+      ...allHashes.filter((h) => !STATE.focusHistory.includes(h))
+    ];
+    const appLower = kb.appName.toLowerCase();
+    const titleLower = (kb.title || "").toLowerCase();
+    const matchesApp = (h) => {
+      const meta = STATE.windows[h];
+      if (!meta) return false;
+      if (kb.bundleId && meta.bundleId && meta.bundleId === kb.bundleId) return true;
+      return (meta.appName || "").toLowerCase() === appLower;
+    };
+    if (titleLower) {
+      const exact = ordered.find(
+        (h) => matchesApp(h) && (STATE.windows[h]?.rawTitle || STATE.windows[h]?.title || "").toLowerCase() === titleLower
+      );
+      if (exact) return exact;
+      const partial = ordered.find((h) => {
+        if (!matchesApp(h)) return false;
+        const t = (STATE.windows[h]?.rawTitle || STATE.windows[h]?.title || "").toLowerCase();
+        return t.includes(titleLower) || titleLower.includes(t);
+      });
+      if (partial) return partial;
+    }
+    return ordered.find(matchesApp) || null;
+  }
+  function executeWindowKeybind(spec) {
+    if (STATE.wmPaused || STATE.hotkeysPassthrough) return;
+    const kb = STATE.windowKeybinds.find((k) => k.spec === spec);
+    if (!kb) return;
+    const h = resolveWindowHashForKeybind(kb);
+    if (h !== null) {
+      kb.winHash = h;
+      focusWindowByHash(h);
+      return;
+    }
+    const scr = currentScreen();
+    if (scr) {
+      const fsTargets = getFullScreenTargetsForScreen(scr);
+      const fsMatch = fsTargets.find(
+        (ft) => (ft.entry.appName || "").toLowerCase() === kb.appName.toLowerCase()
+      );
+      if (fsMatch) {
+        focusFullScreenTarget(fsMatch, scr);
+        return;
+      }
+    }
+    notifyToast(`Window not open: ${kb.appName}`, 1.2);
+  }
+  function syncWindowKeybindings(restoreDefaultKeys = true) {
+    const hadPrev = registeredWindowHotkeys.length > 0;
+    while (registeredWindowHotkeys.length > 0) {
+      const kh = registeredWindowHotkeys.pop();
+      if (kh) {
+        try {
+          Key.off(kh);
+        } catch (e) {
+        }
+      }
+    }
+    if (STATE.wmPaused || STATE.hotkeysPassthrough) return;
+    if (restoreDefaultKeys && hadPrev) {
+      for (const kh of STATE.managedKeys) {
+        try {
+          kh.disable();
+          kh.enable();
+        } catch (e) {
+        }
+      }
+    }
+    for (const kb of STATE.windowKeybinds) {
+      try {
+        const kh = Key.on(kb.key, kb.mods, () => {
+          executeWindowKeybind(kb.spec);
+        });
+        if (kh) registeredWindowHotkeys.push(kh);
+      } catch (e) {
+      }
+    }
+  }
+  function describeWindowKeybindLocation(kb) {
+    const h = resolveWindowHashForKeybind(kb);
+    if (h === null) return "not open";
+    const loc = findWindowLocation(h);
+    if (!loc) return "floating";
+    if (loc.type === "scratchpad") return "Scratchpad";
+    if (loc.type === "workspace") {
+      const vm = loc.screenState.virtualMonitors.find((v) => v.wsIndex === loc.workspace.index);
+      return vm ? `${vm.name}:${loc.workspace.name}` : loc.workspace.name;
+    }
+    return "floating";
+  }
+  function buildWindowKeybindsPanel(query) {
+    const q = (query || "").trim().toLowerCase();
+    const lines = ["─── App / Window Shortcuts (CTRL+ALTMETA+K) ───"];
+    if (STATE.windowKeybinds.length === 0) {
+      lines.push('  (No app/window shortcuts yet — type a vim key like "c-s-1", "a-e", or "m-1")');
+    } else {
+      let shown = 0;
+      for (const kb of STATE.windowKeybinds) {
+        const locLabel = describeWindowKeybindLocation(kb);
+        const titlePart = kb.title && kb.title !== kb.appName ? ` — ${kb.title.slice(0, 24)}` : "";
+        const entry = `  ${kb.spec.padEnd(10, " ")} → ${kb.appName}${titlePart} [${locLabel}]`;
+        if (!q || entry.toLowerCase().includes(q)) {
+          lines.push(entry);
+          shown++;
+        }
+      }
+      if (shown === 0) {
+        lines.push(`  (No existing shortcuts matching "${query.trim()}")`);
+      }
+    }
+    lines.push(
+      "─── Commands ───",
+      "  <c-a-s-m-key>        : Bind shortcut to focus current window (e.g. c-s-1, a-e, m-1)",
+      "  rm <key> | del <key> : Remove a shortcut (restores shadowed default key)",
+      "  clear                : Remove all app/window shortcuts"
+    );
+    return lines.join("\n");
+  }
+  function queryBindWindowKeybind() {
+    const win = getActiveContextWindow() || Window.focused();
+    let appName = "Window";
+    let bundleId = null;
+    let title = "";
+    let winHash = null;
+    if (win) {
+      winHash = Number(win.hash()) || null;
+      const meta = winHash ? STATE.windows[winHash] : null;
+      if (meta) {
+        appName = meta.appName || "Window";
+        bundleId = meta.bundleId || null;
+        title = meta.rawTitle || meta.title || "";
+      } else {
+        try {
+          const app = win.app();
+          if (app) {
+            appName = app.name() || "Window";
+            bundleId = app.bundleIdentifier() || null;
+          }
+          title = safeWindowTitle(win);
+        } catch (e) {
+        }
+      }
+    }
+    const label = title && title !== appName ? `${appName} — ${title.slice(0, 18)}` : appName;
+    openInputPrompt(
+      `Keybind → "${label}" (c-a-s-m-key | rm <key> | clear):`,
+      (val) => {
+        if (!val) return;
+        const parts = val.split(/\s+/);
+        const cmd = parts[0].toLowerCase();
+        if (cmd === "clear") {
+          const count = STATE.windowKeybinds.length;
+          STATE.windowKeybinds = [];
+          syncWindowKeybindings(true);
+          saveWindowKeybindsToStorage();
+          notifyToast(`Cleared ${count} app/window shortcut${count === 1 ? "" : "s"}`, 1.3);
+          return;
+        }
+        if (cmd === "rm" || cmd === "del" || cmd === "delete" || cmd === "unkeybind" || cmd === "unbind") {
+          const rawTarget = parts.slice(1).join(" ").trim();
+          if (!rawTarget) {
+            notifyToast("Usage: rm <key> (e.g. rm c-s-1)", 1.5);
+            return;
+          }
+          const parsed2 = parseVimKeySpec(rawTarget);
+          const targetSpec = parsed2 ? parsed2.spec : rawTarget.toLowerCase();
+          const before = STATE.windowKeybinds.length;
+          STATE.windowKeybinds = STATE.windowKeybinds.filter(
+            (kb) => kb.spec !== targetSpec && kb.appName.toLowerCase() !== rawTarget.toLowerCase()
+          );
+          if (STATE.windowKeybinds.length === before) {
+            notifyToast(`No shortcut matching "${rawTarget}"`, 1.4);
+            return;
+          }
+          syncWindowKeybindings(true);
+          saveWindowKeybindsToStorage();
+          notifyToast(`Removed shortcut "${targetSpec}"`, 1.3);
+          return;
+        }
+        if (!win) {
+          notifyToast("No active window to bind", 1.3);
+          return;
+        }
+        const parsed = parseVimKeySpec(val);
+        if (!parsed) {
+          notifyToast(`Invalid key spec "${val}" (e.g. c-s-1, a-e, m-1)`, 1.8);
+          return;
+        }
+        STATE.windowKeybinds = STATE.windowKeybinds.filter((kb) => kb.spec !== parsed.spec);
+        STATE.windowKeybinds.push({
+          spec: parsed.spec,
+          key: parsed.key,
+          mods: parsed.mods,
+          appName,
+          bundleId,
+          title,
+          winHash
+        });
+        syncWindowKeybindings(true);
+        saveWindowKeybindsToStorage();
+        notifyToast(`Bound ${parsed.spec} → ${appName}`, 1.4);
+      },
+      { renderSubPanel: buildWindowKeybindsPanel }
     );
   }
   var WS_MENU_COMMANDS = [
@@ -7874,6 +8168,7 @@
     "ALTMETA+U / META+B     : Toggle Desktop Splits HUD / Toggle per-frame top Tab Bars",
     "META+G / ALTMETA+G     : Go to window (G:any, Enter:WS, Tab:other WS) / Pull window to frame",
     "CTRL+META+G            : Send focused window to workspace (by #, name, or VM name)",
+    "CTRL+ALTMETA+K         : Bind vim shortcut to focus/goto current window (persists)",
     "META+J (or META+M)     : Run shell command query",
     "META+Return            : Launch / focus terminal emulator",
     "META+L / ALTMETA+L     : Sleep display (pmset) / Force re-apply layout (nudge)",
@@ -7911,6 +8206,7 @@
     "ALTMETA+U / META+B     : Toggle Desktop Splits HUD / Toggle per-frame top Tab Bars",
     "META+G / ALTMETA+G     : Go to window (G:any, Enter:WS, Tab:other WS) / Pull window to frame",
     "CTRL+META+G            : Send focused window to workspace (by #, name, or VM name)",
+    "CTRL+ALTMETA+K         : Bind vim shortcut to focus/goto current window (persists)",
     "META+Return / META+M   : Launch terminal emulator / Run shell command query",
     "ALTMETA+M / CTRL+META+M: Minimize window (reclaim tile) / Unminimize last (LIFO)",
     "META+/                 : Show searchable keybindings help (/ or ? to filter, Esc to close)"
@@ -8292,6 +8588,7 @@
       }
     }
     syncVirtualMonitorKeybindings(false);
+    syncWindowKeybindings(false);
   }
   function togglePauseWindowManagement() {
     STATE.wmPaused = !STATE.wmPaused;
@@ -8671,6 +8968,7 @@ ${pct}${padLine}`;
   var MOD = CONFIG.MOD;
   var ALTMOD = CONFIG.ALTMOD;
   var CTRLMOD = MOD.includes("ctrl") || MOD.includes("control") ? MOD : ["ctrl", ...MOD];
+  var CTRLALTMOD = ALTMOD.includes("ctrl") || ALTMOD.includes("control") ? ALTMOD : ["ctrl", ...ALTMOD];
   function bindKey(key, modifiers, callback) {
     const kh = new Key(key, modifiers, () => {
       if (STATE.wmPaused || STATE.hotkeysPassthrough) return;
@@ -8874,6 +9172,7 @@ ${pct}${padLine}`;
     bindKey("g", MOD, () => queryGoToWindow());
     bindKey("g", ALTMOD, () => queryPullWindowToActiveFrame());
     bindKey("g", CTRLMOD, () => querySendWindowToWorkspace());
+    bindKey("k", CTRLALTMOD, () => queryBindWindowKeybind());
     bindKey("m", MOD, () => queryShellCommand());
     bindKey("/", MOD, () => showKeybindingsHelp());
     bindKey("u", ALTMOD, () => {
@@ -8995,6 +9294,7 @@ ${pct}${padLine}`;
   var tEvMs = Date.now() - tEv0;
   var tKey0 = Date.now();
   registerAllKeybindings();
+  loadSavedWindowKeybinds();
   var tKeyMs = Date.now() - tKey0;
   var tScriptMs = Date.now() - tStart;
   var wmName = STATE.wmMode === "herbstluftwm" ? "herbstluftwm" : "NotionWM";

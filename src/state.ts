@@ -100,6 +100,7 @@ export const STATE: WMState = {
   isApplyingLayout: false,
   ignoreEventsUntil: 0,
   restoreProgress: null,
+  windowKeybinds: [],
   startupDebugLog: '',
 };
 

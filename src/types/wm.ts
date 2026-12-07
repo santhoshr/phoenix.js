@@ -68,6 +68,16 @@ export interface VmKeybind {
   spec: string;
 }
 
+export interface WindowKeybind {
+  spec: string;
+  key: string;
+  mods: ModifierKey[];
+  appName: string;
+  bundleId: string | null;
+  title: string;
+  winHash: number | null;
+}
+
 export interface VirtualMonitor {
   id: string;
   name: string;
@@ -287,6 +297,7 @@ export interface SavedLayoutPayload {
   savedAt: number;
   gap?: number;
   screens: Record<string, SavedScreen>;
+  windowKeybinds?: WindowKeybind[];
 }
 
 export interface SavedWindowEntry {
@@ -386,5 +397,6 @@ export interface WMState {
   isApplyingLayout: boolean;
   ignoreEventsUntil: number;
   restoreProgress: RestoreProgressState | null;
+  windowKeybinds: WindowKeybind[];
   startupDebugLog: string;
 }
