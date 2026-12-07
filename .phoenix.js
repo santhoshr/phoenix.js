@@ -5145,6 +5145,15 @@
     applyLayout(scr, { forceResize: true, focusActive: false });
     return true;
   }
+  function togglePinVirtualMonitor(vm, forceState, scr) {
+    const targetScr = scr || currentScreen();
+    const ss = getScreenState(targetScr);
+    if (!targetScr || !ss) return;
+    vm.pinned = forceState !== void 0 ? forceState : !vm.pinned;
+    applyLayout(targetScr, { forceResize: false, raiseActive: false, focusActive: false });
+    const wsName = ss.workspaces[vm.wsIndex]?.name || `WS ${vm.wsIndex + 1}`;
+    notifyToast(vm.pinned ? `📌 Pinned ${vm.name} (${wsName})` : `Unpinned ${vm.name}`, 1.2);
+  }
   function bindVirtualMonitorToWorkspace(vm, boundWsIndex, scr) {
     const targetScr = scr || currentScreen();
     const ss = getScreenState(targetScr);
@@ -7444,6 +7453,7 @@
     "<name> | <#> | physical  : Focus / show matching VM (or 0/physical/main)",
     "size <w%> [h%]           : Resize overlapping VM box (min 20, max 100)",
     "pos <x%> <y%>            : Move overlapping VM box top-left (min 0, max 80)",
+    "pin [name] | unpin [name]: Toggle/clear content-pin 📌 on VM (locks its WS)",
     "bind [ws#]               : Pin active VM visibility to host WS (default: current WS)",
     "unbind [name]            : Unbind VM from host WS (make Global again)",
     "keybind [show|hide|toggle] [vm] <c-a-s-m-key> : Bind vim key to VM (default: toggle)",
@@ -7642,6 +7652,15 @@
             return;
           }
           clearVirtualMonitorKeybinds(targetVm, specToRemove, scr);
+          return;
+        }
+        if (cmd === "pin" || cmd === "unpin") {
+          const targetVm = rest ? findVirtualMonitorByQuery(ss, rest) : getFocusedVirtualMonitor(ss) || ss.virtualMonitors.find((v) => v.id === ss.lastVirtualMonitorId) || ss.virtualMonitors.find((v) => v.visible) || ss.virtualMonitors[0] || null;
+          if (!targetVm) {
+            notifyToast(rest ? `No Virtual Monitor matching "${rest}"` : "No Virtual Monitor to pin", 1.4);
+            return;
+          }
+          togglePinVirtualMonitor(targetVm, cmd === "unpin" ? false : void 0, scr);
           return;
         }
         if (cmd === "bind") {

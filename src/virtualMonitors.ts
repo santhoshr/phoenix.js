@@ -482,6 +482,20 @@ export function resizeFocusedVirtualMonitorBox(dir: CardinalDirection, step = 0.
  * Returns true if cycled within Virtual Monitors, or false if there are no visible VMs
  * (allowing caller to fall back to physical multi-display cycling).
  */
+export function togglePinVirtualMonitor(
+  vm: VirtualMonitor,
+  forceState?: boolean,
+  scr?: Screen
+): void {
+  const targetScr = scr || currentScreen();
+  const ss = getScreenState(targetScr);
+  if (!targetScr || !ss) return;
+  vm.pinned = forceState !== undefined ? forceState : !vm.pinned;
+  applyLayout(targetScr, { forceResize: false, raiseActive: false, focusActive: false });
+  const wsName = ss.workspaces[vm.wsIndex]?.name || `WS ${vm.wsIndex + 1}`;
+  notifyToast(vm.pinned ? `📌 Pinned ${vm.name} (${wsName})` : `Unpinned ${vm.name}`, 1.2);
+}
+
 export function bindVirtualMonitorToWorkspace(
   vm: VirtualMonitor,
   boundWsIndex: number | null,

@@ -40,6 +40,7 @@ import {
   setVirtualMonitorPosition,
   setVirtualMonitorSize,
   toggleFocusBetweenPhysicalAndLastVM,
+  togglePinVirtualMonitor,
 } from './virtualMonitors';
 import {
   attachWindowToFrame,
@@ -701,6 +702,7 @@ const VM_MENU_COMMANDS: string[] = [
   '<name> | <#> | physical  : Focus / show matching VM (or 0/physical/main)',
   'size <w%> [h%]           : Resize overlapping VM box (min 20, max 100)',
   'pos <x%> <y%>            : Move overlapping VM box top-left (min 0, max 80)',
+  'pin [name] | unpin [name]: Toggle/clear content-pin 📌 on VM (locks its WS)',
   'bind [ws#]               : Pin active VM visibility to host WS (default: current WS)',
   'unbind [name]            : Unbind VM from host WS (make Global again)',
   'keybind [show|hide|toggle] [vm] <c-a-s-m-key> : Bind vim key to VM (default: toggle)',
@@ -949,6 +951,22 @@ export function queryVirtualMonitor(): void {
           return;
         }
         clearVirtualMonitorKeybinds(targetVm, specToRemove, scr);
+        return;
+      }
+
+      if (cmd === 'pin' || cmd === 'unpin') {
+        const targetVm = rest
+          ? findVirtualMonitorByQuery(ss, rest)
+          : getFocusedVirtualMonitor(ss) ||
+            ss.virtualMonitors.find((v) => v.id === ss.lastVirtualMonitorId) ||
+            ss.virtualMonitors.find((v) => v.visible) ||
+            ss.virtualMonitors[0] ||
+            null;
+        if (!targetVm) {
+          notifyToast(rest ? `No Virtual Monitor matching "${rest}"` : 'No Virtual Monitor to pin', 1.4);
+          return;
+        }
+        togglePinVirtualMonitor(targetVm, cmd === 'unpin' ? false : undefined, scr);
         return;
       }
 
