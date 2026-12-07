@@ -5766,6 +5766,14 @@
     right: "right",
     up: "up",
     down: "down",
+    home: "home",
+    end: "end",
+    pageup: "pageUp",
+    pgup: "pageUp",
+    pagedown: "pageDown",
+    pgdn: "pageDown",
+    help: "help",
+    insert: "help",
     grave: "`",
     backtick: "`",
     minus: "-",
@@ -5782,7 +5790,9 @@
     const cleaned = (rawSpec || "").trim().replace(/^<|>$/g, "").toLowerCase();
     if (!cleaned) return null;
     let tokens;
-    if (cleaned.endsWith("--")) {
+    if (cleaned === "-") {
+      tokens = ["-"];
+    } else if (cleaned.endsWith("--")) {
       tokens = cleaned.slice(0, -2).split(/[-+]+/).filter(Boolean);
       tokens.push("-");
     } else {
@@ -5807,17 +5817,16 @@
     }
     const key = VIM_KEY_ALIASES[rawKey] || rawKey;
     const isFunctionKey = /^f([1-9]|1[0-9])$/.test(key);
+    const isKeypadKey = /^keypad([0-9]|enter|clear|equals|divide|multiply|minus|plus|decimal)$/.test(rawKey);
     const isSingleChar = key.length === 1;
     const isNamedKey = Object.values(VIM_KEY_ALIASES).includes(key);
-    if (!isFunctionKey && !isSingleChar && !isNamedKey) {
+    if (!isFunctionKey && !isKeypadKey && !isSingleChar && !isNamedKey) {
       return null;
     }
-    if (modSet.size === 0 && !isFunctionKey) {
-      return null;
-    }
+    const finalKey = isKeypadKey ? "keypad" + rawKey.slice(6).replace(/^[a-z]/, (ch) => ch.toUpperCase()) : key;
     const mods = MOD_ORDER.filter((m) => modSet.has(m));
-    const spec = canonicalKeySpec(key, mods);
-    return { key, mods, spec };
+    const spec = canonicalKeySpec(finalKey, mods);
+    return { key: finalKey, mods, spec };
   }
   function formatVmKeybindsSummary(vm) {
     if (!vm.keybinds || vm.keybinds.length === 0) return "";

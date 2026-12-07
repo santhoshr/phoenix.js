@@ -1086,6 +1086,14 @@ const VIM_KEY_ALIASES: Record<string, string> = {
   right: 'right',
   up: 'up',
   down: 'down',
+  home: 'home',
+  end: 'end',
+  pageup: 'pageUp',
+  pgup: 'pageUp',
+  pagedown: 'pageDown',
+  pgdn: 'pageDown',
+  help: 'help',
+  insert: 'help',
   grave: '`',
   backtick: '`',
   minus: '-',
@@ -1100,12 +1108,13 @@ const VIM_KEY_ALIASES: Record<string, string> = {
 };
 
 /**
- * Parses a vim-style or WM-style key spec such as:
+ * Parses a vim-style or WM-style key spec (with or without modifiers) such as:
  *   "c-s-f8"    -> { mods: ['ctrl', 'shift'], key: 'f8', spec: 'c-s-f8' }
  *   "altmeta-s" -> { mods: CONFIG.ALTMOD, key: 's', spec: 'a-s-s' }
  *   "meta-s"    -> { mods: CONFIG.MOD, key: 's', spec: 'a-s' }
  *   "a-space"   -> { mods: ['alt'], key: 'space', spec: 'a-space' }
  *   "m-m"       -> { mods: ['cmd'], key: 'm', spec: 'm-m' }
+ *   "f13" / "home" / "§" -> modifier-less key
  */
 export function parseVimKeySpec(
   rawSpec: string
@@ -1113,9 +1122,11 @@ export function parseVimKeySpec(
   const cleaned = (rawSpec || '').trim().replace(/^<|>$/g, '').toLowerCase();
   if (!cleaned) return null;
 
-  // Handle trailing "-" as the literal minus key (e.g. "c--")
+  // Handle trailing "-" as the literal minus key (e.g. "c--") or standalone "-"
   let tokens: string[];
-  if (cleaned.endsWith('--')) {
+  if (cleaned === '-') {
+    tokens = ['-'];
+  } else if (cleaned.endsWith('--')) {
     tokens = cleaned.slice(0, -2).split(/[-+]+/).filter(Boolean);
     tokens.push('-');
   } else {
@@ -1143,20 +1154,19 @@ export function parseVimKeySpec(
 
   const key = VIM_KEY_ALIASES[rawKey] || rawKey;
   const isFunctionKey = /^f([1-9]|1[0-9])$/.test(key);
+  const isKeypadKey = /^keypad([0-9]|enter|clear|equals|divide|multiply|minus|plus|decimal)$/.test(rawKey);
   const isSingleChar = key.length === 1;
   const isNamedKey = Object.values(VIM_KEY_ALIASES).includes(key);
-  if (!isFunctionKey && !isSingleChar && !isNamedKey) {
+  if (!isFunctionKey && !isKeypadKey && !isSingleChar && !isNamedKey) {
     return null;
   }
 
-  // Require at least one modifier for non-function keys so bare typing keys aren't hijacked
-  if (modSet.size === 0 && !isFunctionKey) {
-    return null;
-  }
-
+  const finalKey = isKeypadKey
+    ? 'keypad' + rawKey.slice(6).replace(/^[a-z]/, (ch) => ch.toUpperCase())
+    : key;
   const mods = MOD_ORDER.filter((m) => modSet.has(m));
-  const spec = canonicalKeySpec(key, mods);
-  return { key, mods, spec };
+  const spec = canonicalKeySpec(finalKey, mods);
+  return { key: finalKey, mods, spec };
 }
 
 export function formatVmKeybindsSummary(vm: VirtualMonitor): string {
