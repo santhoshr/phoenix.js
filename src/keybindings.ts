@@ -620,7 +620,7 @@ export function applyKeyOverrideCommand(rawArgs: string): { ok: boolean; message
   if (parts.length === 0) {
     return {
       ok: false,
-      message: 'Usage: key rebind <old> <new> | add <src> <new> | remove <key|#> | reset',
+      message: 'Usage: keybind rebind <old> <new> | add <src> <new> | remove <key|#> | reset',
     };
   }
 
@@ -640,7 +640,7 @@ export function applyKeyOverrideCommand(rawArgs: string): { ok: boolean; message
   if (op === 'remove' || op === 'rm' || op === 'del' || op === 'delete') {
     const rmTokens = parts.slice(1).join(' ').split(/[\s,]+/).filter(Boolean);
     if (rmTokens.length === 0) {
-      return { ok: false, message: 'Usage: key remove <key> or key remove <1 2 ...>' };
+      return { ok: false, message: 'Usage: unkeybind <key> or unkeybind <1 2 ...>' };
     }
 
     // 1. Remove existing override(s) by 1-based running number
@@ -702,7 +702,7 @@ export function applyKeyOverrideCommand(rawArgs: string): { ok: boolean; message
 
   if (op === 'rebind' || op === 'add') {
     if (parts.length < 3) {
-      return { ok: false, message: `Usage: key ${op} <srcKey> <newKey>` };
+      return { ok: false, message: `Usage: keybind ${op} <srcKey> <newKey>` };
     }
     const fromRaw = parts[1];
     const toRaw = parts[2];

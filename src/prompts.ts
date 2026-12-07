@@ -878,7 +878,7 @@ function buildWindowKeybindsPanel(query: string): string {
     lines.push('  (No app/window shortcuts yet — type a vim key like "c-s-1", "a-e", or "m-1")');
   } else {
     const ordered = getOrderedWindowKeybinds();
-    const rmMatch = rawQ.match(/^(?:rm|del|delete|unkeybind|unbind)\s*(.*)$/i);
+    const rmMatch = rawQ.match(/^(?:unkeybind|ukb|rm|del|delete|unbind)\s*(.*)$/i);
     const filterPart = rmMatch ? rmMatch[1].trim() : rawQ;
     const filterTokens = filterPart ? filterPart.split(/[\s,]+/).filter(Boolean) : [];
     const allNumericTokens =
@@ -920,11 +920,11 @@ function buildWindowKeybindsPanel(query: string): string {
 
   lines.push(
     '─── Commands ───',
-    '  <key>                  : Bind current window (shared keys cycle on repeat)',
-    '  class <key>            : Bind ALL windows of current app class (e.g. class f12)',
-    '  rm <# # ...>           : Remove by running number(s) (e.g. rm 1 or rm 1 2 3)',
-    '  rm [class] <key> [app] : Remove by key, class, or fuzzy app match',
-    '  clear                  : Remove all app/window shortcuts'
+    '  [keybind|kb] <key>        : Bind current window (shared keys cycle on repeat)',
+    '  [keybind|kb] class <key>  : Bind ALL windows of current app class (e.g. class f12)',
+    '  unkeybind|ukb <# # ...>   : Remove by running number(s) (also supports rm)',
+    '  unkeybind|ukb [class] <k> : Remove by key, class, or fuzzy app match',
+    '  clear                     : Remove all app/window shortcuts'
   );
   return lines.join('\n');
 }
@@ -973,7 +973,7 @@ export function queryBindWindowKeybind(): void {
         return;
       }
 
-      if (cmd === 'rm' || cmd === 'del' || cmd === 'delete' || cmd === 'unkeybind' || cmd === 'unbind') {
+      if (cmd === 'unkeybind' || cmd === 'ukb' || cmd === 'rm' || cmd === 'del' || cmd === 'delete' || cmd === 'unbind') {
         const rmRest = parts.slice(1).join(' ').trim();
         const rmTokens = rmRest ? rmRest.split(/[\s,]+/).filter(Boolean) : [];
         if (rmTokens.length === 0) {
@@ -1053,15 +1053,17 @@ export function queryBindWindowKeybind(): void {
         return;
       }
 
-      // Support "class <key>" or "<key> class" to bind ALL windows of the current app class
+      // Strip optional leading "keybind" / "kb" prefix; support "class <key>" or "<key> class"
+      const bindParts =
+        (cmd === 'keybind' || cmd === 'kb') && parts.length >= 2 ? parts.slice(1) : parts;
       let isClassBind = false;
-      let rawKeySpec = val;
-      if (parts.length >= 2 && parts[0].toLowerCase() === 'class') {
+      let rawKeySpec = bindParts.join(' ').trim();
+      if (bindParts.length >= 2 && bindParts[0].toLowerCase() === 'class') {
         isClassBind = true;
-        rawKeySpec = parts.slice(1).join(' ').trim();
-      } else if (parts.length >= 2 && parts[parts.length - 1].toLowerCase() === 'class') {
+        rawKeySpec = bindParts.slice(1).join(' ').trim();
+      } else if (bindParts.length >= 2 && bindParts[bindParts.length - 1].toLowerCase() === 'class') {
         isClassBind = true;
-        rawKeySpec = parts.slice(0, -1).join(' ').trim();
+        rawKeySpec = bindParts.slice(0, -1).join(' ').trim();
       }
 
       const parsed = parseVimKeySpec(rawKeySpec);
@@ -1322,8 +1324,8 @@ const VM_MENU_COMMANDS: string[] = [
   'pin [name] | unpin [name]: Toggle/clear content-pin 📌 on VM (locks its WS)',
   'bind [ws#]               : Pin active VM visibility to host WS (default: current WS)',
   'unbind [name]            : Unbind VM from host WS (make Global again)',
-  'keybind [show|hide|toggle] [vm] <c-a-s-m-key> : Bind vim key to VM (default: toggle)',
-  'unkeybind [vm] [key]     : Remove one or all keybinds from VM',
+  'keybind|kb [show|hide|toggle] [vm] <key> : Bind key to VM (default: toggle)',
+  'unkeybind|ukb [vm] [key] : Remove one or all keybinds from VM',
   'hide [name]              : Hide active (or named) VM & park its workspace',
   'show [name]              : Show & focus hidden VM',
   'rm [name]                : Remove active (or named) VM',
@@ -1543,7 +1545,7 @@ export function queryVirtualMonitor(): void {
         return;
       }
 
-      if (cmd === 'unkeybind' || cmd === 'unkb') {
+      if (cmd === 'unkeybind' || cmd === 'ukb') {
         const args = parts.slice(1);
         let targetVm: ReturnType<typeof findVirtualMonitorByQuery> =
           getFocusedVirtualMonitor(ss) ||
@@ -1815,10 +1817,19 @@ interface HelpPaletteCommand {
 
 const HELP_PALETTE_COMMANDS: HelpPaletteCommand[] = [
   {
-    name: 'key',
-    desc: 'Override shortcuts: key rebind <old> <new> | add <src> <new> | remove <key|#> | reset',
+    name: 'keybind',
+    aliases: ['kb'],
+    desc: 'Override built-in shortcuts: keybind rebind|add|remove|reset ...',
     run: () => {
-      notifyToast('Usage: <space>key rebind|add|remove|reset ...', 1.8);
+      notifyToast('Usage: <space>keybind rebind|add|remove|reset ...', 1.8);
+    },
+  },
+  {
+    name: 'unkeybind',
+    aliases: ['ukb'],
+    desc: 'Disable built-in shortcut or remove override: unkeybind <key | # # ...>',
+    run: () => {
+      notifyToast('Usage: <space>unkeybind <key | # # ...>', 1.8);
     },
   },
   {
@@ -1972,12 +1983,14 @@ function filterHelpLines(query: string): string[] {
   });
 }
 
-function buildKeyOverridesHelpLines(rawRest: string): string[] {
+function buildKeyOverridesHelpLines(rawRest: string, isUnkeybind = false): string[] {
   const lines: string[] = [];
   if (STATE.keyOverrides.length === 0) {
     lines.push('  (No custom key overrides yet — all built-in shortcuts are at defaults)');
   } else {
-    const rmMatch = rawRest.match(/^(?:remove|rm|del|delete)\s*(.*)$/i);
+    const rmMatch = isUnkeybind
+      ? ['', rawRest]
+      : rawRest.match(/^(?:remove|rm|del|delete)\s*(.*)$/i);
     const numTokens = rmMatch ? rmMatch[1].trim().split(/[\s,]+/).filter(Boolean) : [];
     const allNums = numTokens.length > 0 && numTokens.every((t) => /^\d+$/.test(t));
     const selectedNums = allNums ? new Set(numTokens.map((t) => parseInt(t, 10))) : null;
@@ -2000,11 +2013,11 @@ function buildKeyOverridesHelpLines(rawRest: string): string[] {
     });
   }
   lines.push(
-    '─── Usage (supports meta/altmeta & vim c/a/s/m modifiers) ───',
-    '  <space>key rebind altmeta-s meta-s  : Move built-in shortcut to new key',
-    '  <space>key add a-s-r a-space        : Duplicate shortcut onto another key',
-    '  <space>key remove <key | # # ...>   : Disable shortcut or remove override #',
-    '  <space>key reset                    : Restore all built-in defaults'
+    '─── Usage (aliases: kb = keybind, ukb = unkeybind) ───',
+    '  <space>keybind rebind altmeta-s meta-s : Move built-in shortcut to new key',
+    '  <space>keybind add a-s-r a-space       : Duplicate shortcut onto another key',
+    '  <space>unkeybind <key | # # ...>       : Disable shortcut or remove override #',
+    '  <space>keybind reset                   : Restore all built-in defaults'
   );
   return lines;
 }
@@ -2032,10 +2045,20 @@ function renderHelpOverlay(filterQuery?: string): void {
   const isCmdMode = helpCommandMode || STATE.helpFilter.startsWith(' ');
   const rawCmdText = helpCommandMode ? STATE.helpFilter : STATE.helpFilter.slice(1);
   const cmdQuery = rawCmdText.trim().toLowerCase();
+  const trimmedCmd = rawCmdText.trimStart();
   const isDebugCmd = isCmdMode && cmdQuery === 'debug';
-  const isKeyCmd = isCmdMode && (cmdQuery === 'key' || /^key\s/i.test(rawCmdText.trimStart()));
-  const isMetaCmd = isCmdMode && (cmdQuery === 'meta' || /^meta\s/i.test(rawCmdText.trimStart()));
-  const keyRest = isKeyCmd ? rawCmdText.trimStart().replace(/^key\s*/i, '') : '';
+  const isUnkeybindCmd =
+    isCmdMode && (cmdQuery === 'unkeybind' || cmdQuery === 'ukb' || /^(?:unkeybind|ukb)\s/i.test(trimmedCmd));
+  const isKeyCmd =
+    isCmdMode &&
+    (isUnkeybindCmd ||
+      cmdQuery === 'keybind' ||
+      cmdQuery === 'kb' ||
+      /^(?:keybind|kb)\s/i.test(trimmedCmd));
+  const isMetaCmd = isCmdMode && (cmdQuery === 'meta' || /^meta\s/i.test(trimmedCmd));
+  const keyRest = isKeyCmd
+    ? trimmedCmd.replace(/^(?:keybind|kb|unkeybind|ukb)\s*/i, '')
+    : '';
   const allLines = activeHelpLines();
   const matched = isCmdMode ? [] : filterHelpLines(STATE.helpFilter);
   const matchedCmds = isCmdMode ? filterHelpPaletteCommands(cmdQuery) : [];
@@ -2044,7 +2067,7 @@ function renderHelpOverlay(filterQuery?: string): void {
   const header = isDebugCmd
     ? `─── ${wmTitle} Startup Debug (Press Enter to copy to clipboard) ───`
     : isKeyCmd
-    ? `─── ${wmTitle} Key Overrides (<space>key rebind|add|remove|reset) ───`
+    ? `─── ${wmTitle} Key Overrides (<space>keybind|kb | <space>unkeybind|ukb) ───`
     : isMetaCmd
     ? `─── ${wmTitle} Modifier Remap (<space>meta <mods> [altmetaMods]) ───`
     : isCmdMode
@@ -2055,7 +2078,7 @@ function renderHelpOverlay(filterQuery?: string): void {
   const body = isDebugCmd
     ? (STATE.startupDebugLog || '(No startup debug log captured yet)').split('\n')
     : isKeyCmd
-    ? buildKeyOverridesHelpLines(keyRest)
+    ? buildKeyOverridesHelpLines(keyRest, isUnkeybindCmd)
     : isMetaCmd
     ? buildMetaHelpLines()
     : isCmdMode
@@ -2155,8 +2178,8 @@ function openHelpSearchInput(asCommandMode = false): void {
   m.hasShadow = true;
   m.isInput = true;
   m.inputPlaceholder = asCommandMode
-    ? 'Command (key, meta, reset, debug, re, quit, rl, rv, rf, r)... [Enter: run, Esc: close]'
-    : 'Filter help, or start with Space for commands (key, meta, reset, debug, re, quit, rl, rv, rf, r)...';
+    ? 'Command (keybind/kb, unkeybind/ukb, meta, reset, debug, re, quit, rl, rv, rf, r)...'
+    : 'Filter help, or start with Space for commands (keybind/kb, unkeybind/ukb, meta, reset, ...)';
   if (!asCommandMode && STATE.helpFilter) {
     m.text = STATE.helpFilter;
   }
@@ -2169,8 +2192,15 @@ function openHelpSearchInput(asCommandMode = false): void {
     const rawVal = String(value || '');
     if (helpCommandMode || rawVal.startsWith(' ')) {
       const cmdQuery = (helpCommandMode ? rawVal : rawVal.slice(1)).trim();
-      if (/^key\s+/i.test(cmdQuery)) {
-        const keyArgs = cmdQuery.replace(/^key\s+/i, '');
+      if (/^(?:keybind|kb)\s+/i.test(cmdQuery)) {
+        const keyArgs = cmdQuery.replace(/^(?:keybind|kb)\s+/i, '');
+        closeHelpOverlay();
+        const res = applyKeyOverrideCommand(keyArgs);
+        notifyToast(res.ok ? `⌨ ${res.message}` : `⚠ ${res.message}`, 1.8);
+        return;
+      }
+      if (/^(?:unkeybind|ukb)\s+/i.test(cmdQuery)) {
+        const keyArgs = 'remove ' + cmdQuery.replace(/^(?:unkeybind|ukb)\s+/i, '');
         closeHelpOverlay();
         const res = applyKeyOverrideCommand(keyArgs);
         notifyToast(res.ok ? `⌨ ${res.message}` : `⚠ ${res.message}`, 1.8);

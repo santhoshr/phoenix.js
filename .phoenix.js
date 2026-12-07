@@ -1113,18 +1113,10 @@
     if (ws.floating) modeBadges.push("☁ FLOAT-WS");
     if (sp.visible && sp.focused ? sp.zoomed : ws.zoomed) modeBadges.push("⤢ ZOOM");
     if (sp.visible) modeBadges.push(sp.focused ? "▣ SCRATCH*" : "▢ SCRATCH");
-    for (const vm of ss.virtualMonitors) {
-      const vmWsName = ss.workspaces[vm.wsIndex]?.name || `WS ${vm.wsIndex + 1}`;
-      const pin = vm.pinned ? "📌" : "";
-      const tagBind = vm.boundWsIndex !== void 0 && vm.boundWsIndex !== null ? `@W${vm.boundWsIndex + 1}` : "";
-      const isActiveHere = isVirtualMonitorActiveForCurrentWs(vm, ss);
-      if (!isActiveHere) {
-        modeBadges.push(`▫ ${pin}${vm.name}${tagBind}`);
-      } else if (focusedVm && focusedVm.id === vm.id && (!sp.visible || !sp.focused)) {
-        modeBadges.push(`▣ ${pin}${vm.name}${tagBind}*(${vmWsName})`);
-      } else {
-        modeBadges.push(`▢ ${pin}${vm.name}${tagBind}(${vmWsName})`);
-      }
+    if (focusedVm && (!sp.visible || !sp.focused)) {
+      const pin = focusedVm.pinned ? "📌" : "";
+      const tagBind = focusedVm.boundWsIndex !== void 0 && focusedVm.boundWsIndex !== null ? `@W${focusedVm.boundWsIndex + 1}` : "";
+      modeBadges.push(`▣ ${pin}${focusedVm.name}${tagBind}`);
     }
     if (STATE.tagged.size > 0) modeBadges.push(`🏷 ${STATE.tagged.size}`);
     if (STATE.shaded.size > 0) modeBadges.push(`▬ ${STATE.shaded.size}`);
@@ -1398,6 +1390,23 @@
   // src/layout.ts
   var pendingFocusAssertTimer = null;
   var pendingFocusAssertHash = null;
+  function refreshActiveNativeTabHandle(meta) {
+    let win = meta.win;
+    try {
+      const app = win.app();
+      const mainWin = app ? app.mainWindow() : null;
+      if (mainWin && Number(mainWin.hash()) !== Number(win.hash())) {
+        const wf = win.frame();
+        const mf = mainWin.frame();
+        if (wf && mf && rectAlmostEqual(wf, mf, 12)) {
+          meta.win = mainWin;
+          win = mainWin;
+        }
+      }
+    } catch (e) {
+    }
+    return win;
+  }
   function focusWindowReliably(win) {
     try {
       const app = win.app();
@@ -1785,9 +1794,11 @@
       } else if (ws.zoomed) {
         ws.zoomed = false;
       }
+      const activePidPre = activeWinHash !== null && STATE.windows[activeWinHash] ? STATE.windows[activeWinHash].pid : null;
       const placeFloatingWsWin = (h, isActive) => {
         const meta = STATE.windows[h];
         if (!meta || !meta.win) return;
+        const win = refreshActiveNativeTabHandle(meta);
         const wasParked = unparkWindow(h);
         if (!meta.floatRect) {
           const off = cascadeIdx * 28 % 140;
@@ -1799,7 +1810,7 @@
           };
         } else if (!wasParked && !opts.forceResize) {
           try {
-            const live = meta.win.frame();
+            const live = win.frame();
             if (live && live.width >= 100 && live.height >= 60) {
               meta.floatRect = { ...live };
             }
@@ -1811,27 +1822,26 @@
         const needsMove = opts.forceResize || wasParked || !meta.lastAppliedRect || !rectAlmostEqual(meta.lastAppliedRect, targetRect, 3);
         if (needsMove) {
           try {
-            meta.win.setFrame(targetRect);
+            win.setFrame(targetRect);
             meta.lastAppliedRect = { ...targetRect };
           } catch (e) {
           }
         }
         if (isActive && shouldFocusWs) {
           recordWindowFocus(h);
-          try {
-            meta.win.focus();
-            meta.win.raise();
-          } catch (e) {
-          }
+          focusWindowReliably(win);
         } else if (bringLayerToFront) {
-          try {
-            meta.win.focus();
-            meta.win.raise();
-          } catch (e) {
+          if (!activePidPre || meta.pid !== activePidPre) {
+            focusWindowReliably(win);
+          } else {
+            try {
+              win.raise();
+            } catch (e) {
+            }
           }
         } else if (isActive && opts.raiseActive) {
           try {
-            meta.win.raise();
+            win.raise();
           } catch (e) {
           }
         }
@@ -4343,12 +4353,29 @@
     if (best) {
       recordWindowFocus(fl.hash);
       recordWindowFocus(best.hash);
-      setEventGuard(180);
+      const loc = findWindowLocation(best.hash);
+      if (loc && loc.type === "workspace") {
+        loc.workspace.activeFrameId = loc.frame.id;
+        loc.frame.activeTab = loc.tabIndex;
+        normalizeFrameTabsAndScroll(loc.frame);
+      } else if (loc && loc.type === "scratchpad") {
+        loc.screenState.scratchpad.activeFrameId = loc.frame.id;
+        loc.frame.activeTab = loc.tabIndex;
+        normalizeFrameTabsAndScroll(loc.frame);
+      }
+      setEventGuard(220);
       try {
+        const app = best.win.app();
+        const activeApp = App.focused();
+        if (app && (!activeApp || activeApp.processIdentifier() !== app.processIdentifier())) {
+          app.activate();
+        }
         best.win.focus();
         best.win.raise();
       } catch (e) {
       }
+      renderPersistentHUD(fl.screen);
+      renderFrameTabBars(fl.screen);
       return true;
     }
     return false;
@@ -7735,7 +7762,7 @@
       lines.push('  (No app/window shortcuts yet — type a vim key like "c-s-1", "a-e", or "m-1")');
     } else {
       const ordered = getOrderedWindowKeybinds();
-      const rmMatch = rawQ.match(/^(?:rm|del|delete|unkeybind|unbind)\s*(.*)$/i);
+      const rmMatch = rawQ.match(/^(?:unkeybind|ukb|rm|del|delete|unbind)\s*(.*)$/i);
       const filterPart = rmMatch ? rmMatch[1].trim() : rawQ;
       const filterTokens = filterPart ? filterPart.split(/[\s,]+/).filter(Boolean) : [];
       const allNumericTokens = rmMatch !== null && filterTokens.length > 0 && filterTokens.every((tok) => /^\d+$/.test(tok));
@@ -7770,11 +7797,11 @@
     }
     lines.push(
       "─── Commands ───",
-      "  <key>                  : Bind current window (shared keys cycle on repeat)",
-      "  class <key>            : Bind ALL windows of current app class (e.g. class f12)",
-      "  rm <# # ...>           : Remove by running number(s) (e.g. rm 1 or rm 1 2 3)",
-      "  rm [class] <key> [app] : Remove by key, class, or fuzzy app match",
-      "  clear                  : Remove all app/window shortcuts"
+      "  [keybind|kb] <key>        : Bind current window (shared keys cycle on repeat)",
+      "  [keybind|kb] class <key>  : Bind ALL windows of current app class (e.g. class f12)",
+      "  unkeybind|ukb <# # ...>   : Remove by running number(s) (also supports rm)",
+      "  unkeybind|ukb [class] <k> : Remove by key, class, or fuzzy app match",
+      "  clear                     : Remove all app/window shortcuts"
     );
     return lines.join("\n");
   }
@@ -7818,7 +7845,7 @@
           notifyToast(`Cleared ${count} app/window shortcut${count === 1 ? "" : "s"}`, 1.3);
           return;
         }
-        if (cmd === "rm" || cmd === "del" || cmd === "delete" || cmd === "unkeybind" || cmd === "unbind") {
+        if (cmd === "unkeybind" || cmd === "ukb" || cmd === "rm" || cmd === "del" || cmd === "delete" || cmd === "unbind") {
           const rmRest = parts.slice(1).join(" ").trim();
           const rmTokens = rmRest ? rmRest.split(/[\s,]+/).filter(Boolean) : [];
           if (rmTokens.length === 0) {
@@ -7882,14 +7909,15 @@
           notifyToast("No active window to bind", 1.3);
           return;
         }
+        const bindParts = (cmd === "keybind" || cmd === "kb") && parts.length >= 2 ? parts.slice(1) : parts;
         let isClassBind = false;
-        let rawKeySpec = val;
-        if (parts.length >= 2 && parts[0].toLowerCase() === "class") {
+        let rawKeySpec = bindParts.join(" ").trim();
+        if (bindParts.length >= 2 && bindParts[0].toLowerCase() === "class") {
           isClassBind = true;
-          rawKeySpec = parts.slice(1).join(" ").trim();
-        } else if (parts.length >= 2 && parts[parts.length - 1].toLowerCase() === "class") {
+          rawKeySpec = bindParts.slice(1).join(" ").trim();
+        } else if (bindParts.length >= 2 && bindParts[bindParts.length - 1].toLowerCase() === "class") {
           isClassBind = true;
-          rawKeySpec = parts.slice(0, -1).join(" ").trim();
+          rawKeySpec = bindParts.slice(0, -1).join(" ").trim();
         }
         const parsed = parseVimKeySpec(rawKeySpec);
         if (!parsed) {
@@ -8097,8 +8125,8 @@
     "pin [name] | unpin [name]: Toggle/clear content-pin 📌 on VM (locks its WS)",
     "bind [ws#]               : Pin active VM visibility to host WS (default: current WS)",
     "unbind [name]            : Unbind VM from host WS (make Global again)",
-    "keybind [show|hide|toggle] [vm] <c-a-s-m-key> : Bind vim key to VM (default: toggle)",
-    "unkeybind [vm] [key]     : Remove one or all keybinds from VM",
+    "keybind|kb [show|hide|toggle] [vm] <key> : Bind key to VM (default: toggle)",
+    "unkeybind|ukb [vm] [key] : Remove one or all keybinds from VM",
     "hide [name]              : Hide active (or named) VM & park its workspace",
     "show [name]              : Show & focus hidden VM",
     "rm [name]                : Remove active (or named) VM",
@@ -8273,7 +8301,7 @@
           setVirtualMonitorKeybind(targetVm, action, rawSpec, scr);
           return;
         }
-        if (cmd === "unkeybind" || cmd === "unkb") {
+        if (cmd === "unkeybind" || cmd === "ukb") {
           const args = parts.slice(1);
           let targetVm = getFocusedVirtualMonitor(ss) || ss.virtualMonitors.find((v) => v.id === ss.lastVirtualMonitorId) || ss.virtualMonitors.find((v) => v.keybinds && v.keybinds.length > 0) || ss.virtualMonitors[0] || null;
           let specToRemove;
@@ -8494,10 +8522,19 @@
   }
   var HELP_PALETTE_COMMANDS = [
     {
-      name: "key",
-      desc: "Override shortcuts: key rebind <old> <new> | add <src> <new> | remove <key|#> | reset",
+      name: "keybind",
+      aliases: ["kb"],
+      desc: "Override built-in shortcuts: keybind rebind|add|remove|reset ...",
       run: () => {
-        notifyToast("Usage: <space>key rebind|add|remove|reset ...", 1.8);
+        notifyToast("Usage: <space>keybind rebind|add|remove|reset ...", 1.8);
+      }
+    },
+    {
+      name: "unkeybind",
+      aliases: ["ukb"],
+      desc: "Disable built-in shortcut or remove override: unkeybind <key | # # ...>",
+      run: () => {
+        notifyToast("Usage: <space>unkeybind <key | # # ...>", 1.8);
       }
     },
     {
@@ -8646,12 +8683,12 @@
       return tokens.every((tok) => lower.includes(tok));
     });
   }
-  function buildKeyOverridesHelpLines(rawRest) {
+  function buildKeyOverridesHelpLines(rawRest, isUnkeybind = false) {
     const lines = [];
     if (STATE.keyOverrides.length === 0) {
       lines.push("  (No custom key overrides yet — all built-in shortcuts are at defaults)");
     } else {
-      const rmMatch = rawRest.match(/^(?:remove|rm|del|delete)\s*(.*)$/i);
+      const rmMatch = isUnkeybind ? ["", rawRest] : rawRest.match(/^(?:remove|rm|del|delete)\s*(.*)$/i);
       const numTokens = rmMatch ? rmMatch[1].trim().split(/[\s,]+/).filter(Boolean) : [];
       const allNums = numTokens.length > 0 && numTokens.every((t) => /^\d+$/.test(t));
       const selectedNums = allNums ? new Set(numTokens.map((t) => parseInt(t, 10))) : null;
@@ -8671,11 +8708,11 @@
       });
     }
     lines.push(
-      "─── Usage (supports meta/altmeta & vim c/a/s/m modifiers) ───",
-      "  <space>key rebind altmeta-s meta-s  : Move built-in shortcut to new key",
-      "  <space>key add a-s-r a-space        : Duplicate shortcut onto another key",
-      "  <space>key remove <key | # # ...>   : Disable shortcut or remove override #",
-      "  <space>key reset                    : Restore all built-in defaults"
+      "─── Usage (aliases: kb = keybind, ukb = unkeybind) ───",
+      "  <space>keybind rebind altmeta-s meta-s : Move built-in shortcut to new key",
+      "  <space>keybind add a-s-r a-space       : Duplicate shortcut onto another key",
+      "  <space>unkeybind <key | # # ...>       : Disable shortcut or remove override #",
+      "  <space>keybind reset                   : Restore all built-in defaults"
     );
     return lines;
   }
@@ -8700,17 +8737,19 @@
     const isCmdMode = helpCommandMode || STATE.helpFilter.startsWith(" ");
     const rawCmdText = helpCommandMode ? STATE.helpFilter : STATE.helpFilter.slice(1);
     const cmdQuery = rawCmdText.trim().toLowerCase();
+    const trimmedCmd = rawCmdText.trimStart();
     const isDebugCmd = isCmdMode && cmdQuery === "debug";
-    const isKeyCmd = isCmdMode && (cmdQuery === "key" || /^key\s/i.test(rawCmdText.trimStart()));
-    const isMetaCmd = isCmdMode && (cmdQuery === "meta" || /^meta\s/i.test(rawCmdText.trimStart()));
-    const keyRest = isKeyCmd ? rawCmdText.trimStart().replace(/^key\s*/i, "") : "";
+    const isUnkeybindCmd = isCmdMode && (cmdQuery === "unkeybind" || cmdQuery === "ukb" || /^(?:unkeybind|ukb)\s/i.test(trimmedCmd));
+    const isKeyCmd = isCmdMode && (isUnkeybindCmd || cmdQuery === "keybind" || cmdQuery === "kb" || /^(?:keybind|kb)\s/i.test(trimmedCmd));
+    const isMetaCmd = isCmdMode && (cmdQuery === "meta" || /^meta\s/i.test(trimmedCmd));
+    const keyRest = isKeyCmd ? trimmedCmd.replace(/^(?:keybind|kb|unkeybind|ukb)\s*/i, "") : "";
     const allLines = activeHelpLines();
     const matched = isCmdMode ? [] : filterHelpLines(STATE.helpFilter);
     const matchedCmds = isCmdMode ? filterHelpPaletteCommands(cmdQuery) : [];
     const hasFilter = STATE.helpFilter.trim().length > 0;
     const wmTitle = STATE.wmMode === "herbstluftwm" ? "herbstluftwm" : "NotionWM";
-    const header = isDebugCmd ? `─── ${wmTitle} Startup Debug (Press Enter to copy to clipboard) ───` : isKeyCmd ? `─── ${wmTitle} Key Overrides (<space>key rebind|add|remove|reset) ───` : isMetaCmd ? `─── ${wmTitle} Modifier Remap (<space>meta <mods> [altmetaMods]) ───` : isCmdMode ? `─── ${wmTitle} Commands (<space>cmd) ───` : hasFilter ? `─── ${wmTitle} Keybindings │ Filter: "${STATE.helpFilter.trim()}" (${matched.length}/${allLines.length}) ───` : `─── ${wmTitle} Keybindings (META = ${META_LABEL}, ALTMETA = ${ALTMETA_LABEL}) ───`;
-    const body = isDebugCmd ? (STATE.startupDebugLog || "(No startup debug log captured yet)").split("\n") : isKeyCmd ? buildKeyOverridesHelpLines(keyRest) : isMetaCmd ? buildMetaHelpLines() : isCmdMode ? matchedCmds.length > 0 ? matchedCmds.map((c) => `  <space>${c.name}`.padEnd(18, " ") + `: ${c.desc}`) : [`  (No command matching "${cmdQuery}")`] : matched.length > 0 ? matched : [`  (No matching keybindings for "${STATE.helpFilter.trim()}")`];
+    const header = isDebugCmd ? `─── ${wmTitle} Startup Debug (Press Enter to copy to clipboard) ───` : isKeyCmd ? `─── ${wmTitle} Key Overrides (<space>keybind|kb | <space>unkeybind|ukb) ───` : isMetaCmd ? `─── ${wmTitle} Modifier Remap (<space>meta <mods> [altmetaMods]) ───` : isCmdMode ? `─── ${wmTitle} Commands (<space>cmd) ───` : hasFilter ? `─── ${wmTitle} Keybindings │ Filter: "${STATE.helpFilter.trim()}" (${matched.length}/${allLines.length}) ───` : `─── ${wmTitle} Keybindings (META = ${META_LABEL}, ALTMETA = ${ALTMETA_LABEL}) ───`;
+    const body = isDebugCmd ? (STATE.startupDebugLog || "(No startup debug log captured yet)").split("\n") : isKeyCmd ? buildKeyOverridesHelpLines(keyRest, isUnkeybindCmd) : isMetaCmd ? buildMetaHelpLines() : isCmdMode ? matchedCmds.length > 0 ? matchedCmds.map((c) => `  <space>${c.name}`.padEnd(18, " ") + `: ${c.desc}`) : [`  (No command matching "${cmdQuery}")`] : matched.length > 0 ? matched : [`  (No matching keybindings for "${STATE.helpFilter.trim()}")`];
     const footer = isDebugCmd ? "─── Press Enter to copy debug log to clipboard  │  Esc: close ───" : isKeyCmd ? "─── Press Enter to apply key override (persists automatically)  │  Esc: close ───" : isMetaCmd ? "─── Press Enter to remap META/ALTMETA (persists automatically)  │  Esc: close ───" : isCmdMode ? "─── Type command + Enter to run  │  Esc: close ───" : STATE.helpSearching ? "─── Type to filter  │  Leading Space for commands  │  Enter: keep  │  Esc: close ───" : "─── Press / or ? to filter  │  Space for commands  │  Esc: close ───";
     const text = [header].concat(body, [footer]).join("\n");
     if (!STATE.helpModal) {
@@ -8782,7 +8821,7 @@
     m.animationDuration = 0;
     m.hasShadow = true;
     m.isInput = true;
-    m.inputPlaceholder = asCommandMode ? "Command (key, meta, reset, debug, re, quit, rl, rv, rf, r)... [Enter: run, Esc: close]" : "Filter help, or start with Space for commands (key, meta, reset, debug, re, quit, rl, rv, rf, r)...";
+    m.inputPlaceholder = asCommandMode ? "Command (keybind/kb, unkeybind/ukb, meta, reset, debug, re, quit, rl, rv, rf, r)..." : "Filter help, or start with Space for commands (keybind/kb, unkeybind/ukb, meta, reset, ...)";
     if (!asCommandMode && STATE.helpFilter) {
       m.text = STATE.helpFilter;
     }
@@ -8795,8 +8834,15 @@
       const rawVal = String(value || "");
       if (helpCommandMode || rawVal.startsWith(" ")) {
         const cmdQuery = (helpCommandMode ? rawVal : rawVal.slice(1)).trim();
-        if (/^key\s+/i.test(cmdQuery)) {
-          const keyArgs = cmdQuery.replace(/^key\s+/i, "");
+        if (/^(?:keybind|kb)\s+/i.test(cmdQuery)) {
+          const keyArgs = cmdQuery.replace(/^(?:keybind|kb)\s+/i, "");
+          closeHelpOverlay();
+          const res = applyKeyOverrideCommand(keyArgs);
+          notifyToast(res.ok ? `⌨ ${res.message}` : `⚠ ${res.message}`, 1.8);
+          return;
+        }
+        if (/^(?:unkeybind|ukb)\s+/i.test(cmdQuery)) {
+          const keyArgs = "remove " + cmdQuery.replace(/^(?:unkeybind|ukb)\s+/i, "");
           closeHelpOverlay();
           const res = applyKeyOverrideCommand(keyArgs);
           notifyToast(res.ok ? `⌨ ${res.message}` : `⚠ ${res.message}`, 1.8);
@@ -9697,7 +9743,7 @@ ${pct}${padLine}`;
     if (parts.length === 0) {
       return {
         ok: false,
-        message: "Usage: key rebind <old> <new> | add <src> <new> | remove <key|#> | reset"
+        message: "Usage: keybind rebind <old> <new> | add <src> <new> | remove <key|#> | reset"
       };
     }
     const op = parts[0].toLowerCase();
@@ -9714,7 +9760,7 @@ ${pct}${padLine}`;
     if (op === "remove" || op === "rm" || op === "del" || op === "delete") {
       const rmTokens = parts.slice(1).join(" ").split(/[\s,]+/).filter(Boolean);
       if (rmTokens.length === 0) {
-        return { ok: false, message: "Usage: key remove <key> or key remove <1 2 ...>" };
+        return { ok: false, message: "Usage: unkeybind <key> or unkeybind <1 2 ...>" };
       }
       if (rmTokens.every((t) => /^\d+$/.test(t))) {
         const nums = new Set(rmTokens.map((t) => parseInt(t, 10)));
@@ -9764,7 +9810,7 @@ ${pct}${padLine}`;
     }
     if (op === "rebind" || op === "add") {
       if (parts.length < 3) {
-        return { ok: false, message: `Usage: key ${op} <srcKey> <newKey>` };
+        return { ok: false, message: `Usage: keybind ${op} <srcKey> <newKey>` };
       }
       const fromRaw = parts[1];
       const toRaw = parts[2];

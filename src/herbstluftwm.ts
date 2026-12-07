@@ -660,11 +660,30 @@ function hlwmFocusFromFloating(dir: CardinalDirection): boolean {
   if (best) {
     recordWindowFocus(fl.hash);
     recordWindowFocus(best.hash);
-    setEventGuard(180);
+    // Sync workspace activeFrameId / activeTab so subsequent applyLayout or focus assert
+    // does not snap focus back to the previous window (e.g. Ghostty tab 1 in a floating VM).
+    const loc = findWindowLocation(best.hash);
+    if (loc && loc.type === 'workspace') {
+      loc.workspace.activeFrameId = loc.frame.id;
+      loc.frame.activeTab = loc.tabIndex;
+      normalizeFrameTabsAndScroll(loc.frame);
+    } else if (loc && loc.type === 'scratchpad') {
+      loc.screenState.scratchpad.activeFrameId = loc.frame.id;
+      loc.frame.activeTab = loc.tabIndex;
+      normalizeFrameTabsAndScroll(loc.frame);
+    }
+    setEventGuard(220);
     try {
+      const app = best.win.app();
+      const activeApp = App.focused();
+      if (app && (!activeApp || activeApp.processIdentifier() !== app.processIdentifier())) {
+        app.activate();
+      }
       best.win.focus();
       best.win.raise();
     } catch (e) {}
+    renderPersistentHUD(fl.screen);
+    renderFrameTabBars(fl.screen);
     return true;
   }
   return false;

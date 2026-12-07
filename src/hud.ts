@@ -193,19 +193,13 @@ export function renderPersistentHUD(screen?: Screen): void {
   if (ws.floating) modeBadges.push('☁ FLOAT-WS');
   if (sp.visible && sp.focused ? sp.zoomed : ws.zoomed) modeBadges.push('⤢ ZOOM');
   if (sp.visible) modeBadges.push(sp.focused ? '▣ SCRATCH*' : '▢ SCRATCH');
-  for (const vm of ss.virtualMonitors) {
-    const vmWsName = ss.workspaces[vm.wsIndex]?.name || `WS ${vm.wsIndex + 1}`;
-    const pin = vm.pinned ? '📌' : '';
+  if (focusedVm && (!sp.visible || !sp.focused)) {
+    const pin = focusedVm.pinned ? '📌' : '';
     const tagBind =
-      vm.boundWsIndex !== undefined && vm.boundWsIndex !== null ? `@W${vm.boundWsIndex + 1}` : '';
-    const isActiveHere = isVirtualMonitorActiveForCurrentWs(vm, ss);
-    if (!isActiveHere) {
-      modeBadges.push(`▫ ${pin}${vm.name}${tagBind}`);
-    } else if (focusedVm && focusedVm.id === vm.id && (!sp.visible || !sp.focused)) {
-      modeBadges.push(`▣ ${pin}${vm.name}${tagBind}*(${vmWsName})`);
-    } else {
-      modeBadges.push(`▢ ${pin}${vm.name}${tagBind}(${vmWsName})`);
-    }
+      focusedVm.boundWsIndex !== undefined && focusedVm.boundWsIndex !== null
+        ? `@W${focusedVm.boundWsIndex + 1}`
+        : '';
+    modeBadges.push(`▣ ${pin}${focusedVm.name}${tagBind}`);
   }
   if (STATE.tagged.size > 0) modeBadges.push(`🏷 ${STATE.tagged.size}`);
   if (STATE.shaded.size > 0) modeBadges.push(`▬ ${STATE.shaded.size}`);

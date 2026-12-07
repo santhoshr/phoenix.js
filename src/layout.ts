@@ -22,10 +22,32 @@ import {
   normalizeFrameTabsAndScroll,
   rectAlmostEqual,
 } from './tree';
-import type { ApplyFrameOptions, ApplyLayoutOptions, FrameNode, LayoutNode, WorkspaceState } from './types/wm';
+import type { ApplyFrameOptions, ApplyLayoutOptions, FrameNode, LayoutNode, WindowMeta, WorkspaceState } from './types/wm';
 
 let pendingFocusAssertTimer: number | null = null;
 let pendingFocusAssertHash: number | null = null;
+
+/**
+ * For apps using macOS native tabs (NSWindowTabGroup, e.g. Ghostty/Finder/Safari),
+ * calling focus() on a stale inactive tab handle flips the app back to that old tab!
+ * Refresh `meta.win` to `app.mainWindow()` whenever it shares the same frame.
+ */
+function refreshActiveNativeTabHandle(meta: WindowMeta): Window {
+  let win = meta.win;
+  try {
+    const app = win.app();
+    const mainWin = app ? app.mainWindow() : null;
+    if (mainWin && Number(mainWin.hash()) !== Number(win.hash())) {
+      const wf = win.frame();
+      const mf = mainWin.frame();
+      if (wf && mf && rectAlmostEqual(wf, mf, 12)) {
+        meta.win = mainWin;
+        win = mainWin;
+      }
+    }
+  } catch (e) {}
+  return win;
+}
 
 function focusWindowReliably(win: Window): void {
   try {
@@ -528,9 +550,12 @@ function layoutWorkspaceInBounds(
       ws.zoomed = false;
     }
 
+    const activePidPre = activeWinHash !== null && STATE.windows[activeWinHash] ? STATE.windows[activeWinHash].pid : null;
+
     const placeFloatingWsWin = (h: number, isActive: boolean) => {
       const meta = STATE.windows[h];
       if (!meta || !meta.win) return;
+      const win = refreshActiveNativeTabHandle(meta);
       const wasParked = unparkWindow(h);
       if (!meta.floatRect) {
         const off = (cascadeIdx * 28) % 140;
@@ -542,7 +567,7 @@ function layoutWorkspaceInBounds(
         };
       } else if (!wasParked && !opts.forceResize) {
         try {
-          const live = meta.win.frame();
+          const live = win.frame();
           if (live && live.width >= 100 && live.height >= 60) {
             meta.floatRect = { ...live };
           }
@@ -558,24 +583,26 @@ function layoutWorkspaceInBounds(
         !rectAlmostEqual(meta.lastAppliedRect, targetRect, 3);
       if (needsMove) {
         try {
-          meta.win.setFrame(targetRect);
+          win.setFrame(targetRect);
           meta.lastAppliedRect = { ...targetRect };
         } catch (e) {}
       }
       if (isActive && shouldFocusWs) {
         recordWindowFocus(h);
-        try {
-          meta.win.focus();
-          meta.win.raise();
-        } catch (e) {}
+        focusWindowReliably(win);
       } else if (bringLayerToFront) {
-        try {
-          meta.win.focus();
-          meta.win.raise();
-        } catch (e) {}
+        // Bring every app in the floating VM above underlying Physical windows via app.activate(),
+        // skipping same-PID sibling handles so native tabs (e.g. Ghostty) are never flipped.
+        if (!activePidPre || meta.pid !== activePidPre) {
+          focusWindowReliably(win);
+        } else {
+          try {
+            win.raise();
+          } catch (e) {}
+        }
       } else if (isActive && opts.raiseActive) {
         try {
-          meta.win.raise();
+          win.raise();
         } catch (e) {}
       }
     };
