@@ -459,6 +459,7 @@ export function saveCurrentLayout(): boolean {
       bundleId: kb.bundleId,
       title: kb.title,
       winHash: null,
+      matchClass: Boolean(kb.matchClass),
     })),
   };
 
@@ -523,6 +524,7 @@ export function restoreSavedVirtualMonitors(): boolean {
         bundleId: typeof kb.bundleId === 'string' ? kb.bundleId : null,
         title: typeof kb.title === 'string' ? kb.title : '',
         winHash: null,
+        matchClass: Boolean(kb.matchClass),
       }));
     syncWindowKeybindings(false);
   }
@@ -592,6 +594,7 @@ export function restoreSavedLayout(silent?: boolean): boolean {
         bundleId: typeof kb.bundleId === 'string' ? kb.bundleId : null,
         title: typeof kb.title === 'string' ? kb.title : '',
         winHash: null,
+        matchClass: Boolean(kb.matchClass),
       }));
     syncWindowKeybindings(false);
   }

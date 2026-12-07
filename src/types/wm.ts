@@ -76,6 +76,7 @@ export interface WindowKeybind {
   bundleId: string | null;
   title: string;
   winHash: number | null;
+  matchClass?: boolean;
 }
 
 export interface VirtualMonitor {
