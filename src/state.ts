@@ -107,6 +107,7 @@ export const STATE: WMState = {
   rulesAutoApply: true,
   ruleAppliedSnapshots: {},
   wsRuleAppliedSnapshots: {},
+  pendingSpawnOnTag: null,
   keyOverrides: [],
   commandHistory: [],
   lastActionLabel: '',

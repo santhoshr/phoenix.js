@@ -1,5 +1,6 @@
 import { renderFrameTabBars, renderPersistentHUD } from './hud';
 import { applyLayout } from './layout';
+import { syncManagedHotkeysRegistration } from './modes';
 import { applyAllWorkspaceRulesAcrossScreens, applyRulesToNewWindow } from './rules';
 import {
   STATE,
@@ -236,6 +237,33 @@ export function routeWindowToActiveSplit(win: Window | null | undefined, options
     return false;
   }
 
+  // One-shot exec_on_tag routing: send the next newly opened window to the armed workspace
+  if (!existingLoc && STATE.pendingSpawnOnTag) {
+    const pending = STATE.pendingSpawnOnTag;
+    STATE.pendingSpawnOnTag = null;
+    if (Date.now() <= pending.expiresAt) {
+      const scrSpawn = win.screen() || currentScreen();
+      const ssSpawn = getScreenState(scrSpawn);
+      const targetWs = ssSpawn && ssSpawn.workspaces[pending.wsIndex];
+      if (scrSpawn && targetWs) {
+        const destFrame =
+          findFrameById(targetWs.root, targetWs.activeFrameId) || getLeafFrames(targetWs.root)[0];
+        if (destFrame) {
+          attachWindowToFrame(win, destFrame);
+          targetWs.activeFrameId = destFrame.id;
+          STATE.armedEmptyFrame = null;
+          applyLayout(scrSpawn, {
+            forceResize: true,
+            raiseAll: true,
+            raiseActive: ssSpawn.activeWsIndex === targetWs.index,
+            focusActive: ssSpawn.activeWsIndex === targetWs.index,
+          });
+          return true;
+        }
+      }
+    }
+  }
+
   // Auto-apply declarative window rules to newly opened windows when enabled
   if (!existingLoc && STATE.rulesAutoApply && STATE.windowRules.length > 0) {
     const ruleOutcome = applyRulesToNewWindow(win, h);
@@ -441,7 +469,11 @@ export function registerEvents(): void {
   });
 
   Event.on('appDidActivate', (app: App) => {
-    if (STATE.wmPaused || isEventGuarded() || !app) return;
+    if (STATE.wmPaused || !app) return;
+    if (STATE.windowRules.some((r) => r.actions.keysInactive !== undefined)) {
+      syncManagedHotkeysRegistration();
+    }
+    if (isEventGuarded()) return;
     const ctx = getActiveTreeContext();
     const isExplicitlyArmed = Boolean(
       STATE.armedEmptyFrame && STATE.armedEmptyFrame.frameId === ctx.activeFrameId
@@ -593,7 +625,11 @@ export function registerEvents(): void {
   });
 
   Event.on('windowDidFocus', (win: Window) => {
-    if (STATE.wmPaused || isEventGuarded() || !win) return;
+    if (STATE.wmPaused || !win) return;
+    if (STATE.windowRules.some((r) => r.actions.keysInactive !== undefined)) {
+      syncManagedHotkeysRegistration();
+    }
+    if (isEventGuarded()) return;
     if (!isManageableWindow(win, false)) return;
 
     // If user switched native macOS tabs (e.g. Cmd+1..9 in Ghostty/Finder), update the existing

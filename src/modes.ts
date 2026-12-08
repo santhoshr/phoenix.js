@@ -13,6 +13,7 @@ import {
 import { buildAsciiSplitMap, notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
 import { applyLayout } from './layout';
 import { closeHelpOverlay, syncWindowKeybindings } from './prompts';
+import { getActiveKeysInactiveForFocusedWindow } from './rules';
 import {
   STATE,
   currentScreen,
@@ -72,9 +73,15 @@ export function syncManagedHotkeysRegistration(): void {
   if (isPausedOrPassthrough && STATE.helpOpen) {
     closeHelpOverlay();
   }
+  const inactiveForApp = !shouldDisable ? getActiveKeysInactiveForFocusedWindow() : false;
   for (const kh of STATE.managedKeys) {
     try {
-      if (shouldDisable) {
+      const spec = (kh as Key & { __spec?: string }).__spec || '';
+      const disableThis =
+        shouldDisable ||
+        inactiveForApp === 'all' ||
+        (inactiveForApp instanceof Set && Boolean(spec) && inactiveForApp.has(spec));
+      if (disableThis) {
         kh.disable();
       } else {
         kh.enable();

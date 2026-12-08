@@ -117,6 +117,7 @@ export interface WindowRuleActions {
   switchtag?: boolean;
   manage?: boolean;
   once?: boolean;
+  keysInactive?: boolean | string[];
 }
 
 export interface WindowRule {
@@ -487,6 +488,7 @@ export interface WMState {
   rulesAutoApply: boolean;
   ruleAppliedSnapshots: Record<number, WindowRuleSnapshot>;
   wsRuleAppliedSnapshots: Record<string, WorkspaceRuleSnapshot>;
+  pendingSpawnOnTag: { wsIndex: number; expiresAt: number } | null;
   keyOverrides: KeyOverrideEntry[];
   commandHistory: string[];
   lastActionLabel: string;

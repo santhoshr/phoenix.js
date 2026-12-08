@@ -114,6 +114,14 @@ function sanitizeWindowRules(raw: unknown): WindowRule[] {
     if (typeof r.actions.switchtag === 'boolean') actions.switchtag = r.actions.switchtag;
     if (typeof r.actions.manage === 'boolean') actions.manage = r.actions.manage;
     if (typeof r.actions.once === 'boolean') actions.once = r.actions.once;
+    if (typeof r.actions.keysInactive === 'boolean') {
+      actions.keysInactive = r.actions.keysInactive;
+    } else if (Array.isArray(r.actions.keysInactive)) {
+      const cleanedKeys = r.actions.keysInactive.filter(
+        (k: unknown): k is string => typeof k === 'string' && k.trim().length > 0
+      );
+      if (cleanedKeys.length > 0) actions.keysInactive = cleanedKeys;
+    }
 
     if (Object.keys(actions).length === 0) continue;
     out.push({

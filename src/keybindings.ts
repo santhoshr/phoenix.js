@@ -100,6 +100,7 @@ import {
   applyRulesToOpenWindows,
   applyWorkspaceRulesForScratchpad,
   applyWorkspaceRulesForWorkspace,
+  execOnTagCommand,
   executeRuleCommand,
   executeUnruleCommand,
   setRulesAutoApply,
@@ -289,6 +290,7 @@ export function bindKey(
     if (STATE.wmPaused || STATE.hotkeysPassthrough || STATE.promptModal || STATE.helpSearchModal) return;
     callback();
   });
+  (kh as Key & { __spec?: string }).__spec = spec;
   STATE.managedKeys.push(kh);
 }
 
@@ -1565,6 +1567,20 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     },
   },
   {
+    name: 'exec_on_tag',
+    options: '<ws> <app_or_cmd>',
+    defaultKeys: 'none',
+    desc: 'One-shot spawn an app or shell command directly onto target workspace <ws>',
+    resolve: (arg) => {
+      const a = (arg || '').trim();
+      if (!a || !/\s/.test(a)) return null;
+      return () => {
+        const res = execOnTagCommand(a);
+        notifyToast(res.ok ? `🚀 ${res.message}` : `⚠ ${res.message}`, 1.6);
+      };
+    },
+  },
+  {
     name: 'hud',
     defaultKeys: 'ALTMETA+U',
     desc: 'Toggle persistent corner Desktop Splits HUD',
@@ -1915,6 +1931,7 @@ export function registerModeKeybindings(): void {
         renderPersistentHUD();
       }
     });
+    (kh as Key & { __spec?: string }).__spec = def.spec;
     STATE.managedKeys.push(kh);
   }
 

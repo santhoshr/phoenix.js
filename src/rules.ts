@@ -12,6 +12,7 @@ import {
 } from './state';
 import { findFrameById, getLeafFrames, normalizeFrameTabsAndScroll } from './tree';
 import { saveUserPrefs } from './userPrefs';
+import { parseVimKeySpec } from './virtualMonitors';
 import {
   attachWindowToFrame,
   detachWindowEverywhere,
@@ -73,6 +74,7 @@ export const ALL_RULE_ACTION_KEYS: RuleActionKey[] = [
   'switchtag',
   'manage',
   'once',
+  'keysInactive',
 ];
 
 export const RULE_ACTION_CLI_NAMES: Record<RuleActionKey, string> = {
@@ -93,6 +95,7 @@ export const RULE_ACTION_CLI_NAMES: Record<RuleActionKey, string> = {
   switchtag: 'switchtag',
   manage: 'manage',
   once: 'once',
+  keysInactive: 'keys_inactive',
 };
 
 const ACTION_KEY_ALIASES: Record<string, RuleActionKey> = {
@@ -125,6 +128,9 @@ const ACTION_KEY_ALIASES: Record<string, RuleActionKey> = {
   switchtag: 'switchtag',
   manage: 'manage',
   once: 'once',
+  keys_inactive: 'keysInactive',
+  keysinactive: 'keysInactive',
+  passthrough: 'keysInactive',
 };
 
 const MATCH_KEYWORD_MAP: Record<string, keyof WindowRuleMatch> = {
@@ -326,6 +332,13 @@ export function formatRuleActions(actions: WindowRuleActions): string {
   if (actions.switchtag !== undefined) parts.push(`switchtag=${actions.switchtag ? 'on' : 'off'}`);
   if (actions.manage !== undefined) parts.push(`manage=${actions.manage ? 'on' : 'off'}`);
   if (actions.once !== undefined) parts.push(`once=${actions.once ? 'on' : 'off'}`);
+  if (actions.keysInactive !== undefined) {
+    if (Array.isArray(actions.keysInactive)) {
+      parts.push(`keys_inactive=${actions.keysInactive.join(',')}`);
+    } else {
+      parts.push(`keys_inactive=${actions.keysInactive ? 'on' : 'off'}`);
+    }
+  }
   return parts.join(' ');
 }
 
@@ -575,6 +588,37 @@ export function parseRuleArgs(rawArgs: string, curInfo?: CurrentWindowInfo): Par
           };
         }
         actions[actKey] = vRaw.toLowerCase();
+      } else if (actKey === 'keysInactive') {
+        const b = parseBoolVal(vRaw);
+        if (b !== null) {
+          actions.keysInactive = b;
+        } else {
+          const rawSpecs = vRaw.split(',').map((s) => s.trim()).filter(Boolean);
+          const parsedSpecs: string[] = [];
+          for (const rs of rawSpecs) {
+            const p = parseVimKeySpec(rs);
+            if (!p) {
+              return {
+                ok: false,
+                match,
+                actions,
+                defaultedToCurrentClass: false,
+                error: `Invalid key spec "${rs}" in keys_inactive (use on, off, or comma-separated specs like a-h,a-j)`,
+              };
+            }
+            parsedSpecs.push(p.spec);
+          }
+          if (parsedSpecs.length === 0) {
+            return {
+              ok: false,
+              match,
+              actions,
+              defaultedToCurrentClass: false,
+              error: 'keys_inactive requires on, off, or key specs (e.g. a-h,a-j)',
+            };
+          }
+          actions.keysInactive = parsedSpecs;
+        }
       } else if (actKey === 'floatplacement') {
         const pv = vRaw.toLowerCase();
         if (pv !== 'center' && pv !== 'none') {
@@ -2370,6 +2414,110 @@ export function setRulesAutoApply(mode?: string): RuleCommandResult {
   return {
     ok: true,
     message: `Rule auto-apply: ${STATE.rulesAutoApply ? 'ON (new windows match rules automatically)' : 'OFF (manual apply only)'}`,
+  };
+}
+
+/**
+ * Evaluates `keys_inactive` rules for the currently focused window.
+ * Returns:
+ *  - 'all'       : disable all managed WM hotkeys while this app/window is focused
+ *  - Set<string> : disable only these canonical key specs while this app/window is focused
+ *  - false       : all managed hotkeys remain active
+ */
+export function getActiveKeysInactiveForFocusedWindow(): false | 'all' | Set<string> {
+  if (STATE.windowRules.length === 0) return false;
+  const rulesWithKi = STATE.windowRules.filter((r) => r.actions.keysInactive !== undefined);
+  if (rulesWithKi.length === 0) return false;
+
+  let fw: Window | undefined;
+  try {
+    fw = Window.focused();
+  } catch (e) {}
+  if (!fw) return false;
+
+  let appName = '';
+  let bundleId: string | null = null;
+  let title = '';
+  try {
+    const app = fw.app();
+    if (app) {
+      appName = app.name() || '';
+      bundleId = app.bundleIdentifier() || null;
+    }
+    title = safeWindowTitle(fw);
+  } catch (e) {}
+
+  const matched = rulesWithKi.filter((r) => doesRuleMatchInfo(r, { appName, bundleId, title }));
+  if (matched.length === 0) return false;
+
+  let disableAll = false;
+  const disabledSpecs = new Set<string>();
+  for (const r of matched) {
+    const ki = r.actions.keysInactive;
+    if (ki === true) {
+      disableAll = true;
+    } else if (ki === false) {
+      disableAll = false;
+      disabledSpecs.clear();
+    } else if (Array.isArray(ki)) {
+      for (const s of ki) {
+        const parsed = parseVimKeySpec(s);
+        disabledSpecs.add(parsed ? parsed.spec : s.toLowerCase());
+      }
+    }
+  }
+
+  if (disableAll) return 'all';
+  return disabledSpecs.size > 0 ? disabledSpecs : false;
+}
+
+/**
+ * One-shot `exec_on_tag <ws> <app_or_cmd>`:
+ * Arms a temporary 8-second spawn-on-tag target for `<ws>` and launches the app or shell command.
+ * The next newly opened window is routed directly into `<ws>` without permanently altering rules.
+ */
+export function execOnTagCommand(rawArgs: string): RuleCommandResult {
+  const trimmed = (rawArgs || '').trim();
+  const spaceIdx = trimmed.search(/\s/);
+  if (spaceIdx <= 0) {
+    return { ok: false, message: 'Usage: exec_on_tag <ws> <app_or_cmd> (e.g. exec_on_tag 2 Firefox)' };
+  }
+  const wsToken = trimmed.slice(0, spaceIdx).trim();
+  const cmdText = trimmed.slice(spaceIdx + 1).trim();
+  if (!cmdText) {
+    return { ok: false, message: 'Usage: exec_on_tag <ws> <app_or_cmd>' };
+  }
+
+  const scr = currentScreen();
+  const ss = getScreenState(scr);
+  if (!scr || !ss) return { ok: false, message: 'No active screen' };
+
+  const targetWs = resolveWorkspaceByTag(ss.workspaces, wsToken);
+  if (!targetWs) {
+    return { ok: false, message: `Workspace "${wsToken}" not found` };
+  }
+
+  STATE.pendingSpawnOnTag = {
+    wsIndex: targetWs.index,
+    expiresAt: Date.now() + 8000,
+  };
+
+  const looksLikeShellCmd = /[\/|;&><$`~]|\s-/.test(cmdText) || /^open\s+/i.test(cmdText);
+  try {
+    if (looksLikeShellCmd) {
+      Task.run('/bin/zsh', ['-lc', cmdText]);
+    } else {
+      const appName = cmdText.replace(/^["']|["']$/g, '');
+      Task.run('/usr/bin/open', ['-a', appName]);
+    }
+  } catch (e) {
+    STATE.pendingSpawnOnTag = null;
+    return { ok: false, message: `Failed to launch "${cmdText}"` };
+  }
+
+  return {
+    ok: true,
+    message: `Spawning "${cmdText}" → ${targetWs.name}`,
   };
 }
 

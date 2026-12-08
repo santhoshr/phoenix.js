@@ -2369,6 +2369,8 @@ function buildRulesTabCompletionCandidates(rawText: string, curInfo?: CurrentWin
       { key: 'switchtag', text: 'switchtag=on ' },
       { key: 'manage', text: 'manage=off ' },
       { key: 'once', text: 'once=on ' },
+      { key: 'keys_inactive', text: 'keys_inactive=on ' },
+      { key: 'keys_inactive', text: 'keys_inactive=off ' },
       { key: 'floatplacement', text: 'floatplacement=center ' },
     ];
     for (const a of attrSuggestions) {
@@ -3126,7 +3128,8 @@ function buildRulesPanelBodyLines(rawText: string): string[] {
     `  autoapply [on|off|toggle]         : Auto-apply rules on new windows/WS/startup (currently ${STATE.rulesAutoApply ? 'ON' : 'OFF'})`,
     '  clear                             : Remove all window & workspace rules',
     '  Win Attrs: tag=<ws> floating=on|off pseudotile=on|off pin=on|off scratchpad=on|off shade=on|off',
-    '             size[-f|-p][=<WxH|%>] pos[-f|-p][=<center|top-right|x,y>] geom focus/switchtag/manage/once',
+    '             size[-f|-p][=<WxH|%>] pos[-f|-p][=<center|top-right|x,y>] geom keys_inactive=on|off|<keys>',
+    '             focus/switchtag/manage/once (bare size/pos/geom captures live)',
     '  WS  Attrs: preset=<full|half|third|middle|3col> layout=<vertical|horizontal|max|grid> ratio=<10..90> floating=on|off'
   );
   return lines;
@@ -3352,6 +3355,7 @@ function openHelpSearchInput(asCommandMode = false, asRulesMode = false): void {
       if (res.handled) {
         recordCommandHistory(cmdQuery);
         closeHelpOverlay();
+        syncManagedHotkeysRegistration();
         notifyToast(res.ok ? `⚙ ${res.message}` : `⚠ ${res.message}`, 1.8);
         return;
       }

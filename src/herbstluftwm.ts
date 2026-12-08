@@ -9,6 +9,8 @@ import {
   currentScreen,
   getActiveTreeContext,
   getActiveWorkspace,
+  getEffectivePhysicalBounds,
+  getEffectiveVmBounds,
   getScreenState,
   isVirtualMonitorActiveForCurrentWs,
   nextNodeId,
@@ -762,6 +764,132 @@ function hlwmFocusFromFloating(dir: CardinalDirection): boolean {
   return false;
 }
 
+function tryFocusAdjacentMonitorInDirection(
+  ctx: ReturnType<typeof getActiveTreeContext>,
+  dir: CardinalDirection
+): boolean {
+  if (ctx.isScratchpad) return false;
+  type MonitorTarget = {
+    screen: Screen;
+    ss: NonNullable<ReturnType<typeof getScreenState>>;
+    vmId: string | null;
+    wsIndex: number;
+    bounds: Rectangle;
+    isCurrent: boolean;
+  };
+
+  const targets: MonitorTarget[] = [];
+  const curScreenId = ctx.screen.identifier();
+  const curVmId = ctx.virtualMonitor ? ctx.virtualMonitor.id : null;
+
+  for (const s of Screen.all()) {
+    const ss = getScreenState(s);
+    if (!ss) continue;
+    const svf = s.flippedVisibleFrame();
+    targets.push({
+      screen: s,
+      ss,
+      vmId: null,
+      wsIndex: ss.activeWsIndex,
+      bounds: getEffectivePhysicalBounds(ss, svf),
+      isCurrent: s.identifier() === curScreenId && curVmId === null,
+    });
+    for (const vm of ss.virtualMonitors) {
+      if (!isVirtualMonitorActiveForCurrentWs(vm, ss)) continue;
+      targets.push({
+        screen: s,
+        ss,
+        vmId: vm.id,
+        wsIndex: vm.wsIndex,
+        bounds: getEffectiveVmBounds(ss, vm, svf),
+        isCurrent: s.identifier() === curScreenId && curVmId === vm.id,
+      });
+    }
+  }
+
+  if (targets.length <= 1) return false;
+
+  const cur = ctx.bounds;
+  const curCx = cur.x + cur.width / 2;
+  const curCy = cur.y + cur.height / 2;
+
+  let best: { target: MonitorTarget; score: number } | null = null;
+  for (const t of targets) {
+    if (t.isCurrent) continue;
+    const b = t.bounds;
+    const cx = b.x + b.width / 2;
+    const cy = b.y + b.height / 2;
+
+    let primary = -1;
+    let secondary = 0;
+    if (dir === 'right') {
+      if (cx <= curCx + 8) continue;
+      primary = Math.max(0, b.x - (cur.x + cur.width)) + (cx - curCx) * 0.2;
+      secondary = Math.abs(cy - curCy);
+    } else if (dir === 'left') {
+      if (cx >= curCx - 8) continue;
+      primary = Math.max(0, cur.x - (b.x + b.width)) + (curCx - cx) * 0.2;
+      secondary = Math.abs(cy - curCy);
+    } else if (dir === 'down') {
+      if (cy <= curCy + 8) continue;
+      primary = Math.max(0, b.y - (cur.y + cur.height)) + (cy - curCy) * 0.2;
+      secondary = Math.abs(cx - curCx);
+    } else {
+      if (cy >= curCy - 8) continue;
+      primary = Math.max(0, cur.y - (b.y + b.height)) + (curCy - cy) * 0.2;
+      secondary = Math.abs(cx - curCx);
+    }
+
+    const score = primary + secondary * 1.5;
+    if (!best || score < best.score) {
+      best = { target: t, score };
+    }
+  }
+
+  if (!best) return false;
+  const dest = best.target;
+  const destWs = dest.ss.workspaces[dest.wsIndex];
+  if (!destWs) return false;
+
+  dest.ss.scratchpad.focused = false;
+  dest.ss.activeVirtualMonitorId = dest.vmId;
+  if (dest.vmId) dest.ss.lastVirtualMonitorId = dest.vmId;
+
+  // Land on the opposite border frame of the destination monitor so directional walking feels seamless
+  const oppositeDir: CardinalDirection =
+    dir === 'left' ? 'right' : dir === 'right' ? 'left' : dir === 'up' ? 'down' : 'up';
+  const destFrames = getLeafFrames(destWs.root);
+  if (destFrames.length > 0) {
+    const destRects = computeFrameRects(destWs.root, dest.bounds, CONFIG.GAP);
+    let edgeFrame = destFrames[0];
+    let bestMetric = oppositeDir === 'left' || oppositeDir === 'up' ? Infinity : -Infinity;
+    for (const f of destFrames) {
+      const r = destRects[f.id];
+      if (!r) continue;
+      const metric =
+        oppositeDir === 'left'
+          ? r.x
+          : oppositeDir === 'right'
+          ? r.x + r.width
+          : oppositeDir === 'up'
+          ? r.y
+          : r.y + r.height;
+      const isBetter =
+        oppositeDir === 'left' || oppositeDir === 'up' ? metric < bestMetric : metric > bestMetric;
+      if (isBetter) {
+        bestMetric = metric;
+        edgeFrame = f;
+      }
+    }
+    destWs.activeFrameId = edgeFrame.id;
+    normalizeFrameTabsAndScroll(edgeFrame);
+  }
+
+  STATE.armedEmptyFrame = null;
+  applyLayout(dest.screen, { forceResize: false, raiseAll: false, raiseActive: true, focusActive: true });
+  return true;
+}
+
 /**
  * herbstluftwm directional `focus left|down|up|right`.
  */
@@ -784,7 +912,11 @@ export function hlwmFocusDirection(dir: CardinalDirection): void {
   const frames = getLeafFrames(ctx.root);
   const rects = computeFrameRects(ctx.root, ctx.bounds, CONFIG.GAP);
   const neighbor = findNeighborFrameInDirection(frames, rects, frame.id, dir);
-  if (!neighbor) return;
+  if (!neighbor) {
+    // 3. Cross-monitor directional fallback: jump to adjacent Physical / Virtual Monitor
+    tryFocusAdjacentMonitorInDirection(ctx, dir);
+    return;
+  }
 
   clearContextZoom(ctx);
 
