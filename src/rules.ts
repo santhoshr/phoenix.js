@@ -1,3 +1,4 @@
+import { CONFIG } from './config';
 import { applyLayout } from './layout';
 import {
   STATE,
@@ -37,6 +38,7 @@ export interface CurrentWindowInfo {
   locLabel: string;
   stateLabel: string;
   frameLabel: string;
+  liveFrame: Rectangle | null;
 }
 
 export interface RuleCommandResult {
@@ -50,6 +52,12 @@ export const ALL_RULE_ACTION_KEYS: RuleActionKey[] = [
   'tag',
   'floating',
   'pseudotile',
+  'size',
+  'sizeF',
+  'sizeP',
+  'pos',
+  'posF',
+  'posP',
   'floatplacement',
   'pin',
   'scratchpad',
@@ -60,6 +68,26 @@ export const ALL_RULE_ACTION_KEYS: RuleActionKey[] = [
   'once',
 ];
 
+export const RULE_ACTION_CLI_NAMES: Record<RuleActionKey, string> = {
+  tag: 'tag',
+  floating: 'floating',
+  pseudotile: 'pseudotile',
+  size: 'size',
+  sizeF: 'size-f',
+  sizeP: 'size-p',
+  pos: 'pos',
+  posF: 'pos-f',
+  posP: 'pos-p',
+  floatplacement: 'floatplacement',
+  pin: 'pin',
+  scratchpad: 'scratchpad',
+  shade: 'shade',
+  focus: 'focus',
+  switchtag: 'switchtag',
+  manage: 'manage',
+  once: 'once',
+};
+
 const ACTION_KEY_ALIASES: Record<string, RuleActionKey> = {
   tag: 'tag',
   ws: 'tag',
@@ -68,6 +96,17 @@ const ACTION_KEY_ALIASES: Record<string, RuleActionKey> = {
   float: 'floating',
   pseudotile: 'pseudotile',
   pseudo: 'pseudotile',
+  size: 'size',
+  'size-f': 'sizeF',
+  sizef: 'sizeF',
+  'size-p': 'sizeP',
+  sizep: 'sizeP',
+  pos: 'pos',
+  position: 'pos',
+  'pos-f': 'posF',
+  posf: 'posF',
+  'pos-p': 'posP',
+  posp: 'posP',
   floatplacement: 'floatplacement',
   placement: 'floatplacement',
   pin: 'pin',
@@ -129,6 +168,7 @@ export function getCurrentWindowInfo(explicitWin?: Window | null): CurrentWindow
       locLabel: 'none',
       stateLabel: 'none',
       frameLabel: 'none',
+      liveFrame: null,
     };
   }
 
@@ -138,6 +178,7 @@ export function getCurrentWindowInfo(explicitWin?: Window | null): CurrentWindow
   let title = '';
   let pid: number | null = null;
   let frameLabel = 'unknown';
+  let liveFrame: Rectangle | null = null;
 
   try {
     hash = Number(win.hash()) || null;
@@ -168,7 +209,8 @@ export function getCurrentWindowInfo(explicitWin?: Window | null): CurrentWindow
   try {
     const f = win.frame();
     if (f) {
-      frameLabel = `${Math.round(f.x)},${Math.round(f.y)} ${Math.round(f.width)}x${Math.round(f.height)}`;
+      liveFrame = { x: Math.round(f.x), y: Math.round(f.y), width: Math.round(f.width), height: Math.round(f.height) };
+      frameLabel = `${liveFrame.x},${liveFrame.y} ${liveFrame.width}x${liveFrame.height}`;
     }
   } catch (e) {}
 
@@ -213,6 +255,7 @@ export function getCurrentWindowInfo(explicitWin?: Window | null): CurrentWindow
     locLabel,
     stateLabel: states.length > 0 ? states.join(', ') : 'normal',
     frameLabel,
+    liveFrame,
   };
 }
 
@@ -262,6 +305,12 @@ export function formatRuleActions(actions: WindowRuleActions): string {
   if (actions.tag !== undefined) parts.push(`tag=${quoteIfNeeded(actions.tag)}`);
   if (actions.floating !== undefined) parts.push(`floating=${actions.floating ? 'on' : 'off'}`);
   if (actions.pseudotile !== undefined) parts.push(`pseudotile=${actions.pseudotile ? 'on' : 'off'}`);
+  if (actions.size !== undefined) parts.push(`size=${actions.size}`);
+  if (actions.sizeF !== undefined) parts.push(`size-f=${actions.sizeF}`);
+  if (actions.sizeP !== undefined) parts.push(`size-p=${actions.sizeP}`);
+  if (actions.pos !== undefined) parts.push(`pos=${actions.pos}`);
+  if (actions.posF !== undefined) parts.push(`pos-f=${actions.posF}`);
+  if (actions.posP !== undefined) parts.push(`pos-p=${actions.posP}`);
   if (actions.floatplacement !== undefined) parts.push(`floatplacement=${actions.floatplacement}`);
   if (actions.pin !== undefined) parts.push(`pin=${actions.pin ? 'on' : 'off'}`);
   if (actions.scratchpad !== undefined) parts.push(`scratchpad=${actions.scratchpad ? 'on' : 'off'}`);
@@ -366,6 +415,109 @@ export interface ParsedRuleInput {
   error?: string;
 }
 
+const POS_PRESETS = new Set([
+  'center',
+  'top-left',
+  'top-right',
+  'bottom-left',
+  'bottom-right',
+  'top',
+  'bottom',
+  'left',
+  'right',
+]);
+
+function isValidSizeSpec(raw: string): boolean {
+  const s = raw.trim().toLowerCase();
+  if (/^\d+(?:\.\d+)?%$/.test(s)) return true;
+  if (/^\d+(?:\.\d+)?%?x\d+(?:\.\d+)?%?$/.test(s)) return true;
+  return false;
+}
+
+function isValidPosSpec(raw: string): boolean {
+  const s = raw.trim().toLowerCase();
+  if (POS_PRESETS.has(s)) return true;
+  if (/^-?\d+(?:\.\d+)?%?,-?\d+(?:\.\d+)?%?$/.test(s)) return true;
+  return false;
+}
+
+export function parseSizeSpec(
+  spec: string,
+  container: Rectangle
+): { width: number; height: number } | null {
+  const s = spec.trim().toLowerCase();
+  const singlePct = s.match(/^(\d+(?:\.\d+)?)%$/);
+  if (singlePct) {
+    const p = Math.min(100, Math.max(5, parseFloat(singlePct[1]))) / 100;
+    return {
+      width: Math.max(120, Math.min(container.width, Math.round(container.width * p))),
+      height: Math.max(80, Math.min(container.height, Math.round(container.height * p))),
+    };
+  }
+  const m = s.match(/^(\d+(?:\.\d+)?)(%?)x(\d+(?:\.\d+)?)(%?)$/);
+  if (!m) return null;
+  const wNum = parseFloat(m[1]);
+  const wPct = m[2] === '%';
+  const hNum = parseFloat(m[3]);
+  const hPct = m[4] === '%';
+  const width = wPct
+    ? Math.round(container.width * (Math.min(100, Math.max(5, wNum)) / 100))
+    : Math.round(wNum);
+  const height = hPct
+    ? Math.round(container.height * (Math.min(100, Math.max(5, hNum)) / 100))
+    : Math.round(hNum);
+  return {
+    width: Math.max(120, Math.min(container.width, width)),
+    height: Math.max(80, Math.min(container.height, height)),
+  };
+}
+
+export function parsePosSpec(
+  spec: string,
+  container: Rectangle,
+  winW: number,
+  winH: number,
+  margin: number
+): { x: number; y: number } | null {
+  const s = spec.trim().toLowerCase();
+  const maxX = Math.max(container.x, container.x + container.width - winW);
+  const maxY = Math.max(container.y, container.y + container.height - winH);
+  const clampX = (x: number) => Math.max(container.x, Math.min(maxX, Math.round(x)));
+  const clampY = (y: number) => Math.max(container.y, Math.min(maxY, Math.round(y)));
+
+  const cx = container.x + (container.width - winW) / 2;
+  const cy = container.y + (container.height - winH) / 2;
+
+  if (s === 'center') return { x: clampX(cx), y: clampY(cy) };
+  if (s === 'top-left') return { x: clampX(container.x + margin), y: clampY(container.y + margin) };
+  if (s === 'top-right') {
+    return { x: clampX(container.x + container.width - winW - margin), y: clampY(container.y + margin) };
+  }
+  if (s === 'bottom-left') {
+    return { x: clampX(container.x + margin), y: clampY(container.y + container.height - winH - margin) };
+  }
+  if (s === 'bottom-right') {
+    return {
+      x: clampX(container.x + container.width - winW - margin),
+      y: clampY(container.y + container.height - winH - margin),
+    };
+  }
+  if (s === 'top') return { x: clampX(cx), y: clampY(container.y + margin) };
+  if (s === 'bottom') return { x: clampX(cx), y: clampY(container.y + container.height - winH - margin) };
+  if (s === 'left') return { x: clampX(container.x + margin), y: clampY(cy) };
+  if (s === 'right') return { x: clampX(container.x + container.width - winW - margin), y: clampY(cy) };
+
+  const m = s.match(/^(-?\d+(?:\.\d+)?)(%?),(-?\d+(?:\.\d+)?)(%?)$/);
+  if (!m) return null;
+  const xNum = parseFloat(m[1]);
+  const xPct = m[2] === '%';
+  const yNum = parseFloat(m[3]);
+  const yPct = m[4] === '%';
+  const x = xPct ? container.x + container.width * (xNum / 100) : xNum;
+  const y = yPct ? container.y + container.height * (yNum / 100) : yNum;
+  return { x: clampX(x), y: clampY(y) };
+}
+
 export function parseRuleArgs(rawArgs: string, curInfo?: CurrentWindowInfo): ParsedRuleInput {
   const info = curInfo || getCurrentWindowInfo();
   const tokens = tokenizeRuleArgs(rawArgs);
@@ -394,6 +546,28 @@ export function parseRuleArgs(rawArgs: string, curInfo?: CurrentWindowInfo): Par
 
       if (actKey === 'tag') {
         actions.tag = vRaw;
+      } else if (actKey === 'size' || actKey === 'sizeF' || actKey === 'sizeP') {
+        if (!isValidSizeSpec(vRaw)) {
+          return {
+            ok: false,
+            match,
+            actions,
+            defaultedToCurrentClass: false,
+            error: `Invalid ${RULE_ACTION_CLI_NAMES[actKey]} "${vRaw}" (e.g. 900x600, 60%x70%, 50%)`,
+          };
+        }
+        actions[actKey] = vRaw.toLowerCase();
+      } else if (actKey === 'pos' || actKey === 'posF' || actKey === 'posP') {
+        if (!isValidPosSpec(vRaw)) {
+          return {
+            ok: false,
+            match,
+            actions,
+            defaultedToCurrentClass: false,
+            error: `Invalid ${RULE_ACTION_CLI_NAMES[actKey]} "${vRaw}" (e.g. center, top-right, 20%,15%, 100,80)`,
+          };
+        }
+        actions[actKey] = vRaw.toLowerCase();
       } else if (actKey === 'floatplacement') {
         const pv = vRaw.toLowerCase();
         if (pv !== 'center' && pv !== 'none') {
@@ -431,13 +605,47 @@ export function parseRuleArgs(rawArgs: string, curInfo?: CurrentWindowInfo): Par
       continue;
     }
 
-    // Bare attribute shorthands (e.g. "floating", "pseudotile", "pin", "scratchpad", "center", "shade", "once")
+    // Bare attribute shorthands (including bare size/size-f/size-p/pos/pos-f/pos-p/geom capture)
     const low = tok.toLowerCase();
     if (low === 'center') {
-      actions.floatplacement = 'center';
+      actions.pos = 'center';
+      continue;
+    }
+    if (low === 'geom' || low === 'geometry') {
+      if (!info.liveFrame) {
+        return { ok: false, match, actions, defaultedToCurrentClass: false, error: 'No active window frame to capture' };
+      }
+      actions.size = `${info.liveFrame.width}x${info.liveFrame.height}`;
+      actions.pos = `${info.liveFrame.x},${info.liveFrame.y}`;
       continue;
     }
     const bareActKey = ACTION_KEY_ALIASES[low];
+    if (bareActKey === 'size' || bareActKey === 'sizeF' || bareActKey === 'sizeP') {
+      if (!info.liveFrame) {
+        return {
+          ok: false,
+          match,
+          actions,
+          defaultedToCurrentClass: false,
+          error: `No active window frame to capture ${RULE_ACTION_CLI_NAMES[bareActKey]}`,
+        };
+      }
+      actions[bareActKey] = `${info.liveFrame.width}x${info.liveFrame.height}`;
+      continue;
+    }
+    if (bareActKey === 'pos' || bareActKey === 'posF' || bareActKey === 'posP') {
+      if (!info.liveFrame) {
+        return {
+          ok: false,
+          match,
+          actions,
+          defaultedToCurrentClass: false,
+          error: `No active window frame to capture ${RULE_ACTION_CLI_NAMES[bareActKey]}`,
+        };
+      }
+      actions[bareActKey] = `${info.liveFrame.x},${info.liveFrame.y}`;
+      continue;
+    }
     if (bareActKey && bareActKey !== 'tag' && bareActKey !== 'floatplacement') {
       (actions as Record<string, unknown>)[bareActKey] = true;
       continue;
@@ -735,10 +943,12 @@ export function executeUnruleCommand(rawArgs: string, curInfo?: CurrentWindowInf
     STATE.windowRules = STATE.windowRules.filter((_, idx) => !toDelete.has(idx));
   }
 
+  const attrLabels = parsed.attrKeys.map((k) => RULE_ACTION_CLI_NAMES[k]).join(', ');
+
   if (attrsRemoved === 0) {
     return {
       ok: false,
-      message: `Matched rule(s) did not have attribute(s): ${parsed.attrKeys.join(', ')}`,
+      message: `Matched rule(s) did not have attribute(s): ${attrLabels}`,
     };
   }
 
@@ -747,8 +957,8 @@ export function executeUnruleCommand(rawArgs: string, curInfo?: CurrentWindowInf
     ok: true,
     message:
       rulesRemoved > 0
-        ? `Removed ${parsed.attrKeys.join(', ')} (deleted ${rulesRemoved} empty rule${rulesRemoved === 1 ? '' : 's'})`
-        : `Removed ${parsed.attrKeys.join(', ')} from ${targetIdxs.length} rule${targetIdxs.length === 1 ? '' : 's'}`,
+        ? `Removed ${attrLabels} (deleted ${rulesRemoved} empty rule${rulesRemoved === 1 ? '' : 's'})`
+        : `Removed ${attrLabels} from ${targetIdxs.length} rule${targetIdxs.length === 1 ? '' : 's'}`,
   };
 }
 
@@ -801,25 +1011,125 @@ function captureWindowSnapshotIfNeeded(hash: number): void {
   STATE.ruleAppliedSnapshots[hash] = snap;
 }
 
-function centerFloatingWindowOnScreen(win: Window, hash: number, scr: Screen): void {
-  try {
-    const vf = scr.visibleFrame();
-    const cur = win.frame();
-    const w = cur && cur.width >= 100 ? Math.min(cur.width, Math.round(vf.width * 0.92)) : Math.round(vf.width * 0.6);
-    const h = cur && cur.height >= 80 ? Math.min(cur.height, Math.round(vf.height * 0.9)) : Math.round(vf.height * 0.6);
-    const rect: Rectangle = {
-      x: Math.round(vf.x + (vf.width - w) / 2),
-      y: Math.round(vf.y + (vf.height - h) / 2),
-      width: w,
-      height: h,
-    };
-    win.setFrame(rect);
-    const meta = STATE.windows[hash];
-    if (meta) {
-      meta.floatRect = { ...rect };
-      meta.lastAppliedRect = { ...rect };
+function resolveRuleFloatRectFromActions(
+  actions: WindowRuleActions,
+  scr: Screen,
+  fallbackRect: Rectangle | null
+): Rectangle | null {
+  const sizeSpec = actions.sizeF || actions.size;
+  const posSpec =
+    actions.posF || actions.pos || (actions.floatplacement === 'center' ? 'center' : undefined);
+  if (!sizeSpec && !posSpec) return null;
+
+  const svf = scr.flippedVisibleFrame();
+  let width = fallbackRect && fallbackRect.width >= 100 ? Math.round(fallbackRect.width) : Math.round(svf.width * 0.64);
+  let height = fallbackRect && fallbackRect.height >= 60 ? Math.round(fallbackRect.height) : Math.round(svf.height * 0.68);
+
+  if (sizeSpec) {
+    const parsedSize = parseSizeSpec(sizeSpec, svf);
+    if (parsedSize) {
+      width = parsedSize.width;
+      height = parsedSize.height;
     }
-  } catch (e) {}
+  }
+
+  let x = fallbackRect ? Math.round(fallbackRect.x) : Math.round(svf.x + (svf.width - width) / 2);
+  let y = fallbackRect ? Math.round(fallbackRect.y) : Math.round(svf.y + (svf.height - height) / 2);
+
+  if (posSpec) {
+    const parsedPos = parsePosSpec(posSpec, svf, width, height, Math.max(8, CONFIG.GAP));
+    if (parsedPos) {
+      x = parsedPos.x;
+      y = parsedPos.y;
+    }
+  } else {
+    // Keep within screen bounds if only size changed
+    x = Math.max(svf.x, Math.min(svf.x + svf.width - width, x));
+    y = Math.max(svf.y, Math.min(svf.y + svf.height - height, y));
+  }
+
+  return { x, y, width, height };
+}
+
+/**
+ * Resolves reactive floating geometry (`size-f`/`size` + `pos-f`/`pos`) for a tracked window
+ * whenever it enters floating, pinned, or floating-workspace mode.
+ */
+export function resolveRuleFloatRectForHash(
+  hash: number,
+  scr: Screen,
+  fallbackRect: Rectangle | null
+): Rectangle | null {
+  if (STATE.windowRules.length === 0) return null;
+  const meta = STATE.windows[hash];
+  if (!meta) return null;
+  const info = {
+    appName: meta.appName || '',
+    bundleId: meta.bundleId || null,
+    title: meta.rawTitle || meta.title || (meta.win ? safeWindowTitle(meta.win) : ''),
+  };
+  const matched = findMatchingRulesForInfo(info);
+  if (matched.length === 0) return null;
+  const combined = mergeRuleActions(matched);
+  return resolveRuleFloatRectFromActions(combined, scr, fallbackRect);
+}
+
+/**
+ * Resolves reactive pseudotile geometry (`size-p`/`size` + `pos-p`/`pos`) for a tracked window
+ * inside its assigned frame tile.
+ */
+export function resolveRulePseudotileRectForHash(
+  hash: number,
+  frameRect: Rectangle
+): { rect: Rectangle; hasSize: boolean; hasPos: boolean } | null {
+  if (STATE.windowRules.length === 0) return null;
+  const meta = STATE.windows[hash];
+  if (!meta) return null;
+  const info = {
+    appName: meta.appName || '',
+    bundleId: meta.bundleId || null,
+    title: meta.rawTitle || meta.title || (meta.win ? safeWindowTitle(meta.win) : ''),
+  };
+  const matched = findMatchingRulesForInfo(info);
+  if (matched.length === 0) return null;
+  const combined = mergeRuleActions(matched);
+  const sizeSpec = combined.sizeP || combined.size;
+  const posSpec = combined.posP || combined.pos;
+  if (!sizeSpec && !posSpec) return null;
+
+  let width =
+    meta.floatRect && meta.floatRect.width >= 100
+      ? Math.min(meta.floatRect.width, frameRect.width)
+      : Math.round(frameRect.width * 0.65);
+  let height =
+    meta.floatRect && meta.floatRect.height >= 60
+      ? Math.min(meta.floatRect.height, frameRect.height)
+      : Math.round(frameRect.height * 0.65);
+
+  if (sizeSpec) {
+    const parsedSize = parseSizeSpec(sizeSpec, frameRect);
+    if (parsedSize) {
+      width = parsedSize.width;
+      height = parsedSize.height;
+    }
+  }
+
+  let x = frameRect.x + Math.max(0, Math.round((frameRect.width - width) / 2));
+  let y = frameRect.y + Math.max(0, Math.round((frameRect.height - height) / 2));
+
+  if (posSpec) {
+    const parsedPos = parsePosSpec(posSpec, frameRect, width, height, Math.max(0, CONFIG.GAP));
+    if (parsedPos) {
+      x = parsedPos.x;
+      y = parsedPos.y;
+    }
+  }
+
+  return {
+    rect: { x, y, width, height },
+    hasSize: Boolean(sizeSpec),
+    hasPos: Boolean(posSpec),
+  };
 }
 
 function applyCombinedActionsToWindow(
@@ -886,8 +1196,22 @@ function applyCombinedActionsToWindow(
         } catch (e) {}
       }
     }
-    if (actions.floatplacement === 'center') {
-      centerFloatingWindowOnScreen(win, hash, scr);
+    const fallbackRect = meta?.floatRect || (() => {
+      try {
+        return win.frame();
+      } catch (e) {
+        return null;
+      }
+    })();
+    const ruleFloatRect = resolveRuleFloatRectFromActions(actions, scr, fallbackRect);
+    if (ruleFloatRect) {
+      try {
+        win.setFrame(ruleFloatRect);
+        if (meta) {
+          meta.floatRect = { ...ruleFloatRect };
+          meta.lastAppliedRect = { ...ruleFloatRect };
+        }
+      } catch (e) {}
     }
   } else if (targetWs) {
     detachWindowEverywhere(hash);
@@ -915,8 +1239,38 @@ function applyCombinedActionsToWindow(
 
   if (actions.pseudotile === true) {
     STATE.pseudotiled.add(hash);
+    if (meta) meta.lastAppliedRect = null;
   } else if (actions.pseudotile === false) {
     STATE.pseudotiled.delete(hash);
+    if (meta) meta.lastAppliedRect = null;
+  }
+
+  // Also apply reactive float size/pos if window is already floating (e.g. via toggle or WS-float)
+  const curLoc = findWindowLocation(hash);
+  const isInFloatingWs = Boolean(curLoc && curLoc.type === 'workspace' && curLoc.workspace.floating);
+  if (!wantFloating && (STATE.floating.has(hash) || isInFloatingWs)) {
+    const fallbackRect = meta?.floatRect || (() => {
+      try {
+        return win.frame();
+      } catch (e) {
+        return null;
+      }
+    })();
+    const ruleFloatRect = resolveRuleFloatRectFromActions(actions, scr, fallbackRect);
+    if (ruleFloatRect) {
+      try {
+        win.setFrame(ruleFloatRect);
+        if (meta) {
+          meta.floatRect = { ...ruleFloatRect };
+          meta.lastAppliedRect = { ...ruleFloatRect };
+        }
+      } catch (e) {}
+    }
+  } else if (STATE.pseudotiled.has(hash) && (actions.sizeP || actions.size || actions.posP || actions.pos)) {
+    if (meta) {
+      if (actions.sizeP || actions.size) meta.floatRect = null;
+      meta.lastAppliedRect = null;
+    }
   }
 
   if (actions.pin === true) {

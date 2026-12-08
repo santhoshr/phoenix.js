@@ -2,6 +2,7 @@ import { destroyActiveFrame, getActiveContextWindow, switchTabInActiveFrame } fr
 import { CONFIG } from './config';
 import { notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
 import { applyLayout, cancelPendingFocusAssert, focusWindowReliably, parkWindow, unparkWindow } from './layout';
+import { resolveRuleFloatRectForHash, resolveRulePseudotileRectForHash } from './rules';
 import {
   STATE,
   createFrameNode,
@@ -273,7 +274,13 @@ export function hlwmToggleWorkspaceFloating(): void {
     ws.floating = true;
     for (const f of frames) {
       for (const h of f.tabs) {
-        if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+        const meta = STATE.windows[h];
+        if (!meta) continue;
+        const ruleRect = resolveRuleFloatRectForHash(h, scr, meta.floatRect);
+        if (ruleRect) {
+          meta.floatRect = ruleRect;
+        }
+        meta.lastAppliedRect = null;
       }
     }
     applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
@@ -974,7 +981,10 @@ export function hlwmTogglePseudotile(): void {
       }
     } catch (e) {}
 
-    if (!meta.floatRect || meta.floatRect.width < 100 || meta.floatRect.height < 60) {
+    const rulePt = resolveRulePseudotileRectForHash(h, ctx.bounds);
+    if (rulePt && rulePt.hasSize) {
+      meta.floatRect = { ...rulePt.rect };
+    } else if (!meta.floatRect || meta.floatRect.width < 100 || meta.floatRect.height < 60) {
       const targetW = curW >= 240 ? Math.round(curW * 0.68) : Math.round(ctx.bounds.width * 0.55);
       const targetH = curH >= 180 ? Math.round(curH * 0.68) : Math.round(ctx.bounds.height * 0.6);
       meta.floatRect = {

@@ -30,6 +30,7 @@ import {
 } from './persistence';
 import {
   ALL_RULE_ACTION_KEYS,
+  RULE_ACTION_CLI_NAMES,
   applyRulesToOpenWindows,
   doesRuleMatchInfo,
   executeRuleCommand,
@@ -2197,6 +2198,33 @@ function buildRulesTabCompletionCandidates(rawText: string, curInfo?: CurrentWin
         }
         return candidates;
       }
+      if (k === 'size' || k === 'size-f' || k === 'sizef' || k === 'size-p' || k === 'sizep') {
+        const sizeOpts: string[] = [];
+        if (info.liveFrame) sizeOpts.push(`${info.liveFrame.width}x${info.liveFrame.height}`);
+        sizeOpts.push('50%x50%', '60%x70%', '70%x80%', '80%x80%', '900x600', '1000x800');
+        for (const o of sizeOpts) {
+          if (o.toLowerCase().startsWith(vPart)) push(`${prefixStr}${partial.slice(0, eqIdx + 1)}${o} `);
+        }
+        return candidates;
+      }
+      if (k === 'pos' || k === 'position' || k === 'pos-f' || k === 'posf' || k === 'pos-p' || k === 'posp') {
+        const posOpts: string[] = [
+          'center',
+          'top-left',
+          'top-right',
+          'bottom-left',
+          'bottom-right',
+          'top',
+          'bottom',
+          'left',
+          'right',
+        ];
+        if (info.liveFrame) posOpts.push(`${info.liveFrame.x},${info.liveFrame.y}`);
+        for (const o of posOpts) {
+          if (o.toLowerCase().startsWith(vPart)) push(`${prefixStr}${partial.slice(0, eqIdx + 1)}${o} `);
+        }
+        return candidates;
+      }
       if (k === 'floatplacement' || k === 'placement') {
         for (const o of ['center', 'none']) {
           if (o.startsWith(vPart)) push(`${prefixStr}${partial.slice(0, eqIdx + 1)}${o} `);
@@ -2246,8 +2274,19 @@ function buildRulesTabCompletionCandidates(rawText: string, curInfo?: CurrentWin
       { key: 'floating', text: 'floating=off ' },
       { key: 'pseudotile', text: 'pseudotile=on ' },
       { key: 'pseudotile', text: 'pseudotile=off ' },
-      { key: 'floatplacement', text: 'floatplacement=center ' },
-      { key: 'floatplacement', text: 'floatplacement=none ' },
+      { key: 'size', text: 'size=' },
+      { key: 'size', text: 'size ' },
+      { key: 'size-f', text: 'size-f=' },
+      { key: 'size-f', text: 'size-f ' },
+      { key: 'size-p', text: 'size-p=' },
+      { key: 'size-p', text: 'size-p ' },
+      { key: 'pos', text: 'pos=' },
+      { key: 'pos', text: 'pos ' },
+      { key: 'pos-f', text: 'pos-f=' },
+      { key: 'pos-f', text: 'pos-f ' },
+      { key: 'pos-p', text: 'pos-p=' },
+      { key: 'pos-p', text: 'pos-p ' },
+      { key: 'geom', text: 'geom ' },
       { key: 'pin', text: 'pin=on ' },
       { key: 'pin', text: 'pin=off ' },
       { key: 'scratchpad', text: 'scratchpad=on ' },
@@ -2258,6 +2297,7 @@ function buildRulesTabCompletionCandidates(rawText: string, curInfo?: CurrentWin
       { key: 'switchtag', text: 'switchtag=on ' },
       { key: 'manage', text: 'manage=off ' },
       { key: 'once', text: 'once=on ' },
+      { key: 'floatplacement', text: 'floatplacement=center ' },
     ];
     for (const a of attrSuggestions) {
       if (usedKeys.has(a.key)) continue;
@@ -2286,8 +2326,9 @@ function buildRulesTabCompletionCandidates(rawText: string, curInfo?: CurrentWin
         const rule = STATE.windowRules[idx];
         if (!rule) continue;
         for (const k of ALL_RULE_ACTION_KEYS) {
-          if (rule.actions[k] !== undefined && !earlierLow.includes(k)) {
-            presentAttrs.add(k);
+          const cliName = RULE_ACTION_CLI_NAMES[k];
+          if (rule.actions[k] !== undefined && !earlierLow.includes(cliName)) {
+            presentAttrs.add(cliName);
           }
         }
       }
@@ -2296,8 +2337,9 @@ function buildRulesTabCompletionCandidates(rawText: string, curInfo?: CurrentWin
       }
       if ('clear'.startsWith(partialLow)) push(`${prefixStr}clear`);
       for (const k of ALL_RULE_ACTION_KEYS) {
-        if (!presentAttrs.has(k) && !earlierLow.includes(k) && k.startsWith(partialLow)) {
-          push(`${prefixStr}${k} `);
+        const cliName = RULE_ACTION_CLI_NAMES[k];
+        if (!presentAttrs.has(cliName) && !earlierLow.includes(cliName) && cliName.startsWith(partialLow)) {
+          push(`${prefixStr}${cliName} `);
         }
       }
       return candidates;
@@ -2308,7 +2350,7 @@ function buildRulesTabCompletionCandidates(rawText: string, curInfo?: CurrentWin
       unruleTargets.push(`${idx + 1} `);
       unruleTargets.push(`${formatRuleMatch(r.match)} `);
     });
-    for (const k of ALL_RULE_ACTION_KEYS) unruleTargets.push(`${k} `);
+    for (const k of ALL_RULE_ACTION_KEYS) unruleTargets.push(`${RULE_ACTION_CLI_NAMES[k]} `);
     for (const t of unruleTargets) {
       if (t.toLowerCase().startsWith(partialLow)) push(`${prefixStr}${t}`);
     }
@@ -2876,7 +2918,7 @@ function buildRulesPanelBodyLines(rawText: string): string[] {
           lines.push(`  ✗ Will remove ${count} matching rule(s)`);
         } else {
           lines.push(
-            `  ~ Will remove [${unruleParsed.attrKeys.join(', ')}] from ${count} matching rule(s)`
+            `  ~ Will remove [${unruleParsed.attrKeys.map((k) => RULE_ACTION_CLI_NAMES[k]).join(', ')}] from ${count} matching rule(s)`
           );
         }
       }
@@ -2893,8 +2935,9 @@ function buildRulesPanelBodyLines(rawText: string): string[] {
     '  unapply [#|match]                 : Revert rule effects on open windows (restore pre-rule state)',
     `  autoapply [on|off|toggle]         : Auto-apply rules to new windows (currently ${STATE.rulesAutoApply ? 'ON' : 'OFF'})`,
     '  clear                             : Remove all window rules',
-    '  Attrs: tag=<ws> floating=on|off pseudotile=on|off floatplacement=center|none pin=on|off',
-    '         scratchpad=on|off shade=on|off focus=on|off switchtag=on|off manage=on|off once=on|off'
+    '  Attrs: tag=<ws> floating=on|off pseudotile=on|off pin=on|off scratchpad=on|off shade=on|off',
+    '         size|size-f|size-p[=<WxH|W%xH%>]  pos|pos-f|pos-p[=<center|top-right|x,y|x%,y%>]  geom',
+    '         focus=on|off switchtag=on|off manage=on|off once=on|off (bare size/pos/geom captures live)'
   );
   return lines;
 }

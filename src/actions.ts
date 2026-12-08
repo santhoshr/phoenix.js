@@ -9,6 +9,7 @@ import {
   parkWindow,
   unparkWindow,
 } from './layout';
+import { resolveRuleFloatRectForHash } from './rules';
 import {
   STATE,
   createFrameNode,
@@ -928,12 +929,13 @@ export function toggleFloatFocusedWindow(): void {
       };
     }
     const svf = scr.flippedVisibleFrame();
-    const floatRect: Rectangle = {
+    const defaultFloatRect: Rectangle = {
       x: Math.round(svf.x + svf.width * 0.18),
       y: Math.round(svf.y + svf.height * 0.15),
       width: Math.round(svf.width * 0.64),
       height: Math.round(svf.height * 0.68),
     };
+    const floatRect = resolveRuleFloatRectForHash(h, scr, defaultFloatRect) || defaultFloatRect;
     STATE.windows[h].floatRect = floatRect;
     try {
       win.setFrame(floatRect);

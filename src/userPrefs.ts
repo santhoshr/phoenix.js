@@ -100,6 +100,12 @@ function sanitizeWindowRules(raw: unknown): WindowRule[] {
     if (r.actions.floatplacement === 'center' || r.actions.floatplacement === 'none') {
       actions.floatplacement = r.actions.floatplacement;
     }
+    if (typeof r.actions.size === 'string' && r.actions.size.trim()) actions.size = r.actions.size.trim();
+    if (typeof r.actions.sizeF === 'string' && r.actions.sizeF.trim()) actions.sizeF = r.actions.sizeF.trim();
+    if (typeof r.actions.sizeP === 'string' && r.actions.sizeP.trim()) actions.sizeP = r.actions.sizeP.trim();
+    if (typeof r.actions.pos === 'string' && r.actions.pos.trim()) actions.pos = r.actions.pos.trim();
+    if (typeof r.actions.posF === 'string' && r.actions.posF.trim()) actions.posF = r.actions.posF.trim();
+    if (typeof r.actions.posP === 'string' && r.actions.posP.trim()) actions.posP = r.actions.posP.trim();
     if (typeof r.actions.pin === 'boolean') actions.pin = r.actions.pin;
     if (typeof r.actions.scratchpad === 'boolean') actions.scratchpad = r.actions.scratchpad;
     if (typeof r.actions.shade === 'boolean') actions.shade = r.actions.shade;

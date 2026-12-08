@@ -103,6 +103,12 @@ export interface WindowRuleActions {
   floating?: boolean;
   pseudotile?: boolean;
   floatplacement?: 'center' | 'none';
+  size?: string;
+  sizeF?: string;
+  sizeP?: string;
+  pos?: string;
+  posF?: string;
+  posP?: string;
   pin?: boolean;
   scratchpad?: boolean;
   shade?: boolean;

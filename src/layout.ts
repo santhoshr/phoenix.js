@@ -1,5 +1,6 @@
 import { CONFIG } from './config';
 import { renderFrameTabBars, renderPersistentHUD } from './hud';
+import { resolveRulePseudotileRectForHash } from './rules';
 import {
   STATE,
   boxToRect,
@@ -225,22 +226,32 @@ export function getWindowTargetRect(winHash: number, frameRect: Rectangle): Rect
   let target = frameRect;
   if (STATE.pseudotiled.has(h)) {
     const meta = STATE.windows[h];
-    const prefW =
-      meta && meta.floatRect && meta.floatRect.width >= 100
-        ? meta.floatRect.width
-        : Math.round(frameRect.width * 0.65);
-    const prefH =
-      meta && meta.floatRect && meta.floatRect.height >= 60
-        ? meta.floatRect.height
-        : Math.round(frameRect.height * 0.65);
+    const rulePt = resolveRulePseudotileRectForHash(h, frameRect);
+    const hasManualFloatSize = Boolean(
+      meta && meta.floatRect && meta.floatRect.width >= 100 && meta.floatRect.height >= 60
+    );
+    const prefW = hasManualFloatSize
+      ? meta!.floatRect!.width
+      : rulePt && rulePt.hasSize
+      ? rulePt.rect.width
+      : Math.round(frameRect.width * 0.65);
+    const prefH = hasManualFloatSize
+      ? meta!.floatRect!.height
+      : rulePt && rulePt.hasSize
+      ? rulePt.rect.height
+      : Math.round(frameRect.height * 0.65);
     const width = Math.min(prefW, frameRect.width);
     const height = Math.min(prefH, frameRect.height);
-    target = {
-      x: frameRect.x + Math.max(0, Math.round((frameRect.width - width) / 2)),
-      y: frameRect.y + Math.max(0, Math.round((frameRect.height - height) / 2)),
-      width,
-      height,
-    };
+    let x = frameRect.x + Math.max(0, Math.round((frameRect.width - width) / 2));
+    let y = frameRect.y + Math.max(0, Math.round((frameRect.height - height) / 2));
+    if (rulePt && rulePt.hasPos) {
+      x = rulePt.rect.x;
+      y = rulePt.rect.y;
+      // Re-clamp position if manual width/height differs from rulePt's
+      x = Math.max(frameRect.x, Math.min(frameRect.x + frameRect.width - width, x));
+      y = Math.max(frameRect.y, Math.min(frameRect.y + frameRect.height - height, y));
+    }
+    target = { x, y, width, height };
   }
   if (STATE.shaded.has(h)) {
     return {
