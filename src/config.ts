@@ -98,4 +98,14 @@ export const CONFIG = {
 export const OFFSCREEN_ORIGIN: Point = { x: -30000, y: -30000 };
 export const STORAGE_LAYOUT_KEY = 'hlwm_saved_layout_v1';
 export const STORAGE_WINDOWS_KEY = 'hlwm_saved_windows_v1';
+export const STORAGE_FAKENOTION_LAYOUT_KEY = 'fakenotion_saved_layout_v1';
+export const STORAGE_FAKENOTION_WINDOWS_KEY = 'fakenotion_saved_windows_v1';
 export const STORAGE_USER_PREFS_KEY = 'hlwm_user_prefs_v1';
+
+export function getActiveLayoutStorageKey(isFakeNotion: boolean): string {
+  return isFakeNotion ? STORAGE_FAKENOTION_LAYOUT_KEY : STORAGE_LAYOUT_KEY;
+}
+
+export function getActiveWindowsStorageKey(isFakeNotion: boolean): string {
+  return isFakeNotion ? STORAGE_FAKENOTION_WINDOWS_KEY : STORAGE_WINDOWS_KEY;
+}

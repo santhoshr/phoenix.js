@@ -10,6 +10,7 @@ import {
   KEYBIND_ACTIONS,
   applyKeyOverrideCommand,
   applyMetaCommand,
+  getActionDefaultKeys,
   getAdditionalKeysForAction,
   recordLastExecutedAction,
   registerAllKeybindings,
@@ -2070,7 +2071,7 @@ function buildKeyOverridesHelpLines(rawRest: string, isUnkeybind = false): strin
       }
     } else {
       const matchedActions = KEYBIND_ACTIONS.filter((a) =>
-        `${a.name} ${a.options || ''} ${a.defaultKeys} ${a.desc}`.toLowerCase().includes(filterTok)
+        `${a.name} ${a.options || ''} ${getActionDefaultKeys(a)} ${a.desc}`.toLowerCase().includes(filterTok)
       );
       const maxShown = 14;
       const shownActions = matchedActions.slice(0, maxShown);
@@ -2087,7 +2088,7 @@ function buildKeyOverridesHelpLines(rawRest: string, isUnkeybind = false): strin
           const optsPart = act.options ? ` ${act.options}` : '';
           const addl = getAdditionalKeysForAction(act.name);
           const addlStr = addl.length > 0 ? addl.join(', ') : 'none';
-          lines.push(`  ${act.name}${optsPart}  default (${act.defaultKeys})  additional (${addlStr})`);
+          lines.push(`  ${act.name}${optsPart}  default (${getActionDefaultKeys(act)})  additional (${addlStr})`);
           lines.push(`    ${act.desc}`);
         }
       }
@@ -2170,7 +2171,7 @@ function buildCommandPaletteBodyLines(rawCmdText: string, cmdQuery: string): str
             : '  [invalid arg]'
           : '';
       lines.push(`  <space>${act.name}${optsPart}${readyTag}`);
-      lines.push(`    ${act.desc}  (${act.defaultKeys})`);
+      lines.push(`    ${act.desc}  (${getActionDefaultKeys(act)})`);
     }
     if (matchedActs.length > maxShown) {
       lines.push(`  ... +${matchedActs.length - maxShown} more`);

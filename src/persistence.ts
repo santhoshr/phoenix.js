@@ -1,8 +1,8 @@
 import {
   ALTMETA_LABEL,
   CONFIG,
-  STORAGE_LAYOUT_KEY,
-  STORAGE_WINDOWS_KEY,
+  getActiveLayoutStorageKey,
+  getActiveWindowsStorageKey,
 } from './config';
 import { notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
 import { applyLayout } from './layout';
@@ -79,7 +79,7 @@ export function deserializeLayoutNode(
     if (savedNode.layout && validLayouts.includes(savedNode.layout)) {
       frame.layout = savedNode.layout;
     } else {
-      frame.layout = 'vertical';
+      frame.layout = STATE.fakeNotionWM ? 'max' : 'vertical';
     }
     if (savedNode.id) idMap[savedNode.id] = frame.id;
     return frame;
@@ -432,8 +432,10 @@ export function saveCurrentLayout(): boolean {
     screens: serializedScreens,
   };
 
+  const layoutKey = getActiveLayoutStorageKey(STATE.fakeNotionWM);
+  const modeTag = STATE.fakeNotionWM ? 'fakeNotion' : 'hlwm';
   try {
-    Storage.set(STORAGE_LAYOUT_KEY, payload);
+    Storage.set(layoutKey, payload);
   } catch (e) {
     notifyToast('Failed to save layout', 1.5);
     return false;
@@ -441,8 +443,9 @@ export function saveCurrentLayout(): boolean {
 
   // Unified save: defer window-to-frame snapshot slightly so two back-to-back Storage.set()
   // calls never race inside Phoenix's PHStorage background NSJSONSerialization pass.
+  const capturedFakeNotion = STATE.fakeNotionWM;
   Timer.after(0.25, () => {
-    saveWindowAssignments(true);
+    saveWindowAssignments(true, capturedFakeNotion);
   });
 
   const ss = scr ? getScreenState(scr) : null;
@@ -450,7 +453,7 @@ export function saveCurrentLayout(): boolean {
   const wsSplits = ws ? getLeafFrames(ws.root).length : 1;
   const vmSuffix = totalVms > 0 ? `, ${totalVms} VM${totalVms > 1 ? 's' : ''}` : '';
   notifyToast(
-    `💾 Saved all layouts (${ws ? ws.name : 'WS'} ${wsSplits} split${wsSplits > 1 ? 's' : ''}${vmSuffix}) & window map`,
+    `💾 [${modeTag}] Saved all layouts (${ws ? ws.name : 'WS'} ${wsSplits} split${wsSplits > 1 ? 's' : ''}${vmSuffix}) & window map`,
     1.7
   );
   return true;
@@ -458,14 +461,15 @@ export function saveCurrentLayout(): boolean {
 
 export function restoreSavedVirtualMonitors(): boolean {
   if (typeof Storage === 'undefined') return false;
+  const modeTag = STATE.fakeNotionWM ? 'fakeNotion' : 'hlwm';
   let saved: SavedLayoutPayload | undefined;
   try {
-    saved = Storage.get<SavedLayoutPayload>(STORAGE_LAYOUT_KEY);
+    saved = Storage.get<SavedLayoutPayload>(getActiveLayoutStorageKey(STATE.fakeNotionWM));
   } catch (e) {
     saved = undefined;
   }
   if (!saved || !saved.screens) {
-    notifyToast(`No saved Virtual Monitors found (press ${ALTMETA_LABEL}+F5 to save)`, 1.5);
+    notifyToast(`No saved ${modeTag} Virtual Monitors found (press ${ALTMETA_LABEL}+F5 to save)`, 1.5);
     return false;
   }
 
@@ -502,15 +506,16 @@ export function restoreSavedVirtualMonitors(): boolean {
 
 export function restoreSavedLayout(silent?: boolean): boolean {
   if (typeof Storage === 'undefined') return false;
+  const modeTag = STATE.fakeNotionWM ? 'fakeNotion' : 'hlwm';
   let saved: SavedLayoutPayload | undefined;
   try {
-    saved = Storage.get<SavedLayoutPayload>(STORAGE_LAYOUT_KEY);
+    saved = Storage.get<SavedLayoutPayload>(getActiveLayoutStorageKey(STATE.fakeNotionWM));
   } catch (e) {
     saved = undefined;
   }
   if (!saved || !saved.screens) {
     if (!silent) {
-      notifyToast(`No saved layout found (press ${ALTMETA_LABEL}+F5 to save)`, 1.5);
+      notifyToast(`No saved ${modeTag} layout found (press ${ALTMETA_LABEL}+F5 to save)`, 1.5);
     }
     return false;
   }
@@ -522,7 +527,7 @@ export function restoreSavedLayout(silent?: boolean): boolean {
   const screens = Screen.all();
   let savedWinPayload: SavedWindowsPayload | undefined;
   try {
-    savedWinPayload = Storage.get<SavedWindowsPayload>(STORAGE_WINDOWS_KEY);
+    savedWinPayload = Storage.get<SavedWindowsPayload>(getActiveWindowsStorageKey(STATE.fakeNotionWM));
   } catch (e) {}
 
   let restoredAny = false;
@@ -630,7 +635,7 @@ function getWindowBundleId(win: Window): string | null {
   }
 }
 
-export function saveWindowAssignments(silent?: boolean): boolean {
+export function saveWindowAssignments(silent?: boolean, forceFakeNotion?: boolean): boolean {
   if (typeof Storage === 'undefined') {
     notifyToast('Storage API unavailable', 1.4);
     return false;
@@ -718,15 +723,17 @@ export function saveWindowAssignments(silent?: boolean): boolean {
     screens: screensPayload,
   };
 
+  const useFakeNotion = forceFakeNotion !== undefined ? forceFakeNotion : STATE.fakeNotionWM;
+  const modeTag = useFakeNotion ? 'fakeNotion' : 'hlwm';
   try {
-    Storage.set(STORAGE_WINDOWS_KEY, payload);
+    Storage.set(getActiveWindowsStorageKey(useFakeNotion), payload);
   } catch (e) {
     notifyToast('Failed to save window assignments', 1.5);
     return false;
   }
 
   if (!silent) {
-    notifyToast(`💾 Saved ${totalWindows} window-to-frame assignment${totalWindows === 1 ? '' : 's'}`, 1.5);
+    notifyToast(`💾 [${modeTag}] Saved ${totalWindows} window-to-frame assignment${totalWindows === 1 ? '' : 's'}`, 1.5);
   }
   return true;
 }
@@ -749,15 +756,16 @@ function findSavedScreenWindowsEntry(
 
 export function restoreWindowAssignments(silent?: boolean): boolean {
   if (typeof Storage === 'undefined') return false;
+  const modeTag = STATE.fakeNotionWM ? 'fakeNotion' : 'hlwm';
   let saved: SavedWindowsPayload | undefined;
   try {
-    saved = Storage.get<SavedWindowsPayload>(STORAGE_WINDOWS_KEY);
+    saved = Storage.get<SavedWindowsPayload>(getActiveWindowsStorageKey(STATE.fakeNotionWM));
   } catch (e) {
     saved = undefined;
   }
   if (!saved || !saved.screens) {
     if (!silent) {
-      notifyToast(`No saved window map found (press ${ALTMETA_LABEL}+F5 to save)`, 1.5);
+      notifyToast(`No saved ${modeTag} window map found (press ${ALTMETA_LABEL}+F5 to save)`, 1.5);
     }
     return false;
   }
@@ -1021,15 +1029,16 @@ function launchAppForEntry(entry: SavedWindowEntry, onLaunchDone: (ok: boolean) 
 
 export function restoreAndLaunchWindowAssignments(silent?: boolean): boolean {
   if (typeof Storage === 'undefined') return false;
+  const modeTag = STATE.fakeNotionWM ? 'fakeNotion' : 'hlwm';
   let saved: SavedWindowsPayload | undefined;
   try {
-    saved = Storage.get<SavedWindowsPayload>(STORAGE_WINDOWS_KEY);
+    saved = Storage.get<SavedWindowsPayload>(getActiveWindowsStorageKey(STATE.fakeNotionWM));
   } catch (e) {
     saved = undefined;
   }
   if (!saved || !saved.screens) {
     if (!silent) {
-      notifyToast(`No saved window map found (press ${ALTMETA_LABEL}+F5 to save)`, 1.5);
+      notifyToast(`No saved ${modeTag} window map found (press ${ALTMETA_LABEL}+F5 to save)`, 1.5);
     }
     return false;
   }

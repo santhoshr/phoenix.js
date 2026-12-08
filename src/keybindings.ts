@@ -597,8 +597,13 @@ export interface KeybindActionDef {
   name: string;
   options?: string;
   defaultKeys: string;
+  fakeNotionKeys?: string;
   desc: string;
   resolve: (arg?: string) => (() => void) | null;
+}
+
+export function getActionDefaultKeys(act: KeybindActionDef): string {
+  return STATE.fakeNotionWM && act.fakeNotionKeys !== undefined ? act.fakeNotionKeys : act.defaultKeys;
 }
 
 const CARDINAL_DIRS = new Set<CardinalDirection>(['left', 'down', 'up', 'right']);
@@ -624,6 +629,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     name: 'focus',
     options: '<left|down|up|right>',
     defaultKeys: 'META+H/J/K/L, Arrows',
+    fakeNotionKeys: 'META+Arrows',
     desc: 'Focus window/frame directionally (within frame or across splits)',
     resolve: (arg) => {
       const dir = resolveDirectionArg(arg);
@@ -634,6 +640,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     name: 'shift',
     options: '<left|down|up|right>',
     defaultKeys: 'ALTMETA+H/J/K/L, Arrows',
+    fakeNotionKeys: 'ALTMETA+Arrows',
     desc: 'Shift focused window directionally across frames or snap float',
     resolve: (arg) => {
       const dir = resolveDirectionArg(arg);
@@ -654,6 +661,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     name: 'split',
     options: '<h|v>',
     defaultKeys: 'META+U (h), META+O (v)',
+    fakeNotionKeys: 'META+I (h), ALTMETA+I (v)',
     desc: 'Split active frame horizontally (bottom) or vertically (right)',
     resolve: (arg) => {
       const a = (arg || '').toLowerCase();
@@ -664,54 +672,63 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
   {
     name: 'explode',
     defaultKeys: 'ALTMETA+O, CTRL+META+Space',
+    fakeNotionKeys: 'CTRL+META+Space',
     desc: 'Auto-split active frame & distribute windows across subframes',
     resolve: () => () => hlwmSplitExplode(),
   },
   {
     name: 'remove',
-    defaultKeys: 'META+R (hlwm), META+X (fakeNotion)',
+    defaultKeys: 'META+R',
+    fakeNotionKeys: 'META+X',
     desc: 'Remove active frame (merges to sibling; floats WS on last frame in fakeNotionWM)',
     resolve: () => () => destroyActiveFrame(),
   },
   {
     name: 'create_frame',
-    defaultKeys: 'ALTMETA+X (fakeNotion)',
+    defaultKeys: 'none',
+    fakeNotionKeys: 'ALTMETA+X',
     desc: 'Stop workspace floating and enable tiling with a single root frame',
     resolve: () => () => createRootFrame(),
   },
   {
     name: 'cycle_layout',
     defaultKeys: 'META+Space',
+    fakeNotionKeys: 'none',
     desc: 'Cycle frame layout algorithm (vertical -> horizontal -> max -> grid)',
     resolve: () => () => hlwmCycleLayout(),
   },
   {
     name: 'resize_mode',
     defaultKeys: 'ALTMETA+R',
+    fakeNotionKeys: 'META+R',
     desc: 'Enter interactive Resize Mode (HJKL/Arrows, = 50/50, c center, Esc exit)',
     resolve: () => () => enterResizeMode(),
   },
   {
     name: 'zoom',
     defaultKeys: 'META+F',
+    fakeNotionKeys: 'none',
     desc: 'Toggle tmux-style Workspace / Scratchpad Zoom (non-destructive)',
     resolve: () => () => hlwmToggleWorkspaceZoom(),
   },
   {
     name: 'fullscreen',
     defaultKeys: 'ALTMETA+F',
+    fakeNotionKeys: 'META+Q',
     desc: 'Toggle native macOS full-screen Space on focused window',
     resolve: () => () => toggleNativeFullScreen(),
   },
   {
     name: 'float',
     defaultKeys: 'CTRL+META+F',
+    fakeNotionKeys: 'ALTMETA+D, CTRL+META+F',
     desc: 'Toggle client window between floating and tiled',
     resolve: () => () => toggleFloatFocusedWindow(),
   },
   {
     name: 'workspace_float',
     defaultKeys: 'ALTMETA+S',
+    fakeNotionKeys: 'none',
     desc: 'Toggle workspace/tag floating mode (independent floating layout)',
     resolve: () => () => hlwmToggleWorkspaceFloating(),
   },
@@ -724,6 +741,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
   {
     name: 'shade',
     defaultKeys: 'META+Z',
+    fakeNotionKeys: 'META+Z, ALTMETA+S',
     desc: 'Toggle window roll-up shade to titlebar height',
     resolve: () => () => toggleShadeFocusedWindow(),
   },
@@ -742,6 +760,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
   {
     name: 'close',
     defaultKeys: 'ALTMETA+C',
+    fakeNotionKeys: 'META+C',
     desc: 'Close focused window',
     resolve: () => () => {
       const w = getActiveContextWindow();
@@ -751,6 +770,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
   {
     name: 'terminate',
     defaultKeys: 'none',
+    fakeNotionKeys: 'ALTMETA+C',
     desc: 'Terminate application owning focused window',
     resolve: () => () => {
       const w = getActiveContextWindow();
@@ -761,6 +781,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     name: 'cycle_all',
     options: '<next|prev>',
     defaultKeys: 'META+Tab (next), ALTMETA+Tab (prev)',
+    fakeNotionKeys: 'none',
     desc: 'Cycle focus across all windows in current workspace',
     resolve: (arg) => {
       const step = resolveStepArg(arg);
@@ -771,6 +792,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     name: 'cycle_tab',
     options: '<next|prev>',
     defaultKeys: 'META+C (next)',
+    fakeNotionKeys: 'META+. (next), META+, (prev)',
     desc: 'Cycle next / previous tab within active frame',
     resolve: (arg) => {
       const step = resolveStepArg(arg);
@@ -781,7 +803,8 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     name: 'cycle_frame',
     options: '<next|prev>',
     defaultKeys: 'none',
-    desc: 'Cycle focus across split frames only (skipping inner tabs)',
+    fakeNotionKeys: 'META+Tab/W (next), ALTMETA+Tab/W (prev)',
+    desc: 'Cycle focus across split frames & floating windows in workspace',
     resolve: (arg) => {
       const step = resolveStepArg(arg);
       return step ? () => cycleFrameFocus(step) : null;
@@ -808,6 +831,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
   {
     name: 'scratchpad',
     defaultKeys: 'META+S',
+    fakeNotionKeys: 'META+Space',
     desc: 'Toggle split-capable Scratchpad overlay',
     resolve: () => () => toggleScratchpad(),
   },
@@ -821,7 +845,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     name: 'use_ws',
     options: '<1..20>',
     defaultKeys: 'META+1..9, 0',
-    desc: 'Switch to workspace N (repeat alternates to previous workspace)',
+    desc: 'Switch to workspace N (repeat alternates if previous WS is 11+)',
     resolve: (arg) => {
       const n = parseInt(arg || '', 10);
       return !isNaN(n) && n >= 1 && n <= 20 ? () => switchToWorkspace(n - 1) : null;
@@ -831,6 +855,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     name: 'move_ws',
     options: '<1..20>',
     defaultKeys: 'ALTMETA+1..9, 0',
+    fakeNotionKeys: 'none',
     desc: 'Move focused window to workspace N',
     resolve: (arg) => {
       const n = parseInt(arg || '', 10);
@@ -841,6 +866,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     name: 'cycle_ws',
     options: '<next|prev>',
     defaultKeys: 'META+`/. (next), ALTMETA+`/META+, (prev)',
+    fakeNotionKeys: 'META+` (next), ALTMETA+` (prev)',
     desc: 'Cycle next / previous non-empty workspace & native full-screen Spaces',
     resolve: (arg) => {
       const step = resolveStepArg(arg);
@@ -851,6 +877,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     name: 'cycle_monitor',
     options: '<next|prev>',
     defaultKeys: 'META+Esc/Delete (next), ALTMETA+Esc (prev)',
+    fakeNotionKeys: 'META+Esc (next), ALTMETA+Esc (prev)',
     desc: 'Focus next / previous monitor (Virtual Monitor or physical display)',
     resolve: (arg) => {
       const step = resolveStepArg(arg);
@@ -867,6 +894,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     name: 'focus_screen',
     options: '<1|2|3>',
     defaultKeys: 'META+F1/F2/F3',
+    fakeNotionKeys: 'META+F1/F2/F3, ALTMETA+1..9',
     desc: 'Focus physical display 1, 2, or 3 directly',
     resolve: (arg) => {
       const n = parseInt(arg || '', 10);
@@ -935,6 +963,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
   {
     name: 'shell',
     defaultKeys: 'META+M',
+    fakeNotionKeys: 'META+J, META+M',
     desc: 'Run shell command prompt',
     resolve: () => () => queryShellCommand(),
   },
@@ -1010,6 +1039,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
   {
     name: 'nudge',
     defaultKeys: 'none',
+    fakeNotionKeys: 'ALTMETA+L',
     desc: 'Force re-apply layout & re-tile all windows on current screen',
     resolve: () => () =>
       applyLayout(currentScreen(), { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true }),
@@ -1017,6 +1047,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
   {
     name: 'sleep_display',
     defaultKeys: 'none',
+    fakeNotionKeys: 'META+L',
     desc: 'Put display to sleep (pmset displaysleepnow)',
     resolve: () => () => {
       Task.run('/usr/bin/pmset', ['displaysleepnow']);
@@ -1057,8 +1088,9 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
   {
     name: 'focus_tab',
     options: '<1..9>',
-    defaultKeys: 'none (NotionWM: META+A/S/D/F)',
-    desc: 'Switch directly to tab N in active frame (repeat alternates to previous)',
+    defaultKeys: 'none',
+    fakeNotionKeys: 'META+A/S/D/F',
+    desc: 'Switch directly to tab N in active frame (repeat alternates if previous is outside A..F)',
     resolve: (arg) => {
       const n = parseInt(arg || '', 10);
       return !isNaN(n) && n >= 1 && n <= 9 ? () => switchTabInActiveFrame(n - 1, false) : null;
@@ -1067,7 +1099,8 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
   {
     name: 'move_tab',
     options: '<next|prev>',
-    defaultKeys: 'none (NotionWM: META+]/META+[)',
+    defaultKeys: 'none',
+    fakeNotionKeys: 'META+] (next), META+[ (prev)',
     desc: 'Reorder active tab right / left within active frame',
     resolve: (arg) => {
       const step = resolveStepArg(arg);
@@ -1077,7 +1110,8 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
   {
     name: 'scroll_tabs',
     options: '<next|prev>',
-    defaultKeys: 'none (NotionWM: ALTMETA+]/ALTMETA+[)',
+    defaultKeys: 'none',
+    fakeNotionKeys: 'ALTMETA+] (next), ALTMETA+[ (prev)',
     desc: 'Scroll HUD tab bar viewport right / left',
     resolve: (arg) => {
       const step = resolveStepArg(arg);
@@ -1087,7 +1121,8 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
   {
     name: 'max_frame',
     options: '<h|v>',
-    defaultKeys: 'none (NotionWM: META+H/META+V)',
+    defaultKeys: 'none',
+    fakeNotionKeys: 'META+H (h), META+V (v)',
     desc: 'Maximize / restore active frame full horizontal width (h) or vertical height (v)',
     resolve: (arg) => {
       const a = (arg || '').toLowerCase();
@@ -1098,7 +1133,8 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
   },
   {
     name: 'raise',
-    defaultKeys: 'none (NotionWM: ALTMETA+R)',
+    defaultKeys: 'none',
+    fakeNotionKeys: 'ALTMETA+R',
     desc: 'Raise focused window to top of z-order',
     resolve: () => () => {
       const w = getActiveContextWindow();
