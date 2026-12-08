@@ -555,10 +555,15 @@ export function switchToWorkspace(index: number): void {
     return;
   }
 
-  // Pressing the shortcut for the already-active workspace alternates to the previous workspace
+  // Repeating a direct workspace shortcut (META+1..9, 0) on the already-active workspace
+  // only alternates back if the previous workspace is outside 1..10 (i.e. dynamic WS 11+).
   let targetIndex = index;
   if (!fromFullScreen && targetIndex === ss.activeWsIndex) {
-    if (ss.prevWsIndex !== null && ss.prevWsIndex !== ss.activeWsIndex) {
+    if (
+      ss.prevWsIndex !== null &&
+      ss.prevWsIndex !== ss.activeWsIndex &&
+      (index >= 10 || ss.prevWsIndex >= 10)
+    ) {
       targetIndex = ss.prevWsIndex;
     }
   }

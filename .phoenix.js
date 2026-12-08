@@ -2538,7 +2538,7 @@
     }
     let targetIndex = index;
     if (!fromFullScreen && targetIndex === ss.activeWsIndex) {
-      if (ss.prevWsIndex !== null && ss.prevWsIndex !== ss.activeWsIndex) {
+      if (ss.prevWsIndex !== null && ss.prevWsIndex !== ss.activeWsIndex && (index >= 10 || ss.prevWsIndex >= 10)) {
         targetIndex = ss.prevWsIndex;
       }
     }
@@ -3897,6 +3897,9 @@
     if (targetIdx === frame.activeTab) {
       const prevLoc = findPreviousTabInCurrentContext(ctx, currentHash);
       if (!prevLoc) return;
+      const isDirectASDF = !isRelative && indexOrDelta >= 0 && indexOrDelta <= 3;
+      const prevIsAlsoASDFInSameFrame = prevLoc.frame.id === frame.id && prevLoc.tabIndex >= 0 && prevLoc.tabIndex <= 3;
+      if (isDirectASDF && prevIsAlsoASDFInSameFrame) return;
       targetFrame = prevLoc.frame;
       targetTabIdx = prevLoc.tabIndex;
       ctx.activeFrameId = targetFrame.id;

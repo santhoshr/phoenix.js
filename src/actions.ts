@@ -575,10 +575,16 @@ export function switchTabInActiveFrame(indexOrDelta: number, isRelative: boolean
   let targetFrame: FrameNode = frame;
   let targetTabIdx = targetIdx;
 
-  // Pressing the shortcut for the already-active tab alternates to the previously focused tab in this workspace
+  // Pressing the shortcut for the already-active tab alternates to the previously focused tab
+  // in this workspace — except when repeating META+A/S/D/F (tabs 0..3) and the previous tab
+  // is also one of META+A/S/D/F (tabs 0..3) in the same frame.
   if (targetIdx === frame.activeTab) {
     const prevLoc = findPreviousTabInCurrentContext(ctx, currentHash);
     if (!prevLoc) return;
+    const isDirectASDF = !isRelative && indexOrDelta >= 0 && indexOrDelta <= 3;
+    const prevIsAlsoASDFInSameFrame =
+      prevLoc.frame.id === frame.id && prevLoc.tabIndex >= 0 && prevLoc.tabIndex <= 3;
+    if (isDirectASDF && prevIsAlsoASDFInSameFrame) return;
     targetFrame = prevLoc.frame;
     targetTabIdx = prevLoc.tabIndex;
     ctx.activeFrameId = targetFrame.id;
