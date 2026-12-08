@@ -59,14 +59,17 @@ let monitorDesignerModal: Modal | null = null;
  * receive 100% of Alt+ key combinations directly and Phoenix does zero hotkey processing.
  */
 export function syncManagedHotkeysRegistration(): void {
-  const shouldDisable = STATE.wmPaused || STATE.hotkeysPassthrough;
-  if (shouldDisable && STATE.resizeMode) {
+  const isPausedOrPassthrough = STATE.wmPaused || STATE.hotkeysPassthrough;
+  const isInputOpen = Boolean(STATE.promptModal || STATE.helpSearchModal);
+  const shouldDisable = isPausedOrPassthrough || isInputOpen;
+
+  if (isPausedOrPassthrough && STATE.resizeMode) {
     exitResizeMode();
   }
-  if (shouldDisable && STATE.monitorLayoutMode) {
+  if (isPausedOrPassthrough && STATE.monitorLayoutMode) {
     exitMonitorLayoutMode();
   }
-  if (shouldDisable && STATE.helpOpen) {
+  if (isPausedOrPassthrough && STATE.helpOpen) {
     closeHelpOverlay();
   }
   for (const kh of STATE.managedKeys) {

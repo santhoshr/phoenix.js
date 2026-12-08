@@ -14,6 +14,7 @@ import {
   registerAllKeybindings,
 } from './keybindings';
 import { applyLayout } from './layout';
+import { syncManagedHotkeysRegistration } from './modes';
 import { resetUserPrefs, saveUserPrefs } from './userPrefs';
 import {
   restoreAndLaunchWindowAssignments,
@@ -101,6 +102,7 @@ export function closeActiveInputPrompt(): void {
       STATE.promptModal.close();
     } catch (e) {}
     STATE.promptModal = null;
+    syncManagedHotkeysRegistration();
   }
 }
 
@@ -175,6 +177,7 @@ export function openInputPrompt(
     if (STATE.promptModal === m) {
       STATE.promptModal = null;
       activePromptKind = null;
+      syncManagedHotkeysRegistration();
     }
     if (!shouldCommit) return;
     const trimmed = String(value || '').trim();
@@ -215,6 +218,7 @@ export function openInputPrompt(
   m.focus();
   STATE.promptModal = m;
   activePromptKind = opts.kind || null;
+  syncManagedHotkeysRegistration();
 }
 
 function focusWindowByHash(h: number): boolean {
@@ -700,7 +704,7 @@ function resolveAllWindowHashesForClass(kb: {
 }
 
 function executeWindowKeybind(spec: string): void {
-  if (STATE.wmPaused || STATE.hotkeysPassthrough) return;
+  if (STATE.wmPaused || STATE.hotkeysPassthrough || STATE.promptModal || STATE.helpSearchModal) return;
   const matching = STATE.windowKeybinds.filter((k) => k.spec === spec);
   if (matching.length === 0) return;
 
@@ -798,7 +802,7 @@ export function syncWindowKeybindings(restoreDefaultKeys = true): void {
     }
   }
 
-  if (STATE.wmPaused || STATE.hotkeysPassthrough) return;
+  if (STATE.wmPaused || STATE.hotkeysPassthrough || STATE.promptModal || STATE.helpSearchModal) return;
 
   if (restoreDefaultKeys && hadPrev) {
     for (const kh of STATE.managedKeys) {
@@ -816,6 +820,7 @@ export function syncWindowKeybindings(restoreDefaultKeys = true): void {
     registeredSpecs.add(kb.spec);
     try {
       const kh = Key.on(kb.key, kb.mods, () => {
+        if (STATE.wmPaused || STATE.hotkeysPassthrough || STATE.promptModal || STATE.helpSearchModal) return;
         executeWindowKeybind(kb.spec);
       });
       if (kh) registeredWindowHotkeys.push(kh);
@@ -2221,6 +2226,7 @@ function closeHelpSearchInputOnly(): void {
       STATE.helpSearchModal.close();
     } catch (e) {}
     STATE.helpSearchModal = null;
+    syncManagedHotkeysRegistration();
   }
 }
 
@@ -2306,6 +2312,7 @@ function openHelpSearchInput(asCommandMode = false): void {
   };
 
   STATE.helpSearchModal = m;
+  syncManagedHotkeysRegistration();
   const sf = m.frame();
   const searchY = Math.round(vf.y + vf.height * 0.84 - sf.height);
   m.origin = {

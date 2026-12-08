@@ -1179,7 +1179,7 @@ function executeVirtualMonitorKeybind(
   vmId: string,
   action: VmKeybindAction
 ): void {
-  if (STATE.wmPaused || STATE.hotkeysPassthrough) return;
+  if (STATE.wmPaused || STATE.hotkeysPassthrough || STATE.promptModal || STATE.helpSearchModal) return;
   const scr = Screen.all().find((s) => s.identifier() === screenId) || currentScreen();
   const ss = getScreenState(scr);
   if (!scr || !ss) return;
@@ -1228,7 +1228,7 @@ export function syncVirtualMonitorKeybindings(restoreDefaultKeys = true): void {
     }
   }
 
-  if (STATE.wmPaused || STATE.hotkeysPassthrough) return;
+  if (STATE.wmPaused || STATE.hotkeysPassthrough || STATE.promptModal || STATE.helpSearchModal) return;
 
   // Re-register default managed hotkeys in Carbon so any default shortcut previously
   // shadowed by a removed/changed VM keybind is immediately restored.
@@ -1249,6 +1249,7 @@ export function syncVirtualMonitorKeybindings(restoreDefaultKeys = true): void {
       for (const kb of vm.keybinds) {
         try {
           const kh = Key.on(kb.key, kb.mods, () => {
+            if (STATE.wmPaused || STATE.hotkeysPassthrough || STATE.promptModal || STATE.helpSearchModal) return;
             executeVirtualMonitorKeybind(sid, vm.id, kb.action);
           });
           if (kh) registeredVmHotkeys.push(kh);

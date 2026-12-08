@@ -6245,7 +6245,7 @@
     return vm.keybinds.map((kb) => `${kb.action}:${kb.spec}`).join(", ");
   }
   function executeVirtualMonitorKeybind(screenId, vmId, action) {
-    if (STATE.wmPaused || STATE.hotkeysPassthrough) return;
+    if (STATE.wmPaused || STATE.hotkeysPassthrough || STATE.promptModal || STATE.helpSearchModal) return;
     const scr = Screen.all().find((s) => s.identifier() === screenId) || currentScreen();
     const ss = getScreenState(scr);
     if (!scr || !ss) return;
@@ -6287,7 +6287,7 @@
         }
       }
     }
-    if (STATE.wmPaused || STATE.hotkeysPassthrough) return;
+    if (STATE.wmPaused || STATE.hotkeysPassthrough || STATE.promptModal || STATE.helpSearchModal) return;
     if (restoreDefaultKeys && hadPrevVmKeys) {
       for (const kh of STATE.managedKeys) {
         try {
@@ -6305,6 +6305,7 @@
         for (const kb of vm.keybinds) {
           try {
             const kh = Key.on(kb.key, kb.mods, () => {
+              if (STATE.wmPaused || STATE.hotkeysPassthrough || STATE.promptModal || STATE.helpSearchModal) return;
               executeVirtualMonitorKeybind(sid, vm.id, kb.action);
             });
             if (kh) registeredVmHotkeys.push(kh);
@@ -7503,6 +7504,7 @@
       } catch (e) {
       }
       STATE.promptModal = null;
+      syncManagedHotkeysRegistration();
     }
   }
   function openInputPrompt(placeholder, onCommit, options) {
@@ -7568,6 +7570,7 @@
       if (STATE.promptModal === m) {
         STATE.promptModal = null;
         activePromptKind = null;
+        syncManagedHotkeysRegistration();
       }
       if (!shouldCommit) return;
       const trimmed = String(value || "").trim();
@@ -7605,6 +7608,7 @@
     m.focus();
     STATE.promptModal = m;
     activePromptKind = opts.kind || null;
+    syncManagedHotkeysRegistration();
   }
   function focusWindowByHash(h) {
     const meta = STATE.windows[h];
@@ -7981,7 +7985,7 @@
     return matches.map((m) => m.hash);
   }
   function executeWindowKeybind(spec) {
-    if (STATE.wmPaused || STATE.hotkeysPassthrough) return;
+    if (STATE.wmPaused || STATE.hotkeysPassthrough || STATE.promptModal || STATE.helpSearchModal) return;
     const matching = STATE.windowKeybinds.filter((k) => k.spec === spec);
     if (matching.length === 0) return;
     const scr = currentScreen();
@@ -8063,7 +8067,7 @@
         }
       }
     }
-    if (STATE.wmPaused || STATE.hotkeysPassthrough) return;
+    if (STATE.wmPaused || STATE.hotkeysPassthrough || STATE.promptModal || STATE.helpSearchModal) return;
     if (restoreDefaultKeys && hadPrev) {
       for (const kh of STATE.managedKeys) {
         try {
@@ -8079,6 +8083,7 @@
       registeredSpecs.add(kb.spec);
       try {
         const kh = Key.on(kb.key, kb.mods, () => {
+          if (STATE.wmPaused || STATE.hotkeysPassthrough || STATE.promptModal || STATE.helpSearchModal) return;
           executeWindowKeybind(kb.spec);
         });
         if (kh) registeredWindowHotkeys.push(kh);
@@ -9217,6 +9222,7 @@
       } catch (e) {
       }
       STATE.helpSearchModal = null;
+      syncManagedHotkeysRegistration();
     }
   }
   function openHelpSearchInput(asCommandMode = false) {
@@ -9296,6 +9302,7 @@
       }
     };
     STATE.helpSearchModal = m;
+    syncManagedHotkeysRegistration();
     const sf = m.frame();
     const searchY = Math.round(vf.y + vf.height * 0.84 - sf.height);
     m.origin = {
@@ -9395,14 +9402,16 @@
   var activeMonitorDraft = null;
   var monitorDesignerModal = null;
   function syncManagedHotkeysRegistration() {
-    const shouldDisable = STATE.wmPaused || STATE.hotkeysPassthrough;
-    if (shouldDisable && STATE.resizeMode) {
+    const isPausedOrPassthrough = STATE.wmPaused || STATE.hotkeysPassthrough;
+    const isInputOpen = Boolean(STATE.promptModal || STATE.helpSearchModal);
+    const shouldDisable = isPausedOrPassthrough || isInputOpen;
+    if (isPausedOrPassthrough && STATE.resizeMode) {
       exitResizeMode();
     }
-    if (shouldDisable && STATE.monitorLayoutMode) {
+    if (isPausedOrPassthrough && STATE.monitorLayoutMode) {
       exitMonitorLayoutMode();
     }
-    if (shouldDisable && STATE.helpOpen) {
+    if (isPausedOrPassthrough && STATE.helpOpen) {
       closeHelpOverlay();
     }
     for (const kh of STATE.managedKeys) {
@@ -9813,7 +9822,7 @@ ${pct}${padLine}`;
       return;
     }
     const kh = new Key(key, modifiers, () => {
-      if (STATE.wmPaused || STATE.hotkeysPassthrough) return;
+      if (STATE.wmPaused || STATE.hotkeysPassthrough || STATE.promptModal || STATE.helpSearchModal) return;
       callback();
     });
     STATE.managedKeys.push(kh);
@@ -10792,7 +10801,7 @@ ${pct}${padLine}`;
     }
     for (const def of effectiveMap.values()) {
       const kh = new Key(def.key, def.mods, () => {
-        if (STATE.wmPaused || STATE.hotkeysPassthrough) return;
+        if (STATE.wmPaused || STATE.hotkeysPassthrough || STATE.promptModal || STATE.helpSearchModal) return;
         def.callback();
       });
       STATE.managedKeys.push(kh);

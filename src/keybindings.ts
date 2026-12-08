@@ -140,7 +140,7 @@ export function bindKey(key: string, modifiers: ModifierKey[], callback: () => v
     return;
   }
   const kh = new Key(key, modifiers, () => {
-    if (STATE.wmPaused || STATE.hotkeysPassthrough) return;
+    if (STATE.wmPaused || STATE.hotkeysPassthrough || STATE.promptModal || STATE.helpSearchModal) return;
     callback();
   });
   STATE.managedKeys.push(kh);
@@ -1230,7 +1230,7 @@ export function registerModeKeybindings(): void {
   // Instantiate final Carbon hotkeys
   for (const def of effectiveMap.values()) {
     const kh = new Key(def.key, def.mods, () => {
-      if (STATE.wmPaused || STATE.hotkeysPassthrough) return;
+      if (STATE.wmPaused || STATE.hotkeysPassthrough || STATE.promptModal || STATE.helpSearchModal) return;
       def.callback();
     });
     STATE.managedKeys.push(kh);
