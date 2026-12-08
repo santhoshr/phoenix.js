@@ -141,6 +141,7 @@
     parked: /* @__PURE__ */ new Set(),
     shaded: /* @__PURE__ */ new Set(),
     pseudotiled: /* @__PURE__ */ new Set(),
+    pinnedWindows: /* @__PURE__ */ new Set(),
     minimized: [],
     fullScreenSpaces: /* @__PURE__ */ new Map(),
     fullScreenWinHashes: /* @__PURE__ */ new Set(),
@@ -179,6 +180,9 @@
     ignoreEventsUntil: 0,
     restoreProgress: null,
     windowKeybinds: [],
+    windowRules: [],
+    rulesAutoApply: true,
+    ruleAppliedSnapshots: {},
     keyOverrides: [],
     commandHistory: [],
     lastActionLabel: "",
@@ -2080,7 +2084,8 @@
         if (!meta || !meta.win) continue;
         const lp = meta.lastPlacement;
         if (lp && lp.screenId && lp.screenId !== ss.screenId) continue;
-        const shouldBeVisible = lp ? lp.isScratchpad ? sp.visible : visibleWsIndices.has(lp.wsIndex) : true;
+        const isPinned = STATE.pinnedWindows.has(h);
+        const shouldBeVisible = isPinned ? true : lp ? lp.isScratchpad ? sp.visible : visibleWsIndices.has(lp.wsIndex) : true;
         if (!shouldBeVisible) {
           if (!STATE.parked.has(h)) {
             try {
@@ -2102,6 +2107,11 @@
               meta.win.raise();
             } catch (e) {
             }
+          }
+        } else if (isPinned) {
+          try {
+            meta.win.raise();
+          } catch (e) {
           }
         }
       }
@@ -2133,6 +2143,178 @@
     }
     renderPersistentHUD(scr);
     renderFrameTabBars(scr);
+  }
+
+  // src/userPrefs.ts
+  var VALID_MODS = /* @__PURE__ */ new Set(["ctrl", "control", "alt", "option", "cmd", "command", "shift"]);
+  function sanitizeModList(raw) {
+    if (!Array.isArray(raw) || raw.length === 0) return null;
+    const cleaned = raw.filter((m) => typeof m === "string" && VALID_MODS.has(m));
+    return cleaned.length > 0 ? cleaned : null;
+  }
+  function sanitizeWindowKeybinds(raw) {
+    if (!Array.isArray(raw)) return [];
+    return raw.filter(
+      (kb) => kb && typeof kb.spec === "string" && typeof kb.key === "string" && Array.isArray(kb.mods) && typeof kb.appName === "string"
+    ).map((kb) => ({
+      spec: kb.spec,
+      key: kb.key,
+      mods: [...kb.mods],
+      appName: kb.appName,
+      bundleId: typeof kb.bundleId === "string" ? kb.bundleId : null,
+      title: typeof kb.title === "string" ? kb.title : "",
+      winHash: null,
+      matchClass: Boolean(kb.matchClass)
+    }));
+  }
+  function sanitizeKeyOverrides(raw) {
+    if (!Array.isArray(raw)) return [];
+    return raw.filter(
+      (ov) => ov && (ov.op === "rebind" || ov.op === "add" || ov.op === "remove") && typeof ov.fromSpec === "string" && (ov.op === "remove" || typeof ov.toSpec === "string" && typeof ov.toKey === "string" && Array.isArray(ov.toMods))
+    ).map((ov) => ({
+      op: ov.op,
+      fromSpec: ov.fromSpec,
+      toSpec: typeof ov.toSpec === "string" ? ov.toSpec : void 0,
+      toKey: typeof ov.toKey === "string" ? ov.toKey : void 0,
+      toMods: Array.isArray(ov.toMods) ? [...ov.toMods] : void 0,
+      fromRaw: typeof ov.fromRaw === "string" ? ov.fromRaw : void 0,
+      toRaw: typeof ov.toRaw === "string" ? ov.toRaw : void 0,
+      action: typeof ov.action === "string" ? ov.action : void 0,
+      actionArg: typeof ov.actionArg === "string" ? ov.actionArg : void 0
+    }));
+  }
+  function sanitizeWindowRules(raw) {
+    if (!Array.isArray(raw)) return [];
+    const out = [];
+    for (let i = 0; i < raw.length; i++) {
+      const r = raw[i];
+      if (!r || typeof r !== "object" || !r.match || typeof r.match !== "object" || !r.actions || typeof r.actions !== "object") {
+        continue;
+      }
+      const match = {};
+      if (typeof r.match.class === "string" && r.match.class.trim()) match.class = r.match.class.trim();
+      if (typeof r.match.bundleId === "string" && r.match.bundleId.trim()) match.bundleId = r.match.bundleId.trim();
+      if (typeof r.match.title === "string" && r.match.title.trim()) match.title = r.match.title.trim();
+      if (!match.class && !match.bundleId && !match.title) continue;
+      const actions = {};
+      if (typeof r.actions.tag === "string" && r.actions.tag.trim()) actions.tag = r.actions.tag.trim();
+      if (typeof r.actions.floating === "boolean") actions.floating = r.actions.floating;
+      if (typeof r.actions.pseudotile === "boolean") actions.pseudotile = r.actions.pseudotile;
+      if (r.actions.floatplacement === "center" || r.actions.floatplacement === "none") {
+        actions.floatplacement = r.actions.floatplacement;
+      }
+      if (typeof r.actions.pin === "boolean") actions.pin = r.actions.pin;
+      if (typeof r.actions.scratchpad === "boolean") actions.scratchpad = r.actions.scratchpad;
+      if (typeof r.actions.shade === "boolean") actions.shade = r.actions.shade;
+      if (typeof r.actions.focus === "boolean") actions.focus = r.actions.focus;
+      if (typeof r.actions.switchtag === "boolean") actions.switchtag = r.actions.switchtag;
+      if (typeof r.actions.manage === "boolean") actions.manage = r.actions.manage;
+      if (typeof r.actions.once === "boolean") actions.once = r.actions.once;
+      if (Object.keys(actions).length === 0) continue;
+      out.push({
+        id: typeof r.id === "string" && r.id ? r.id : `R_loaded_${i + 1}`,
+        match,
+        actions
+      });
+    }
+    return out;
+  }
+  function saveUserPrefs() {
+    if (typeof Storage === "undefined") return;
+    const payload = {
+      version: 1,
+      meta: [...KEY_CONFIG.META],
+      altMeta: [...KEY_CONFIG.ALTMETA],
+      windowKeybinds: STATE.windowKeybinds.map((kb) => ({
+        spec: kb.spec,
+        key: kb.key,
+        mods: [...kb.mods],
+        appName: kb.appName,
+        bundleId: kb.bundleId,
+        title: kb.title,
+        winHash: null,
+        matchClass: Boolean(kb.matchClass)
+      })),
+      windowRules: STATE.windowRules.map((r) => ({
+        id: r.id,
+        match: { ...r.match },
+        actions: { ...r.actions }
+      })),
+      rulesAutoApply: STATE.rulesAutoApply,
+      keyOverrides: STATE.keyOverrides.map((ov) => ({
+        op: ov.op,
+        fromSpec: ov.fromSpec,
+        toSpec: ov.toSpec,
+        toKey: ov.toKey,
+        toMods: ov.toMods ? [...ov.toMods] : void 0,
+        fromRaw: ov.fromRaw,
+        toRaw: ov.toRaw,
+        action: ov.action,
+        actionArg: ov.actionArg
+      })),
+      hudVisible: STATE.hudVisible,
+      showFrameTabBars: CONFIG.SHOW_FRAME_TAB_BARS,
+      gap: CONFIG.GAP,
+      fakeNotionWM: STATE.fakeNotionWM,
+      commandHistory: STATE.commandHistory.slice(0, 40)
+    };
+    try {
+      Storage.set(STORAGE_USER_PREFS_KEY, payload);
+    } catch (e) {
+    }
+  }
+  function loadUserPrefs() {
+    if (typeof Storage === "undefined") return;
+    try {
+      const stored = Storage.get(STORAGE_USER_PREFS_KEY);
+      if (!stored || typeof stored !== "object") return;
+      const savedMeta = sanitizeModList(stored.meta);
+      const savedAltMeta = sanitizeModList(stored.altMeta);
+      if (savedMeta) {
+        setMetaModifiers(savedMeta, savedAltMeta || void 0);
+      }
+      STATE.windowKeybinds = sanitizeWindowKeybinds(stored.windowKeybinds);
+      STATE.windowRules = sanitizeWindowRules(stored.windowRules);
+      if (typeof stored.rulesAutoApply === "boolean") {
+        STATE.rulesAutoApply = stored.rulesAutoApply;
+      }
+      STATE.keyOverrides = sanitizeKeyOverrides(stored.keyOverrides);
+      if (typeof stored.hudVisible === "boolean") {
+        STATE.hudVisible = stored.hudVisible;
+      }
+      if (typeof stored.showFrameTabBars === "boolean") {
+        CONFIG.SHOW_FRAME_TAB_BARS = stored.showFrameTabBars;
+      }
+      if (typeof stored.gap === "number" && !isNaN(stored.gap)) {
+        CONFIG.GAP = Math.min(40, Math.max(0, Math.round(stored.gap)));
+      }
+      if (typeof stored.fakeNotionWM === "boolean") {
+        STATE.fakeNotionWM = stored.fakeNotionWM;
+      }
+      if (Array.isArray(stored.commandHistory)) {
+        STATE.commandHistory = stored.commandHistory.filter((s) => typeof s === "string" && s.trim().length > 0).slice(0, 40);
+      }
+    } catch (e) {
+    }
+  }
+  function resetUserPrefs() {
+    setMetaModifiers(DEFAULT_META, DEFAULT_ALTMETA);
+    STATE.windowKeybinds = [];
+    STATE.windowRules = [];
+    STATE.rulesAutoApply = true;
+    STATE.ruleAppliedSnapshots = {};
+    STATE.keyOverrides = [];
+    STATE.commandHistory = [];
+    STATE.hudVisible = true;
+    STATE.fakeNotionWM = false;
+    CONFIG.SHOW_FRAME_TAB_BARS = false;
+    CONFIG.GAP = 4;
+    if (typeof Storage !== "undefined") {
+      try {
+        Storage.remove(STORAGE_USER_PREFS_KEY);
+      } catch (e) {
+      }
+    }
   }
 
   // src/workspaces.ts
@@ -2929,6 +3111,992 @@
     renderPersistentHUD(targetScreen);
   }
 
+  // src/rules.ts
+  var ALL_RULE_ACTION_KEYS = [
+    "tag",
+    "floating",
+    "pseudotile",
+    "floatplacement",
+    "pin",
+    "scratchpad",
+    "shade",
+    "focus",
+    "switchtag",
+    "manage",
+    "once"
+  ];
+  var ACTION_KEY_ALIASES = {
+    tag: "tag",
+    ws: "tag",
+    workspace: "tag",
+    floating: "floating",
+    float: "floating",
+    pseudotile: "pseudotile",
+    pseudo: "pseudotile",
+    floatplacement: "floatplacement",
+    placement: "floatplacement",
+    pin: "pin",
+    sticky: "pin",
+    scratchpad: "scratchpad",
+    sp: "scratchpad",
+    shade: "shade",
+    focus: "focus",
+    switchtag: "switchtag",
+    manage: "manage",
+    once: "once"
+  };
+  var MATCH_KEYWORD_MAP = {
+    class: "class",
+    app: "class",
+    bundle_id: "bundleId",
+    bundle: "bundleId",
+    bundleid: "bundleId",
+    title: "title"
+  };
+  var ruleIdCounter = 1;
+  function nextRuleId() {
+    return `R${Date.now().toString(36)}_${ruleIdCounter++}`;
+  }
+  function getCurrentWindowInfo(explicitWin) {
+    let win = explicitWin || null;
+    if (!win) {
+      try {
+        const scr = currentScreen();
+        const ctx = getActiveTreeContext(scr);
+        const frame = findFrameById(ctx.root, ctx.activeFrameId);
+        if (frame && frame.tabs.length > 0) {
+          const h = frame.tabs[Math.min(frame.activeTab, frame.tabs.length - 1)];
+          if (h && STATE.windows[h] && STATE.windows[h].win) {
+            win = STATE.windows[h].win;
+          }
+        }
+      } catch (e) {
+      }
+      if (!win) {
+        try {
+          win = Window.focused() || null;
+        } catch (e) {
+        }
+      }
+    }
+    if (!win) {
+      return {
+        win: null,
+        hash: null,
+        appName: "",
+        className: "",
+        bundleId: null,
+        title: "",
+        pid: null,
+        locLabel: "none",
+        stateLabel: "none",
+        frameLabel: "none"
+      };
+    }
+    let hash = null;
+    let appName = "";
+    let bundleId = null;
+    let title = "";
+    let pid = null;
+    let frameLabel = "unknown";
+    try {
+      hash = Number(win.hash()) || null;
+    } catch (e) {
+    }
+    const meta = hash ? STATE.windows[hash] : null;
+    if (meta) {
+      appName = meta.appName || "";
+      bundleId = meta.bundleId || null;
+      title = meta.rawTitle || meta.title || "";
+      pid = meta.pid || null;
+    }
+    try {
+      const app = win.app();
+      if (app) {
+        if (!appName) appName = app.name() || "";
+        if (!bundleId) bundleId = app.bundleIdentifier() || null;
+        if (!pid) pid = app.processIdentifier() || null;
+      }
+    } catch (e) {
+    }
+    try {
+      const liveTitle = safeWindowTitle(win);
+      if (liveTitle) title = liveTitle;
+    } catch (e) {
+    }
+    try {
+      const f = win.frame();
+      if (f) {
+        frameLabel = `${Math.round(f.x)},${Math.round(f.y)} ${Math.round(f.width)}x${Math.round(f.height)}`;
+      }
+    } catch (e) {
+    }
+    let locLabel = "untracked";
+    if (hash) {
+      const loc = findWindowLocation(hash);
+      if (loc) {
+        if (loc.type === "workspace") {
+          locLabel = `WS ${loc.workspace.index + 1} (${loc.frame.id})`;
+        } else if (loc.type === "scratchpad") {
+          locLabel = `Scratchpad (${loc.frame.id})`;
+        } else if (loc.type === "floating") {
+          const lp = meta && meta.lastPlacement;
+          locLabel = lp ? lp.isScratchpad ? "Floating (Scratchpad)" : `Floating (WS ${lp.wsIndex + 1})` : "Floating";
+        }
+      }
+    }
+    const states = [];
+    if (hash) {
+      if (STATE.floating.has(hash)) states.push("floating");
+      else states.push("tiled");
+      if (STATE.pseudotiled.has(hash)) states.push("pseudotile");
+      if (STATE.pinnedWindows.has(hash)) states.push("pinned");
+      if (STATE.shaded.has(hash)) states.push("shaded");
+      if (STATE.tagged.has(hash)) states.push("tagged");
+      if (STATE.parked.has(hash)) states.push("parked");
+    }
+    return {
+      win,
+      hash,
+      appName,
+      className: appName,
+      bundleId,
+      title,
+      pid,
+      locLabel,
+      stateLabel: states.length > 0 ? states.join(", ") : "normal",
+      frameLabel
+    };
+  }
+  function tokenizeRuleArgs(input) {
+    const tokens = [];
+    let cur = "";
+    let quote = null;
+    for (let i = 0; i < input.length; i++) {
+      const ch = input[i];
+      if (quote) {
+        if (ch === quote) {
+          quote = null;
+        } else if (ch === "\\" && i + 1 < input.length && input[i + 1] === quote) {
+          cur += input[++i];
+        } else {
+          cur += ch;
+        }
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (/\s/.test(ch)) {
+        if (cur.length > 0) {
+          tokens.push(cur);
+          cur = "";
+        }
+      } else {
+        cur += ch;
+      }
+    }
+    if (cur.length > 0) tokens.push(cur);
+    return tokens;
+  }
+  function quoteIfNeeded(val) {
+    return /\s/.test(val) ? `"${val.replace(/"/g, '\\"')}"` : val;
+  }
+  function formatRuleMatch(match) {
+    const parts = [];
+    if (match.class) parts.push(`class=${quoteIfNeeded(match.class)}`);
+    if (match.bundleId) parts.push(`bundle_id=${quoteIfNeeded(match.bundleId)}`);
+    if (match.title) parts.push(`title=${quoteIfNeeded(match.title)}`);
+    return parts.length > 0 ? parts.join(" ") : "*";
+  }
+  function formatRuleActions(actions) {
+    const parts = [];
+    if (actions.tag !== void 0) parts.push(`tag=${quoteIfNeeded(actions.tag)}`);
+    if (actions.floating !== void 0) parts.push(`floating=${actions.floating ? "on" : "off"}`);
+    if (actions.pseudotile !== void 0) parts.push(`pseudotile=${actions.pseudotile ? "on" : "off"}`);
+    if (actions.floatplacement !== void 0) parts.push(`floatplacement=${actions.floatplacement}`);
+    if (actions.pin !== void 0) parts.push(`pin=${actions.pin ? "on" : "off"}`);
+    if (actions.scratchpad !== void 0) parts.push(`scratchpad=${actions.scratchpad ? "on" : "off"}`);
+    if (actions.shade !== void 0) parts.push(`shade=${actions.shade ? "on" : "off"}`);
+    if (actions.focus !== void 0) parts.push(`focus=${actions.focus ? "on" : "off"}`);
+    if (actions.switchtag !== void 0) parts.push(`switchtag=${actions.switchtag ? "on" : "off"}`);
+    if (actions.manage !== void 0) parts.push(`manage=${actions.manage ? "on" : "off"}`);
+    if (actions.once !== void 0) parts.push(`once=${actions.once ? "on" : "off"}`);
+    return parts.join(" ");
+  }
+  function formatRuleSummary(rule) {
+    return `${formatRuleMatch(rule.match)}  →  ${formatRuleActions(rule.actions)}`;
+  }
+  function normalizeMatchKey(match) {
+    return JSON.stringify({
+      c: (match.class || "").trim().toLowerCase(),
+      b: (match.bundleId || "").trim().toLowerCase(),
+      t: (match.title || "").trim().toLowerCase()
+    });
+  }
+  function hasAnyMatchField(match) {
+    return Boolean(match.class || match.bundleId || match.title);
+  }
+  function hasAnyAction(actions) {
+    return ALL_RULE_ACTION_KEYS.some((k) => actions[k] !== void 0);
+  }
+  function parseBoolVal(raw) {
+    const v = raw.trim().toLowerCase();
+    if (v === "on" || v === "true" || v === "1" || v === "yes") return true;
+    if (v === "off" || v === "false" || v === "0" || v === "no") return false;
+    return null;
+  }
+  function matchFieldValue(actual, pattern) {
+    const a = (actual || "").trim();
+    const p = pattern.trim();
+    if (!p) return true;
+    if (p.length >= 2 && p.startsWith("/")) {
+      const lastSlash = p.lastIndexOf("/");
+      if (lastSlash > 0) {
+        const body = p.slice(1, lastSlash);
+        const flags = p.slice(lastSlash + 1) || "i";
+        try {
+          return new RegExp(body, flags).test(a);
+        } catch (e) {
+        }
+      }
+    }
+    return a.toLowerCase().includes(p.toLowerCase());
+  }
+  function doesRuleMatchInfo(rule, info) {
+    const m = rule.match;
+    if (!hasAnyMatchField(m)) return false;
+    if (m.class && !matchFieldValue(info.appName, m.class)) return false;
+    if (m.bundleId && !matchFieldValue(info.bundleId || "", m.bundleId)) return false;
+    if (m.title && !matchFieldValue(info.title, m.title)) return false;
+    return true;
+  }
+  function findMatchingRulesForInfo(info) {
+    return STATE.windowRules.filter((r) => doesRuleMatchInfo(r, info));
+  }
+  function tryConsumeBareMatcher(token, match, curInfo) {
+    const low = token.toLowerCase();
+    const segs = low.split("/").filter(Boolean);
+    if (segs.length === 0) return { consumed: false };
+    if (!segs.every((s) => Boolean(MATCH_KEYWORD_MAP[s]))) {
+      return { consumed: false };
+    }
+    for (const s of segs) {
+      const field = MATCH_KEYWORD_MAP[s];
+      if (field === "class") {
+        if (!curInfo.appName) return { consumed: true, error: "No active window class/app to match" };
+        match.class = curInfo.appName;
+      } else if (field === "bundleId") {
+        if (!curInfo.bundleId) return { consumed: true, error: "Current window has no bundle_id" };
+        match.bundleId = curInfo.bundleId;
+      } else if (field === "title") {
+        if (!curInfo.title) return { consumed: true, error: "Current window has no title to match" };
+        match.title = curInfo.title;
+      }
+    }
+    return { consumed: true };
+  }
+  function parseRuleArgs(rawArgs, curInfo) {
+    const info = curInfo || getCurrentWindowInfo();
+    const tokens = tokenizeRuleArgs(rawArgs);
+    const match = {};
+    const actions = {};
+    for (const tok of tokens) {
+      const eqIdx = tok.indexOf("=");
+      if (eqIdx > 0) {
+        const kRaw = tok.slice(0, eqIdx).trim().toLowerCase();
+        const vRaw = tok.slice(eqIdx + 1).trim();
+        if (!vRaw) {
+          return { ok: false, match, actions, defaultedToCurrentClass: false, error: `Missing value for "${kRaw}="` };
+        }
+        const matchField = MATCH_KEYWORD_MAP[kRaw];
+        if (matchField) {
+          match[matchField] = vRaw;
+          continue;
+        }
+        const actKey = ACTION_KEY_ALIASES[kRaw];
+        if (!actKey) {
+          return { ok: false, match, actions, defaultedToCurrentClass: false, error: `Unknown rule key "${kRaw}"` };
+        }
+        if (actKey === "tag") {
+          actions.tag = vRaw;
+        } else if (actKey === "floatplacement") {
+          const pv = vRaw.toLowerCase();
+          if (pv !== "center" && pv !== "none") {
+            return {
+              ok: false,
+              match,
+              actions,
+              defaultedToCurrentClass: false,
+              error: `Invalid floatplacement "${vRaw}" (use center or none)`
+            };
+          }
+          actions.floatplacement = pv;
+        } else {
+          const b = parseBoolVal(vRaw);
+          if (b === null) {
+            return {
+              ok: false,
+              match,
+              actions,
+              defaultedToCurrentClass: false,
+              error: `Invalid boolean for ${actKey}="${vRaw}" (use on/off)`
+            };
+          }
+          actions[actKey] = b;
+        }
+        continue;
+      }
+      const bareMatch = tryConsumeBareMatcher(tok, match, info);
+      if (bareMatch.consumed) {
+        if (bareMatch.error) {
+          return { ok: false, match, actions, defaultedToCurrentClass: false, error: bareMatch.error };
+        }
+        continue;
+      }
+      const low = tok.toLowerCase();
+      if (low === "center") {
+        actions.floatplacement = "center";
+        continue;
+      }
+      const bareActKey = ACTION_KEY_ALIASES[low];
+      if (bareActKey && bareActKey !== "tag" && bareActKey !== "floatplacement") {
+        actions[bareActKey] = true;
+        continue;
+      }
+      return {
+        ok: false,
+        match,
+        actions,
+        defaultedToCurrentClass: false,
+        error: `Unknown token "${tok}" (use class/title/bundle_id or key=val)`
+      };
+    }
+    let defaultedToCurrentClass = false;
+    if (!hasAnyMatchField(match)) {
+      if (info.appName) {
+        match.class = info.appName;
+        defaultedToCurrentClass = true;
+      } else {
+        return {
+          ok: false,
+          match,
+          actions,
+          defaultedToCurrentClass: false,
+          error: "Specify a matcher (class, title, bundle_id, or class=<name>)"
+        };
+      }
+    }
+    if (!hasAnyAction(actions)) {
+      return {
+        ok: false,
+        match,
+        actions,
+        defaultedToCurrentClass,
+        error: "Specify at least one attribute (e.g. tag=2, floating=on, pseudotile=on, pin=on)"
+      };
+    }
+    return { ok: true, match, actions, defaultedToCurrentClass };
+  }
+  function executeRuleCommand(rawArgs, curInfo) {
+    const parsed = parseRuleArgs(rawArgs, curInfo);
+    if (!parsed.ok) {
+      return { ok: false, message: parsed.error || "Invalid rule syntax" };
+    }
+    const key = normalizeMatchKey(parsed.match);
+    const existingIdx = STATE.windowRules.findIndex((r) => normalizeMatchKey(r.match) === key);
+    if (existingIdx >= 0) {
+      const existing = STATE.windowRules[existingIdx];
+      existing.actions = { ...existing.actions, ...parsed.actions };
+      saveUserPrefs();
+      return {
+        ok: true,
+        message: `Updated rule #${existingIdx + 1}: ${formatRuleSummary(existing)}`
+      };
+    }
+    const newRule = {
+      id: nextRuleId(),
+      match: parsed.match,
+      actions: parsed.actions
+    };
+    STATE.windowRules.push(newRule);
+    saveUserPrefs();
+    return {
+      ok: true,
+      message: `Added rule #${STATE.windowRules.length}: ${formatRuleSummary(newRule)}`
+    };
+  }
+  function parseUnruleArgs(rawArgs, curInfo) {
+    const info = curInfo || getCurrentWindowInfo();
+    const tokens = tokenizeRuleArgs(rawArgs);
+    const match = {};
+    const attrKeys = [];
+    const ruleIndices = [];
+    let clearFlag = false;
+    if (tokens.length === 0) {
+      return {
+        ok: false,
+        clearAll: false,
+        clearRule: false,
+        ruleIndices,
+        match,
+        attrKeys,
+        error: "Usage: unrule <#|class/title|match> [attr...|clear]  or  unrule clear"
+      };
+    }
+    for (const tok of tokens) {
+      const low = tok.toLowerCase();
+      if (low === "clear" || low === "all") {
+        clearFlag = true;
+        continue;
+      }
+      if (/^\d+$/.test(tok)) {
+        ruleIndices.push(parseInt(tok, 10));
+        continue;
+      }
+      const eqIdx = tok.indexOf("=");
+      if (eqIdx > 0) {
+        const kRaw = tok.slice(0, eqIdx).trim().toLowerCase();
+        const vRaw = tok.slice(eqIdx + 1).trim();
+        const matchField = MATCH_KEYWORD_MAP[kRaw];
+        if (matchField && vRaw) {
+          match[matchField] = vRaw;
+          continue;
+        }
+        const actKey2 = ACTION_KEY_ALIASES[kRaw];
+        if (actKey2) {
+          if (!attrKeys.includes(actKey2)) attrKeys.push(actKey2);
+          continue;
+        }
+        return {
+          ok: false,
+          clearAll: false,
+          clearRule: false,
+          ruleIndices,
+          match,
+          attrKeys,
+          error: `Unknown token "${tok}"`
+        };
+      }
+      const bareMatch = tryConsumeBareMatcher(tok, match, info);
+      if (bareMatch.consumed) {
+        if (bareMatch.error) {
+          return {
+            ok: false,
+            clearAll: false,
+            clearRule: false,
+            ruleIndices,
+            match,
+            attrKeys,
+            error: bareMatch.error
+          };
+        }
+        continue;
+      }
+      const actKey = ACTION_KEY_ALIASES[low];
+      if (actKey) {
+        if (!attrKeys.includes(actKey)) attrKeys.push(actKey);
+        continue;
+      }
+      return {
+        ok: false,
+        clearAll: false,
+        clearRule: false,
+        ruleIndices,
+        match,
+        attrKeys,
+        error: `Unknown token "${tok}"`
+      };
+    }
+    const hasTarget = ruleIndices.length > 0 || hasAnyMatchField(match);
+    if (clearFlag && !hasTarget) {
+      return {
+        ok: true,
+        clearAll: true,
+        clearRule: true,
+        ruleIndices,
+        match,
+        attrKeys
+      };
+    }
+    if (!hasTarget) {
+      return {
+        ok: false,
+        clearAll: false,
+        clearRule: false,
+        ruleIndices,
+        match,
+        attrKeys,
+        error: "Specify a rule # or matcher (e.g. unrule class/title pin, unrule 1 clear)"
+      };
+    }
+    return {
+      ok: true,
+      clearAll: false,
+      clearRule: clearFlag || attrKeys.length === 0,
+      ruleIndices,
+      match,
+      attrKeys
+    };
+  }
+  function resolveTargetRuleIndices(ruleIndices, match) {
+    const out = /* @__PURE__ */ new Set();
+    for (const num of ruleIndices) {
+      if (num >= 1 && num <= STATE.windowRules.length) {
+        out.add(num - 1);
+      }
+    }
+    if (hasAnyMatchField(match)) {
+      const exactKey = normalizeMatchKey(match);
+      let exactFound = false;
+      STATE.windowRules.forEach((r, idx) => {
+        if (normalizeMatchKey(r.match) === exactKey) {
+          out.add(idx);
+          exactFound = true;
+        }
+      });
+      if (!exactFound) {
+        STATE.windowRules.forEach((r, idx) => {
+          const classOk = !match.class || r.match.class && matchFieldValue(r.match.class, match.class);
+          const bundleOk = !match.bundleId || r.match.bundleId && matchFieldValue(r.match.bundleId, match.bundleId);
+          const titleOk = !match.title || r.match.title && matchFieldValue(r.match.title, match.title);
+          if (classOk && bundleOk && titleOk) {
+            out.add(idx);
+          }
+        });
+      }
+    }
+    return Array.from(out).sort((a, b) => a - b);
+  }
+  function executeUnruleCommand(rawArgs, curInfo) {
+    const parsed = parseUnruleArgs(rawArgs, curInfo);
+    if (!parsed.ok) {
+      return { ok: false, message: parsed.error || "Invalid unrule syntax" };
+    }
+    if (parsed.clearAll) {
+      const count = STATE.windowRules.length;
+      STATE.windowRules = [];
+      saveUserPrefs();
+      return {
+        ok: true,
+        message: `Cleared all ${count} window rule${count === 1 ? "" : "s"}`
+      };
+    }
+    const targetIdxs = resolveTargetRuleIndices(parsed.ruleIndices, parsed.match);
+    if (targetIdxs.length === 0) {
+      return { ok: false, message: "No matching rule found" };
+    }
+    if (parsed.clearRule) {
+      const targetSet = new Set(targetIdxs);
+      STATE.windowRules = STATE.windowRules.filter((_, idx) => !targetSet.has(idx));
+      saveUserPrefs();
+      return {
+        ok: true,
+        message: `Removed ${targetIdxs.length} rule${targetIdxs.length === 1 ? "" : "s"}`
+      };
+    }
+    let attrsRemoved = 0;
+    let rulesRemoved = 0;
+    const toDelete = /* @__PURE__ */ new Set();
+    for (const idx of targetIdxs) {
+      const rule = STATE.windowRules[idx];
+      for (const k of parsed.attrKeys) {
+        if (rule.actions[k] !== void 0) {
+          delete rule.actions[k];
+          attrsRemoved++;
+        }
+      }
+      if (!hasAnyAction(rule.actions)) {
+        toDelete.add(idx);
+        rulesRemoved++;
+      }
+    }
+    if (toDelete.size > 0) {
+      STATE.windowRules = STATE.windowRules.filter((_, idx) => !toDelete.has(idx));
+    }
+    if (attrsRemoved === 0) {
+      return {
+        ok: false,
+        message: `Matched rule(s) did not have attribute(s): ${parsed.attrKeys.join(", ")}`
+      };
+    }
+    saveUserPrefs();
+    return {
+      ok: true,
+      message: rulesRemoved > 0 ? `Removed ${parsed.attrKeys.join(", ")} (deleted ${rulesRemoved} empty rule${rulesRemoved === 1 ? "" : "s"})` : `Removed ${parsed.attrKeys.join(", ")} from ${targetIdxs.length} rule${targetIdxs.length === 1 ? "" : "s"}`
+    };
+  }
+  function resolveWorkspaceByTag(workspaces, tag) {
+    const t = tag.trim();
+    if (!t) return null;
+    if (/^\d+$/.test(t)) {
+      const idx = parseInt(t, 10) - 1;
+      if (idx >= 0 && idx < workspaces.length) return workspaces[idx];
+      return null;
+    }
+    const low = t.toLowerCase();
+    return workspaces.find((w) => w.name.toLowerCase() === low) || workspaces.find((w) => w.name.toLowerCase().includes(low)) || null;
+  }
+  function mergeRuleActions(rules) {
+    const combined = {};
+    for (const r of rules) {
+      Object.assign(combined, r.actions);
+    }
+    return combined;
+  }
+  function captureWindowSnapshotIfNeeded(hash) {
+    if (STATE.ruleAppliedSnapshots[hash]) return;
+    const meta = STATE.windows[hash];
+    const loc = findWindowLocation(hash);
+    const snap = {
+      wasFloating: STATE.floating.has(hash),
+      wasPseudotiled: STATE.pseudotiled.has(hash),
+      wasShaded: STATE.shaded.has(hash),
+      wasPinned: STATE.pinnedWindows.has(hash),
+      wasScratchpad: loc?.type === "scratchpad",
+      wsIndex: loc?.type === "workspace" ? loc.workspace.index : meta?.lastPlacement?.wsIndex ?? null,
+      frameId: loc && loc.type !== "floating" ? loc.frame.id : meta?.lastPlacement?.frameId ?? null,
+      screenId: loc && loc.type !== "floating" ? loc.screenState.screenId : meta?.lastPlacement?.screenId ?? null,
+      floatRect: meta?.floatRect ? { ...meta.floatRect } : null
+    };
+    STATE.ruleAppliedSnapshots[hash] = snap;
+  }
+  function centerFloatingWindowOnScreen(win, hash, scr) {
+    try {
+      const vf = scr.visibleFrame();
+      const cur = win.frame();
+      const w = cur && cur.width >= 100 ? Math.min(cur.width, Math.round(vf.width * 0.92)) : Math.round(vf.width * 0.6);
+      const h = cur && cur.height >= 80 ? Math.min(cur.height, Math.round(vf.height * 0.9)) : Math.round(vf.height * 0.6);
+      const rect = {
+        x: Math.round(vf.x + (vf.width - w) / 2),
+        y: Math.round(vf.y + (vf.height - h) / 2),
+        width: w,
+        height: h
+      };
+      win.setFrame(rect);
+      const meta = STATE.windows[hash];
+      if (meta) {
+        meta.floatRect = { ...rect };
+        meta.lastAppliedRect = { ...rect };
+      }
+    } catch (e) {
+    }
+  }
+  function applyCombinedActionsToWindow(win, hash, actions, isNewWindow) {
+    if (actions.manage === false) {
+      detachWindowEverywhere(hash);
+      STATE.floating.delete(hash);
+      STATE.pseudotiled.delete(hash);
+      STATE.pinnedWindows.delete(hash);
+      return "unmanaged";
+    }
+    captureWindowSnapshotIfNeeded(hash);
+    const scr = win.screen() || currentScreen();
+    const ss = getScreenState(scr);
+    if (!scr || !ss) return "applied";
+    const meta = STATE.windows[hash];
+    const wantFloating = actions.floating === true || actions.pin === true;
+    const wantTiled = actions.floating === false && actions.pin !== true;
+    let targetWs = null;
+    if (actions.tag) {
+      targetWs = resolveWorkspaceByTag(ss.workspaces, actions.tag);
+    }
+    if (actions.scratchpad === true) {
+      detachWindowEverywhere(hash);
+      STATE.floating.delete(hash);
+      const spFrame = findFrameById(ss.scratchpad.root, ss.scratchpad.activeFrameId) || getLeafFrames(ss.scratchpad.root)[0];
+      if (spFrame) {
+        attachWindowToFrame(win, spFrame);
+        ss.scratchpad.activeFrameId = spFrame.id;
+        if (actions.focus === true) {
+          ss.scratchpad.visible = true;
+          ss.scratchpad.focused = true;
+        }
+      }
+    } else if (wantFloating) {
+      detachWindowEverywhere(hash);
+      STATE.floating.add(hash);
+      if (meta) {
+        const wsIdx = targetWs ? targetWs.index : ss.activeWsIndex;
+        meta.lastPlacement = {
+          screenId: ss.screenId,
+          isScratchpad: false,
+          wsIndex: wsIdx,
+          frameId: meta.lastPlacement?.frameId || ""
+        };
+        if (!meta.floatRect) {
+          try {
+            const live = win.frame();
+            if (live && live.width >= 100 && live.height >= 60) {
+              meta.floatRect = { ...live };
+            }
+          } catch (e) {
+          }
+        }
+      }
+      if (actions.floatplacement === "center") {
+        centerFloatingWindowOnScreen(win, hash, scr);
+      }
+    } else if (targetWs) {
+      detachWindowEverywhere(hash);
+      STATE.floating.delete(hash);
+      const targetFrame = findFrameById(targetWs.root, targetWs.activeFrameId) || getLeafFrames(targetWs.root)[0];
+      if (targetFrame) {
+        attachWindowToFrame(win, targetFrame);
+        targetWs.activeFrameId = targetFrame.id;
+      }
+    } else if (wantTiled || isNewWindow && !findWindowLocation(hash)) {
+      const loc = findWindowLocation(hash);
+      if (!loc || loc.type === "floating") {
+        detachWindowEverywhere(hash);
+        STATE.floating.delete(hash);
+        const ctx = getActiveTreeContext(scr);
+        const targetFrame = findFrameById(ctx.root, ctx.activeFrameId) || getLeafFrames(ctx.root)[0] || null;
+        if (targetFrame) {
+          attachWindowToFrame(win, targetFrame);
+          ctx.activeFrameId = targetFrame.id;
+        }
+      }
+    }
+    if (actions.pseudotile === true) {
+      STATE.pseudotiled.add(hash);
+    } else if (actions.pseudotile === false) {
+      STATE.pseudotiled.delete(hash);
+    }
+    if (actions.pin === true) {
+      STATE.pinnedWindows.add(hash);
+    } else if (actions.pin === false) {
+      STATE.pinnedWindows.delete(hash);
+    }
+    if (actions.shade === true) {
+      STATE.shaded.add(hash);
+    } else if (actions.shade === false) {
+      STATE.shaded.delete(hash);
+    }
+    if (targetWs && actions.switchtag === true && ss.activeWsIndex !== targetWs.index) {
+      switchToWorkspace(targetWs.index);
+    }
+    if (actions.focus === true && !isNewWindow) {
+      try {
+        setEventGuard(180);
+        win.focus();
+        win.raise();
+      } catch (e) {
+      }
+    }
+    return "applied";
+  }
+  function consumeOnceRules(matchedRules) {
+    const onceIds = new Set(matchedRules.filter((r) => r.actions.once === true).map((r) => r.id));
+    if (onceIds.size === 0) return;
+    STATE.windowRules = STATE.windowRules.filter((r) => !onceIds.has(r.id));
+    saveUserPrefs();
+  }
+  function applyRulesToNewWindow(win, hash) {
+    if (!STATE.rulesAutoApply || STATE.windowRules.length === 0) return "none";
+    const meta = STATE.windows[hash];
+    const info = {
+      appName: meta?.appName || "",
+      bundleId: meta?.bundleId || null,
+      title: meta?.rawTitle || meta?.title || safeWindowTitle(win)
+    };
+    const matched = findMatchingRulesForInfo(info);
+    if (matched.length === 0) return "none";
+    const combined = mergeRuleActions(matched);
+    const res = applyCombinedActionsToWindow(win, hash, combined, true);
+    consumeOnceRules(matched);
+    if (res === "unmanaged") {
+      return "unmanaged";
+    }
+    const scr = win.screen() || currentScreen();
+    const shouldFocus = combined.focus !== false;
+    applyLayout(scr, {
+      forceResize: true,
+      raiseAll: true,
+      raiseActive: shouldFocus,
+      focusActive: shouldFocus
+    });
+    return "handled";
+  }
+  function selectRulesByFilter(filterArg, curInfo) {
+    const trimmed = (filterArg || "").trim();
+    if (!trimmed) {
+      return { ok: true, rules: [...STATE.windowRules] };
+    }
+    const info = curInfo || getCurrentWindowInfo();
+    const tokens = tokenizeRuleArgs(trimmed);
+    const ruleIndices = [];
+    const match = {};
+    for (const tok of tokens) {
+      if (/^\d+$/.test(tok)) {
+        ruleIndices.push(parseInt(tok, 10));
+        continue;
+      }
+      const eqIdx = tok.indexOf("=");
+      if (eqIdx > 0) {
+        const kRaw = tok.slice(0, eqIdx).trim().toLowerCase();
+        const vRaw = tok.slice(eqIdx + 1).trim();
+        const mf = MATCH_KEYWORD_MAP[kRaw];
+        if (mf && vRaw) {
+          match[mf] = vRaw;
+          continue;
+        }
+        return { ok: false, rules: [], error: `Unknown filter token "${tok}"` };
+      }
+      const bare = tryConsumeBareMatcher(tok, match, info);
+      if (bare.consumed) {
+        if (bare.error) return { ok: false, rules: [], error: bare.error };
+        continue;
+      }
+      return { ok: false, rules: [], error: `Unknown filter token "${tok}"` };
+    }
+    const idxs = resolveTargetRuleIndices(ruleIndices, match);
+    return { ok: true, rules: idxs.map((i) => STATE.windowRules[i]) };
+  }
+  function applyRulesToOpenWindows(filterArg, curInfo) {
+    if (STATE.windowRules.length === 0) {
+      return { ok: false, message: "No window rules defined" };
+    }
+    const sel = selectRulesByFilter(filterArg, curInfo);
+    if (!sel.ok) return { ok: false, message: sel.error || "Invalid filter" };
+    if (sel.rules.length === 0) return { ok: false, message: "No matching rules to apply" };
+    const affectedScreens = /* @__PURE__ */ new Set();
+    let appliedCount = 0;
+    const firedRules = [];
+    for (const key of Object.keys(STATE.windows)) {
+      const hash = Number(key);
+      const meta = STATE.windows[hash];
+      if (!meta || !meta.win) continue;
+      let liveWin = meta.win;
+      try {
+        if (!liveWin.isVisible() && !STATE.parked.has(hash)) continue;
+      } catch (e) {
+        continue;
+      }
+      const info = {
+        appName: meta.appName || "",
+        bundleId: meta.bundleId || null,
+        title: meta.rawTitle || meta.title || safeWindowTitle(liveWin)
+      };
+      const matched = sel.rules.filter((r) => doesRuleMatchInfo(r, info));
+      if (matched.length === 0) continue;
+      const combined = mergeRuleActions(matched);
+      applyCombinedActionsToWindow(liveWin, hash, combined, false);
+      firedRules.push(...matched);
+      appliedCount++;
+      try {
+        const scr = liveWin.screen() || currentScreen();
+        if (scr) affectedScreens.add(scr);
+      } catch (e) {
+      }
+    }
+    consumeOnceRules(firedRules);
+    for (const scr of affectedScreens) {
+      applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: false });
+    }
+    return {
+      ok: true,
+      message: appliedCount > 0 ? `Applied rules to ${appliedCount} open window${appliedCount === 1 ? "" : "s"}` : "No open windows matched the selected rule(s)"
+    };
+  }
+  function unapplyRulesFromOpenWindows(filterArg, curInfo) {
+    const trimmed = (filterArg || "").trim();
+    let filterRules = null;
+    if (trimmed) {
+      const sel = selectRulesByFilter(trimmed, curInfo);
+      if (!sel.ok) return { ok: false, message: sel.error || "Invalid filter" };
+      if (sel.rules.length === 0) return { ok: false, message: "No matching rules to unapply" };
+      filterRules = sel.rules;
+    }
+    const affectedScreens = /* @__PURE__ */ new Set();
+    let revertedCount = 0;
+    for (const key of Object.keys(STATE.windows)) {
+      const hash = Number(key);
+      const meta = STATE.windows[hash];
+      if (!meta || !meta.win) continue;
+      const info = {
+        appName: meta.appName || "",
+        bundleId: meta.bundleId || null,
+        title: meta.rawTitle || meta.title || safeWindowTitle(meta.win)
+      };
+      const snap = STATE.ruleAppliedSnapshots[hash];
+      const matchingRules = (filterRules || STATE.windowRules).filter(
+        (r) => doesRuleMatchInfo(r, info)
+      );
+      if (!snap && matchingRules.length === 0) continue;
+      if (filterRules && matchingRules.length === 0) continue;
+      const scr = meta.win.screen() || currentScreen();
+      const ss = getScreenState(scr);
+      if (!scr || !ss) continue;
+      if (snap) {
+        if (snap.wasPseudotiled) STATE.pseudotiled.add(hash);
+        else STATE.pseudotiled.delete(hash);
+        if (snap.wasShaded) STATE.shaded.add(hash);
+        else STATE.shaded.delete(hash);
+        if (snap.wasPinned) STATE.pinnedWindows.add(hash);
+        else STATE.pinnedWindows.delete(hash);
+        if (snap.wasFloating) {
+          detachWindowEverywhere(hash);
+          STATE.floating.add(hash);
+          if (snap.floatRect) meta.floatRect = { ...snap.floatRect };
+        } else if (snap.wasScratchpad) {
+          detachWindowEverywhere(hash);
+          STATE.floating.delete(hash);
+          const spFrame = snap.frameId && findFrameById(ss.scratchpad.root, snap.frameId) || getLeafFrames(ss.scratchpad.root)[0];
+          if (spFrame) attachWindowToFrame(meta.win, spFrame);
+        } else {
+          detachWindowEverywhere(hash);
+          STATE.floating.delete(hash);
+          const targetWs = snap.wsIndex !== null && ss.workspaces[snap.wsIndex] || getActiveWorkspace(ss);
+          const targetFrame = snap.frameId && findFrameById(targetWs.root, snap.frameId) || findFrameById(targetWs.root, targetWs.activeFrameId) || getLeafFrames(targetWs.root)[0];
+          if (targetFrame) {
+            attachWindowToFrame(meta.win, targetFrame);
+            normalizeFrameTabsAndScroll(targetFrame);
+          }
+        }
+        delete STATE.ruleAppliedSnapshots[hash];
+      } else {
+        const combined = mergeRuleActions(matchingRules);
+        if (combined.pseudotile) STATE.pseudotiled.delete(hash);
+        if (combined.shade) STATE.shaded.delete(hash);
+        if (combined.pin) STATE.pinnedWindows.delete(hash);
+        if (combined.floating || combined.pin || combined.scratchpad) {
+          detachWindowEverywhere(hash);
+          STATE.floating.delete(hash);
+          const ws = getActiveWorkspace(ss);
+          const targetFrame = findFrameById(ws.root, ws.activeFrameId) || getLeafFrames(ws.root)[0];
+          if (targetFrame) {
+            attachWindowToFrame(meta.win, targetFrame);
+            normalizeFrameTabsAndScroll(targetFrame);
+          }
+        }
+      }
+      affectedScreens.add(scr);
+      revertedCount++;
+    }
+    for (const scr of affectedScreens) {
+      applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: false });
+    }
+    return {
+      ok: true,
+      message: revertedCount > 0 ? `Unapplied rules from ${revertedCount} window${revertedCount === 1 ? "" : "s"}` : "No open windows had applied rules to revert"
+    };
+  }
+  function setRulesAutoApply(mode) {
+    const m = (mode || "toggle").trim().toLowerCase();
+    if (m === "on" || m === "true" || m === "1") {
+      STATE.rulesAutoApply = true;
+    } else if (m === "off" || m === "false" || m === "0") {
+      STATE.rulesAutoApply = false;
+    } else if (m === "toggle" || m === "") {
+      STATE.rulesAutoApply = !STATE.rulesAutoApply;
+    } else {
+      return { ok: false, message: `Invalid autoapply option "${mode}" (use on, off, or toggle)` };
+    }
+    saveUserPrefs();
+    return {
+      ok: true,
+      message: `Rule auto-apply: ${STATE.rulesAutoApply ? "ON (new windows match rules automatically)" : "OFF (manual apply only)"}`
+    };
+  }
+
   // src/events.ts
   function syncExistingWindows() {
     const t0 = Date.now();
@@ -3105,6 +4273,16 @@
     if (existingLoc && !opts.allowMoveExisting) {
       return false;
     }
+    if (!existingLoc && STATE.rulesAutoApply && STATE.windowRules.length > 0) {
+      const ruleOutcome = applyRulesToNewWindow(win, h);
+      if (ruleOutcome === "unmanaged") {
+        return false;
+      }
+      if (ruleOutcome === "handled") {
+        STATE.armedEmptyFrame = null;
+        return true;
+      }
+    }
     const scr = win.screen() || currentScreen();
     const ctx = getActiveTreeContext(scr);
     let targetFrame = null;
@@ -3183,6 +4361,8 @@
     STATE.parked.delete(h);
     STATE.shaded.delete(h);
     STATE.pseudotiled.delete(h);
+    STATE.pinnedWindows.delete(h);
+    delete STATE.ruleAppliedSnapshots[h];
     STATE.minimized = STATE.minimized.filter((m) => m.hash !== h);
     STATE.fullScreenWinHashes.delete(h);
     for (const [sHash, entry] of STATE.fullScreenSpaces.entries()) {
@@ -5999,129 +7179,6 @@
     }
     applyLayout(ctx.screen, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
     notifyToast("⤢ Transposed layout (H ↔ V)", 1);
-  }
-
-  // src/userPrefs.ts
-  var VALID_MODS = /* @__PURE__ */ new Set(["ctrl", "control", "alt", "option", "cmd", "command", "shift"]);
-  function sanitizeModList(raw) {
-    if (!Array.isArray(raw) || raw.length === 0) return null;
-    const cleaned = raw.filter((m) => typeof m === "string" && VALID_MODS.has(m));
-    return cleaned.length > 0 ? cleaned : null;
-  }
-  function sanitizeWindowKeybinds(raw) {
-    if (!Array.isArray(raw)) return [];
-    return raw.filter(
-      (kb) => kb && typeof kb.spec === "string" && typeof kb.key === "string" && Array.isArray(kb.mods) && typeof kb.appName === "string"
-    ).map((kb) => ({
-      spec: kb.spec,
-      key: kb.key,
-      mods: [...kb.mods],
-      appName: kb.appName,
-      bundleId: typeof kb.bundleId === "string" ? kb.bundleId : null,
-      title: typeof kb.title === "string" ? kb.title : "",
-      winHash: null,
-      matchClass: Boolean(kb.matchClass)
-    }));
-  }
-  function sanitizeKeyOverrides(raw) {
-    if (!Array.isArray(raw)) return [];
-    return raw.filter(
-      (ov) => ov && (ov.op === "rebind" || ov.op === "add" || ov.op === "remove") && typeof ov.fromSpec === "string" && (ov.op === "remove" || typeof ov.toSpec === "string" && typeof ov.toKey === "string" && Array.isArray(ov.toMods))
-    ).map((ov) => ({
-      op: ov.op,
-      fromSpec: ov.fromSpec,
-      toSpec: typeof ov.toSpec === "string" ? ov.toSpec : void 0,
-      toKey: typeof ov.toKey === "string" ? ov.toKey : void 0,
-      toMods: Array.isArray(ov.toMods) ? [...ov.toMods] : void 0,
-      fromRaw: typeof ov.fromRaw === "string" ? ov.fromRaw : void 0,
-      toRaw: typeof ov.toRaw === "string" ? ov.toRaw : void 0,
-      action: typeof ov.action === "string" ? ov.action : void 0,
-      actionArg: typeof ov.actionArg === "string" ? ov.actionArg : void 0
-    }));
-  }
-  function saveUserPrefs() {
-    if (typeof Storage === "undefined") return;
-    const payload = {
-      version: 1,
-      meta: [...KEY_CONFIG.META],
-      altMeta: [...KEY_CONFIG.ALTMETA],
-      windowKeybinds: STATE.windowKeybinds.map((kb) => ({
-        spec: kb.spec,
-        key: kb.key,
-        mods: [...kb.mods],
-        appName: kb.appName,
-        bundleId: kb.bundleId,
-        title: kb.title,
-        winHash: null,
-        matchClass: Boolean(kb.matchClass)
-      })),
-      keyOverrides: STATE.keyOverrides.map((ov) => ({
-        op: ov.op,
-        fromSpec: ov.fromSpec,
-        toSpec: ov.toSpec,
-        toKey: ov.toKey,
-        toMods: ov.toMods ? [...ov.toMods] : void 0,
-        fromRaw: ov.fromRaw,
-        toRaw: ov.toRaw,
-        action: ov.action,
-        actionArg: ov.actionArg
-      })),
-      hudVisible: STATE.hudVisible,
-      showFrameTabBars: CONFIG.SHOW_FRAME_TAB_BARS,
-      gap: CONFIG.GAP,
-      fakeNotionWM: STATE.fakeNotionWM,
-      commandHistory: STATE.commandHistory.slice(0, 40)
-    };
-    try {
-      Storage.set(STORAGE_USER_PREFS_KEY, payload);
-    } catch (e) {
-    }
-  }
-  function loadUserPrefs() {
-    if (typeof Storage === "undefined") return;
-    try {
-      const stored = Storage.get(STORAGE_USER_PREFS_KEY);
-      if (!stored || typeof stored !== "object") return;
-      const savedMeta = sanitizeModList(stored.meta);
-      const savedAltMeta = sanitizeModList(stored.altMeta);
-      if (savedMeta) {
-        setMetaModifiers(savedMeta, savedAltMeta || void 0);
-      }
-      STATE.windowKeybinds = sanitizeWindowKeybinds(stored.windowKeybinds);
-      STATE.keyOverrides = sanitizeKeyOverrides(stored.keyOverrides);
-      if (typeof stored.hudVisible === "boolean") {
-        STATE.hudVisible = stored.hudVisible;
-      }
-      if (typeof stored.showFrameTabBars === "boolean") {
-        CONFIG.SHOW_FRAME_TAB_BARS = stored.showFrameTabBars;
-      }
-      if (typeof stored.gap === "number" && !isNaN(stored.gap)) {
-        CONFIG.GAP = Math.min(40, Math.max(0, Math.round(stored.gap)));
-      }
-      if (typeof stored.fakeNotionWM === "boolean") {
-        STATE.fakeNotionWM = stored.fakeNotionWM;
-      }
-      if (Array.isArray(stored.commandHistory)) {
-        STATE.commandHistory = stored.commandHistory.filter((s) => typeof s === "string" && s.trim().length > 0).slice(0, 40);
-      }
-    } catch (e) {
-    }
-  }
-  function resetUserPrefs() {
-    setMetaModifiers(DEFAULT_META, DEFAULT_ALTMETA);
-    STATE.windowKeybinds = [];
-    STATE.keyOverrides = [];
-    STATE.commandHistory = [];
-    STATE.hudVisible = true;
-    STATE.fakeNotionWM = false;
-    CONFIG.SHOW_FRAME_TAB_BARS = false;
-    CONFIG.GAP = 4;
-    if (typeof Storage !== "undefined") {
-      try {
-        Storage.remove(STORAGE_USER_PREFS_KEY);
-      } catch (e) {
-      }
-    }
   }
 
   // src/virtualMonitors.ts
@@ -9993,6 +11050,8 @@
     }
   ];
   var helpCommandMode = false;
+  var helpRulesMode = false;
+  var rulesPanelWinInfo = null;
   var cmdHistoryIndex = -1;
   var cmdDraftBeforeHistory = "";
   var tabCompMatches = [];
@@ -10028,7 +11087,7 @@
     renderHelpOverlay(newText);
   }
   function stepCommandHistory(delta) {
-    if (!helpCommandMode || !STATE.helpSearchModal || STATE.commandHistory.length === 0) return;
+    if (!helpCommandMode && !helpRulesMode || !STATE.helpSearchModal || STATE.commandHistory.length === 0) return;
     tabCompMatches = [];
     tabCompIndex = -1;
     tabCompStatus = "";
@@ -10078,7 +11137,208 @@
     }
     return prefix;
   }
+  function buildRulesTabCompletionCandidates(rawText, curInfo) {
+    const candidates = [];
+    const seen = /* @__PURE__ */ new Set();
+    const push = (val) => {
+      const key = val.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        candidates.push(val);
+      }
+    };
+    const info = curInfo || rulesPanelWinInfo || getCurrentWindowInfo();
+    const trimmedStart = rawText.trimStart();
+    const topCmds = ["rule ", "unrule ", "apply", "unapply", "autoapply ", "clear"];
+    if (!trimmedStart) {
+      for (const c of topCmds) push(c);
+      return candidates;
+    }
+    const hasSpace = /\s/.test(trimmedStart);
+    if (!hasSpace) {
+      const q = trimmedStart.toLowerCase();
+      for (const c of topCmds) {
+        if (c.toLowerCase().startsWith(q)) push(c);
+      }
+      return candidates;
+    }
+    const trailingSpace = /\s$/.test(trimmedStart);
+    const rawTokens = trimmedStart.trim().split(/\s+/).filter(Boolean);
+    const cmd = (rawTokens[0] || "").toLowerCase();
+    const prevTokens = trailingSpace ? rawTokens : rawTokens.slice(0, -1);
+    const partial = trailingSpace ? "" : rawTokens[rawTokens.length - 1] || "";
+    const partialLow = partial.toLowerCase();
+    const prefixStr = prevTokens.join(" ") + " ";
+    const earlierArgs = prevTokens.slice(1);
+    const earlierLow = earlierArgs.map((t) => t.toLowerCase());
+    const quoteVal = (v) => /\s/.test(v) ? `"${v.replace(/"/g, '\\"')}"` : v;
+    if (cmd === "autoapply") {
+      for (const opt of ["on", "off", "toggle"]) {
+        if (opt.startsWith(partialLow)) push(`${prefixStr}${opt}`);
+      }
+      return candidates;
+    }
+    if (cmd === "rule") {
+      const usedKeys = /* @__PURE__ */ new Set();
+      let hasMatcher = false;
+      for (const t of earlierLow) {
+        const eq = t.indexOf("=");
+        const k = eq > 0 ? t.slice(0, eq) : t;
+        if (k === "class" || k === "app" || k === "bundle_id" || k === "bundle" || k === "title" || k.includes("/")) {
+          hasMatcher = true;
+        }
+        usedKeys.add(k);
+      }
+      const eqIdx = partial.indexOf("=");
+      if (eqIdx > 0) {
+        const k = partial.slice(0, eqIdx).toLowerCase();
+        const vPart = partial.slice(eqIdx + 1).toLowerCase();
+        if (k === "tag" || k === "ws" || k === "workspace") {
+          const scr = currentScreen();
+          const ss = getScreenState(scr);
+          const wsOpts = [];
+          if (ss) {
+            for (const ws of ss.workspaces) {
+              wsOpts.push(String(ws.index + 1));
+              if (ws.name && ws.name !== `WS ${ws.index + 1}`) {
+                wsOpts.push(quoteVal(ws.name));
+              }
+            }
+          } else {
+            for (let i = 1; i <= 10; i++) wsOpts.push(String(i));
+          }
+          for (const o of wsOpts) {
+            if (o.toLowerCase().startsWith(vPart)) push(`${prefixStr}${partial.slice(0, eqIdx + 1)}${o} `);
+          }
+          return candidates;
+        }
+        if (k === "floatplacement" || k === "placement") {
+          for (const o of ["center", "none"]) {
+            if (o.startsWith(vPart)) push(`${prefixStr}${partial.slice(0, eqIdx + 1)}${o} `);
+          }
+          return candidates;
+        }
+        if (k === "class" || k === "app") {
+          if (info.appName && info.appName.toLowerCase().startsWith(vPart)) {
+            push(`${prefixStr}${partial.slice(0, eqIdx + 1)}${quoteVal(info.appName)} `);
+          }
+          return candidates;
+        }
+        if (k === "bundle_id" || k === "bundle") {
+          if (info.bundleId && info.bundleId.toLowerCase().startsWith(vPart)) {
+            push(`${prefixStr}${partial.slice(0, eqIdx + 1)}${quoteVal(info.bundleId)} `);
+          }
+          return candidates;
+        }
+        if (k === "title") {
+          if (info.title && info.title.toLowerCase().startsWith(vPart)) {
+            push(`${prefixStr}${partial.slice(0, eqIdx + 1)}${quoteVal(info.title)} `);
+          }
+          return candidates;
+        }
+        for (const b of ["on", "off"]) {
+          if (b.startsWith(vPart)) push(`${prefixStr}${partial.slice(0, eqIdx + 1)}${b} `);
+        }
+        return candidates;
+      }
+      const matcherSuggestions = [];
+      if (!hasMatcher || partialLow.length > 0) {
+        matcherSuggestions.push("class ", "class/title ", "title ", "bundle_id ", "bundle_id/title ");
+        if (info.appName) matcherSuggestions.push(`class=${quoteVal(info.appName)} `);
+        if (info.bundleId) matcherSuggestions.push(`bundle_id=${quoteVal(info.bundleId)} `);
+        if (info.title) matcherSuggestions.push(`title=${quoteVal(info.title)} `);
+      }
+      for (const ms of matcherSuggestions) {
+        if (ms.toLowerCase().startsWith(partialLow)) push(`${prefixStr}${ms}`);
+      }
+      const attrSuggestions = [
+        { key: "tag", text: "tag=" },
+        { key: "floating", text: "floating=on " },
+        { key: "floating", text: "floating=off " },
+        { key: "pseudotile", text: "pseudotile=on " },
+        { key: "pseudotile", text: "pseudotile=off " },
+        { key: "floatplacement", text: "floatplacement=center " },
+        { key: "floatplacement", text: "floatplacement=none " },
+        { key: "pin", text: "pin=on " },
+        { key: "pin", text: "pin=off " },
+        { key: "scratchpad", text: "scratchpad=on " },
+        { key: "scratchpad", text: "scratchpad=off " },
+        { key: "shade", text: "shade=on " },
+        { key: "focus", text: "focus=on " },
+        { key: "focus", text: "focus=off " },
+        { key: "switchtag", text: "switchtag=on " },
+        { key: "manage", text: "manage=off " },
+        { key: "once", text: "once=on " }
+      ];
+      for (const a of attrSuggestions) {
+        if (usedKeys.has(a.key)) continue;
+        if (a.text.toLowerCase().startsWith(partialLow)) {
+          push(`${prefixStr}${a.text}`);
+        }
+      }
+      return candidates;
+    }
+    if (cmd === "unrule") {
+      const earlierText = earlierArgs.join(" ");
+      const parsedEarlier = earlierText ? parseUnruleArgs(earlierText, info) : null;
+      const hasTarget = Boolean(
+        parsedEarlier && (parsedEarlier.ruleIndices.length > 0 || parsedEarlier.match.class || parsedEarlier.match.bundleId || parsedEarlier.match.title)
+      );
+      if (hasTarget && parsedEarlier) {
+        const targetIdxs = resolveTargetRuleIndices(parsedEarlier.ruleIndices, parsedEarlier.match);
+        const presentAttrs = /* @__PURE__ */ new Set();
+        for (const idx of targetIdxs) {
+          const rule = STATE.windowRules[idx];
+          if (!rule) continue;
+          for (const k of ALL_RULE_ACTION_KEYS) {
+            if (rule.actions[k] !== void 0 && !earlierLow.includes(k)) {
+              presentAttrs.add(k);
+            }
+          }
+        }
+        for (const k of presentAttrs) {
+          if (k.startsWith(partialLow)) push(`${prefixStr}${k} `);
+        }
+        if ("clear".startsWith(partialLow)) push(`${prefixStr}clear`);
+        for (const k of ALL_RULE_ACTION_KEYS) {
+          if (!presentAttrs.has(k) && !earlierLow.includes(k) && k.startsWith(partialLow)) {
+            push(`${prefixStr}${k} `);
+          }
+        }
+        return candidates;
+      }
+      const unruleTargets = ["clear", "class ", "class/title ", "title ", "bundle_id ", "bundle_id/title "];
+      STATE.windowRules.forEach((r, idx) => {
+        unruleTargets.push(`${idx + 1} `);
+        unruleTargets.push(`${formatRuleMatch(r.match)} `);
+      });
+      for (const k of ALL_RULE_ACTION_KEYS) unruleTargets.push(`${k} `);
+      for (const t of unruleTargets) {
+        if (t.toLowerCase().startsWith(partialLow)) push(`${prefixStr}${t}`);
+      }
+      return candidates;
+    }
+    if (cmd === "apply" || cmd === "unapply") {
+      const targets = ["class", "class/title", "title", "bundle_id"];
+      STATE.windowRules.forEach((r, idx) => {
+        targets.push(String(idx + 1));
+        targets.push(formatRuleMatch(r.match));
+      });
+      for (const t of targets) {
+        if (t.toLowerCase().startsWith(partialLow)) push(`${prefixStr}${t}`);
+      }
+      return candidates;
+    }
+    return candidates;
+  }
   function buildTabCompletionCandidates(rawText) {
+    if (helpRulesMode) {
+      return buildRulesTabCompletionCandidates(rawText, rulesPanelWinInfo);
+    }
+    const trimmedHead = rawText.trimStart().toLowerCase();
+    if (/^(?:rule|unrule|apply|unapply|autoapply)\s/.test(trimmedHead)) {
+      return buildRulesTabCompletionCandidates(rawText);
+    }
     const candidates = [];
     const seen = /* @__PURE__ */ new Set();
     const push = (val) => {
@@ -10173,7 +11433,7 @@
     return candidates;
   }
   function handleCommandTabCompletion() {
-    if (!helpCommandMode || !STATE.helpSearchModal) return;
+    if (!helpCommandMode && !helpRulesMode || !STATE.helpSearchModal) return;
     const current = STATE.helpFilter || "";
     if (tabCompMatches.length > 0) {
       tabCompIndex = (tabCompIndex + 1) % tabCompMatches.length;
@@ -10225,7 +11485,7 @@
       if (id) STATE.helpKeys.push(id);
     };
     bindTemp("escape", [], () => closeHelpOverlay());
-    if (helpCommandMode && STATE.helpSearching) {
+    if ((helpCommandMode || helpRulesMode) && STATE.helpSearching) {
       bindTemp("tab", [], () => handleCommandTabCompletion());
       bindTemp("up", [], () => stepCommandHistory(1));
       bindTemp("down", [], () => stepCommandHistory(-1));
@@ -10445,12 +11705,154 @@
     }
     return lines;
   }
+  function buildRulesPanelBodyLines(rawText) {
+    const lines = [];
+    const info = rulesPanelWinInfo || getCurrentWindowInfo();
+    lines.push("─── Current Window Info ───");
+    if (info.win) {
+      const truncTitle = info.title.length > 64 ? `${info.title.slice(0, 61)}...` : info.title || "(untitled)";
+      const matchedNums = [];
+      STATE.windowRules.forEach((r, idx) => {
+        if (doesRuleMatchInfo(r, info)) matchedNums.push(`#${idx + 1}`);
+      });
+      lines.push(`  app       : ${info.appName || "(unknown)"}`);
+      lines.push(`  class     : ${info.className || "(unknown)"}`);
+      lines.push(`  bundle_id : ${info.bundleId || "(none)"}`);
+      lines.push(`  title     : ${truncTitle}`);
+      lines.push(
+        `  location  : ${info.locLabel}  │  pid: ${info.pid ?? "?"}  │  hash: ${info.hash ?? "?"}`
+      );
+      lines.push(
+        `  state     : ${info.stateLabel}  │  frame: ${info.frameLabel}  │  matched: ${matchedNums.length > 0 ? matchedNums.join(", ") : "none"}`
+      );
+    } else {
+      lines.push("  (No active window focused)");
+    }
+    const trimmed = rawText.trim();
+    const isUnruleDraft = /^unrule(?:\s|$)/i.test(trimmed);
+    const isRuleDraft = /^rule(?:\s|$)/i.test(trimmed);
+    const unruleArgs = isUnruleDraft ? trimmed.replace(/^unrule\s*/i, "") : "";
+    const ruleArgs = isRuleDraft ? trimmed.replace(/^rule\s*/i, "") : "";
+    let unruleTargetSet = null;
+    let unruleWillClearRule = false;
+    let unruleClearAll = false;
+    let unruleParsed = null;
+    if (isUnruleDraft && unruleArgs) {
+      unruleParsed = parseUnruleArgs(unruleArgs, info);
+      if (unruleParsed.ok) {
+        unruleClearAll = unruleParsed.clearAll;
+        unruleWillClearRule = unruleParsed.clearRule;
+        if (!unruleClearAll) {
+          unruleTargetSet = new Set(
+            resolveTargetRuleIndices(unruleParsed.ruleIndices, unruleParsed.match)
+          );
+        }
+      }
+    }
+    lines.push(`─── Existing Rules (${STATE.windowRules.length}) ───`);
+    if (STATE.windowRules.length === 0) {
+      lines.push("  (No rules yet — e.g. rule class/title tag=2 floating=on)");
+    } else {
+      STATE.windowRules.forEach((r, idx) => {
+        let mark = " ";
+        if (unruleClearAll) {
+          mark = "✗";
+        } else if (unruleTargetSet && unruleTargetSet.has(idx)) {
+          mark = unruleWillClearRule ? "✗" : "~";
+        } else if (info.win && doesRuleMatchInfo(r, info)) {
+          mark = "●";
+        }
+        lines.push(
+          `${mark} ${String(idx + 1).padStart(2, " ")} │ ${formatRuleMatch(r.match)}  →  ${formatRuleActions(r.actions)}`
+        );
+      });
+    }
+    if (isRuleDraft && ruleArgs) {
+      const parsed = parseRuleArgs(ruleArgs, info);
+      lines.push("─── Live Preview ───");
+      if (parsed.ok) {
+        const defNote = parsed.defaultedToCurrentClass ? " (default: current class)" : "";
+        lines.push(
+          `  ✓ ${formatRuleMatch(parsed.match)}  →  ${formatRuleActions(parsed.actions)}${defNote}`
+        );
+      } else {
+        lines.push(`  … ${parsed.error}`);
+      }
+    } else if (isUnruleDraft && unruleArgs && unruleParsed) {
+      lines.push("─── Live Preview ───");
+      if (unruleParsed.ok) {
+        if (unruleParsed.clearAll) {
+          lines.push(`  ✗ Will clear ALL ${STATE.windowRules.length} rule(s)`);
+        } else {
+          const count = unruleTargetSet ? unruleTargetSet.size : 0;
+          if (count === 0) {
+            lines.push("  … No existing rule matches this unrule target");
+          } else if (unruleParsed.clearRule) {
+            lines.push(`  ✗ Will remove ${count} matching rule(s)`);
+          } else {
+            lines.push(
+              `  ~ Will remove [${unruleParsed.attrKeys.join(", ")}] from ${count} matching rule(s)`
+            );
+          }
+        }
+      } else {
+        lines.push(`  … ${unruleParsed.error}`);
+      }
+    }
+    lines.push(
+      "─── Commands (any order; bare class/title/bundle_id/class/title = current app) ───",
+      "  rule <match> <attrs...>           : Add/update rule (e.g. rule class/title tag=2 floating=on)",
+      "  unrule <#|match> [attrs...|clear] : Remove specific attr (e.g. unrule class/title pin) or clear rule",
+      "  apply [#|match]                   : Apply all (or selected) rules to open windows now",
+      "  unapply [#|match]                 : Revert rule effects on open windows (restore pre-rule state)",
+      `  autoapply [on|off|toggle]         : Auto-apply rules to new windows (currently ${STATE.rulesAutoApply ? "ON" : "OFF"})`,
+      "  clear                             : Remove all window rules",
+      "  Attrs: tag=<ws> floating=on|off pseudotile=on|off floatplacement=center|none pin=on|off",
+      "         scratchpad=on|off shade=on|off focus=on|off switchtag=on|off manage=on|off once=on|off"
+    );
+    return lines;
+  }
+  function executeRulesPanelInput(cmdQuery, info, allowBareClear = false) {
+    const trimmed = cmdQuery.trim();
+    const low = trimmed.toLowerCase();
+    if (allowBareClear && low === "clear") {
+      const res = executeUnruleCommand("clear", info || void 0);
+      return { handled: true, ...res };
+    }
+    if (/^rule(?:\s+|$)/i.test(trimmed)) {
+      const args = trimmed.replace(/^rule\s*/i, "");
+      const res = executeRuleCommand(args, info || void 0);
+      return { handled: true, ...res };
+    }
+    if (/^unrule(?:\s+|$)/i.test(trimmed)) {
+      const args = trimmed.replace(/^unrule\s*/i, "");
+      const res = executeUnruleCommand(args, info || void 0);
+      return { handled: true, ...res };
+    }
+    if (/^apply(?:\s+|$)/i.test(trimmed)) {
+      const args = trimmed.replace(/^apply\s*/i, "");
+      const res = applyRulesToOpenWindows(args, info || void 0);
+      return { handled: true, ...res };
+    }
+    if (/^unapply(?:\s+|$)/i.test(trimmed)) {
+      const args = trimmed.replace(/^unapply\s*/i, "");
+      const res = unapplyRulesFromOpenWindows(args, info || void 0);
+      return { handled: true, ...res };
+    }
+    if (/^autoapply(?:\s+|$)/i.test(trimmed)) {
+      const args = trimmed.replace(/^autoapply\s*/i, "");
+      const res = setRulesAutoApply(args || "toggle");
+      return { handled: true, ...res };
+    }
+    return { handled: false, ok: false, message: "" };
+  }
   function renderHelpOverlay(filterQuery) {
     const scr = currentScreen();
     if (!scr) return;
     if (filterQuery !== void 0) {
       STATE.helpFilter = String(filterQuery || "");
     }
+    const isRulesMode = helpRulesMode;
     const isCmdMode = helpCommandMode;
     const rawCmdText = STATE.helpFilter;
     const cmdQuery = rawCmdText.trim().toLowerCase();
@@ -10460,14 +11862,15 @@
     const isKeyCmd = isCmdMode && (isUnkeybindCmd || /^(?:keybind|kb)\s/i.test(trimmedCmd));
     const isMetaCmd = isCmdMode && (cmdQuery === "meta" || /^meta\s/i.test(trimmedCmd));
     const keyRest = isKeyCmd ? trimmedCmd.replace(/^(?:keybind|kb|unkeybind|ukb)\s*/i, "") : "";
-    const helpResult = isCmdMode ? { matched: [], total: 0 } : filterHelpLines(STATE.helpFilter);
+    const helpResult = isCmdMode || isRulesMode ? { matched: [], total: 0 } : filterHelpLines(STATE.helpFilter);
     const matched = helpResult.matched;
     const hasFilter = STATE.helpFilter.trim().length > 0;
     const wmTitle = STATE.fakeNotionWM ? "herbstluftwm (fakeNotion)" : "herbstluftwm";
     const tabBadge = tabCompStatus ? ` │ ${tabCompStatus}` : "";
-    const header = isDebugCmd ? `─── ${wmTitle} Startup Debug (Press Enter to copy to clipboard) ───` : isKeyCmd ? `─── ${wmTitle} Key Overrides (keybind|kb │ unkeybind|ukb)${tabBadge} ───` : isMetaCmd ? `─── ${wmTitle} Modifier Remap (meta <mods> [altmetaMods])${tabBadge} ───` : isCmdMode ? `─── ${wmTitle} Command Panel (${ALTMETA_LABEL}+/)${tabBadge} ───` : hasFilter ? `─── ${wmTitle} Help │ Filter: "${STATE.helpFilter.trim()}" (${matched.length}/${helpResult.total}) ───` : `─── ${wmTitle} Configured Keys (META = ${META_LABEL}, ALTMETA = ${ALTMETA_LABEL}) ───`;
-    const body = isDebugCmd ? (STATE.startupDebugLog || "(No startup debug log captured yet)").split("\n") : isKeyCmd ? buildKeyOverridesHelpLines(keyRest, isUnkeybindCmd) : isMetaCmd ? buildMetaHelpLines() : isCmdMode ? buildCommandPaletteBodyLines(rawCmdText, cmdQuery) : matched.length > 0 ? matched : [`  (No matching keybindings for "${STATE.helpFilter.trim()}")`];
-    const footer = isDebugCmd ? "─── Enter: copy debug log to clipboard  │  Esc: close ───" : isKeyCmd ? "─── Tab: complete  │  ↑/↓: history  │  Enter: apply override  │  Esc: close ───" : isMetaCmd ? "─── Tab: complete  │  ↑/↓: history  │  Enter: remap modifiers  │  Esc: close ───" : isCmdMode ? "─── Tab: complete  │  ↑/↓: history  │  Enter: run  │  Esc: close ───" : STATE.helpSearching ? `─── Type to filter  │  Space or ${ALTMETA_LABEL}+/: Command Panel  │  Esc: close ───` : `─── Press / to filter  │  Space or ${ALTMETA_LABEL}+/: Command Panel  │  Esc: close ───`;
+    const autoBadge = `Auto-Apply: ${STATE.rulesAutoApply ? "ON" : "OFF"}`;
+    const header = isRulesMode ? `─── ${wmTitle} Window Rules (CTRL+${META_LABEL}+/) │ ${autoBadge}${tabBadge} ───` : isDebugCmd ? `─── ${wmTitle} Startup Debug (Press Enter to copy to clipboard) ───` : isKeyCmd ? `─── ${wmTitle} Key Overrides (keybind|kb │ unkeybind|ukb)${tabBadge} ───` : isMetaCmd ? `─── ${wmTitle} Modifier Remap (meta <mods> [altmetaMods])${tabBadge} ───` : isCmdMode ? `─── ${wmTitle} Command Panel (${ALTMETA_LABEL}+/)${tabBadge} ───` : hasFilter ? `─── ${wmTitle} Help │ Filter: "${STATE.helpFilter.trim()}" (${matched.length}/${helpResult.total}) ───` : `─── ${wmTitle} Configured Keys (META = ${META_LABEL}, ALTMETA = ${ALTMETA_LABEL}) ───`;
+    const body = isRulesMode ? buildRulesPanelBodyLines(rawCmdText) : isDebugCmd ? (STATE.startupDebugLog || "(No startup debug log captured yet)").split("\n") : isKeyCmd ? buildKeyOverridesHelpLines(keyRest, isUnkeybindCmd) : isMetaCmd ? buildMetaHelpLines() : isCmdMode ? buildCommandPaletteBodyLines(rawCmdText, cmdQuery) : matched.length > 0 ? matched : [`  (No matching keybindings for "${STATE.helpFilter.trim()}")`];
+    const footer = isRulesMode ? "─── Tab: complete  │  ↑/↓: history  │  Enter: run  │  Esc: close ───" : isDebugCmd ? "─── Enter: copy debug log to clipboard  │  Esc: close ───" : isKeyCmd ? "─── Tab: complete  │  ↑/↓: history  │  Enter: apply override  │  Esc: close ───" : isMetaCmd ? "─── Tab: complete  │  ↑/↓: history  │  Enter: remap modifiers  │  Esc: close ───" : isCmdMode ? "─── Tab: complete  │  ↑/↓: history  │  Enter: run  │  Esc: close ───" : STATE.helpSearching ? `─── Type to filter  │  Space or ${ALTMETA_LABEL}+/: Command Panel  │  Esc: close ───` : `─── Press / to filter  │  Space or ${ALTMETA_LABEL}+/: Command Panel  │  Esc: close ───`;
     const text = [header].concat(body, [footer]).join("\n");
     if (!STATE.helpModal) {
       const m = new Modal();
@@ -10510,6 +11913,7 @@
   function closeHelpSearchInputOnly() {
     STATE.helpSearching = false;
     helpCommandMode = false;
+    helpRulesMode = false;
     resetCommandInputNavigation();
     if (STATE.helpSearchModal) {
       try {
@@ -10521,13 +11925,14 @@
       syncManagedHotkeysRegistration();
     }
   }
-  function openHelpSearchInput(asCommandMode = false) {
+  function openHelpSearchInput(asCommandMode = false, asRulesMode = false) {
     if (!STATE.helpOpen) return;
     closeHelpSearchInputOnly();
     STATE.helpSearching = true;
     helpCommandMode = asCommandMode;
+    helpRulesMode = asRulesMode;
     resetCommandInputNavigation();
-    if (asCommandMode) {
+    if (asCommandMode || asRulesMode) {
       STATE.helpFilter = "";
     }
     const scr = currentScreen();
@@ -10541,14 +11946,14 @@
     m.animationDuration = 0;
     m.hasShadow = true;
     m.isInput = true;
-    m.inputPlaceholder = asCommandMode ? "Command or WM action (Tab: complete │ ↑/↓: history │ Enter: run)..." : "Filter configured keys & actions...";
-    if (!asCommandMode && STATE.helpFilter) {
+    m.inputPlaceholder = asRulesMode ? "rule | unrule | apply | unapply | autoapply | clear (Tab: complete)..." : asCommandMode ? "Command or WM action (Tab: complete │ ↑/↓: history │ Enter: run)..." : "Filter configured keys & actions...";
+    if (!asCommandMode && !asRulesMode && STATE.helpFilter) {
       m.text = STATE.helpFilter;
     }
     m.textDidChange = (value) => {
       if (!STATE.helpOpen) return;
-      if (!helpCommandMode && value === " ") {
-        openHelpSearchInput(true);
+      if (!helpCommandMode && !helpRulesMode && value === " ") {
+        openHelpSearchInput(true, false);
         return;
       }
       if (!programmaticHelpInputUpdate) {
@@ -10559,10 +11964,35 @@
     m.textDidCommit = (value) => {
       if (!STATE.helpOpen) return;
       const rawVal = String(value || "");
+      if (helpRulesMode) {
+        const cmdQuery = rawVal.trim();
+        const capturedInfo = rulesPanelWinInfo;
+        if (!cmdQuery) {
+          closeHelpOverlay();
+          return;
+        }
+        const res = executeRulesPanelInput(cmdQuery, capturedInfo, true);
+        if (res.handled) {
+          recordCommandHistory(cmdQuery);
+          closeHelpOverlay();
+          notifyToast(res.ok ? `⚙ ${res.message}` : `⚠ ${res.message}`, 1.8);
+          return;
+        }
+        closeHelpOverlay();
+        notifyToast("Use: rule | unrule | apply | unapply | autoapply | clear", 1.8);
+        return;
+      }
       if (helpCommandMode) {
         const cmdQuery = rawVal.trim();
         if (!cmdQuery) {
           closeHelpOverlay();
+          return;
+        }
+        const ruleRes = executeRulesPanelInput(cmdQuery, null, false);
+        if (ruleRes.handled) {
+          recordCommandHistory(cmdQuery);
+          closeHelpOverlay();
+          notifyToast(ruleRes.ok ? `⚙ ${ruleRes.message}` : `⚠ ${ruleRes.message}`, 1.8);
           return;
         }
         if (/^(?:keybind|kb)\s+/i.test(cmdQuery)) {
@@ -10718,11 +12148,16 @@
       }
     }
   }
-  function showKeybindingsHelp(asCommandPanel = false) {
+  function showKeybindingsHelp(asCommandPanel = false, asRulesPanel = false) {
     if (STATE.helpOpen) {
-      const alreadySameMode = helpCommandMode === asCommandPanel;
+      const alreadySameMode = helpCommandMode === asCommandPanel && helpRulesMode === asRulesPanel;
       closeHelpOverlay();
       if (alreadySameMode) return;
+    }
+    if (asRulesPanel) {
+      rulesPanelWinInfo = getCurrentWindowInfo();
+    } else {
+      rulesPanelWinInfo = null;
     }
     const scr = currentScreen();
     let openedFromFs = null;
@@ -10756,10 +12191,13 @@
     STATE.helpOpen = true;
     STATE.helpSearching = false;
     STATE.helpFilter = "";
-    openHelpSearchInput(asCommandPanel);
+    openHelpSearchInput(asCommandPanel, asRulesPanel);
   }
   function showCommandPanel() {
-    showKeybindingsHelp(true);
+    showKeybindingsHelp(true, false);
+  }
+  function showRulesPanel() {
+    showKeybindingsHelp(false, true);
   }
 
   // src/modes.ts
@@ -11206,6 +12644,7 @@ ${pct}${padLine}`;
     "goto",
     "help",
     "command_panel",
+    "rules_panel",
     "repeat_last",
     "repeat_nav",
     "vm_menu",
@@ -11259,6 +12698,8 @@ ${pct}${padLine}`;
   NEVER_RECORDED_CALLBACKS.add(openHelpHandler);
   var openCommandPanelHandler = () => showCommandPanel();
   NEVER_RECORDED_CALLBACKS.add(openCommandPanelHandler);
+  var openRulesPanelHandler = () => showRulesPanel();
+  NEVER_RECORDED_CALLBACKS.add(openRulesPanelHandler);
   function bindNavKey(key, modifiers, callback, label) {
     NAV_CALLBACKS.add(callback);
     bindKey(key, modifiers, callback, label);
@@ -11452,6 +12893,7 @@ ${pct}${padLine}`;
     bindKey("m", MOD, () => queryShellCommand(), "shell");
     bindKey("/", MOD, openHelpHandler, "help");
     bindKey("/", ALTMOD, openCommandPanelHandler, "command_panel");
+    bindKey("/", CTRLMOD, openRulesPanelHandler, "rules_panel");
     bindKey(".", ALTMOD, repeatLastExecutedAction, "repeat_last");
     bindKey(".", CTRLMOD, repeatLastNavAction, "repeat_nav");
     bindKey(
@@ -12359,6 +13801,74 @@ ${pct}${padLine}`;
       defaultKeys: "ALTMETA+/",
       desc: "Open Command Panel (commands, WM actions, history ↑/↓, Tab completion)",
       resolve: () => openCommandPanelHandler
+    },
+    {
+      name: "rules_panel",
+      defaultKeys: "CTRL+META+/",
+      desc: "Open Window Rules & Current App Info panel (rule/unrule/apply/unapply/autoapply)",
+      resolve: () => openRulesPanelHandler
+    },
+    {
+      name: "rule",
+      options: "<match> <attrs...>",
+      defaultKeys: "none",
+      desc: "Add/update window rule (e.g. rule class/title tag=2 floating=on pseudotile=on pin=on)",
+      resolve: (arg) => {
+        const a = (arg || "").trim();
+        if (!a) return null;
+        return () => {
+          const res = executeRuleCommand(a);
+          notifyToast(res.ok ? `⚙ ${res.message}` : `⚠ ${res.message}`, 1.8);
+        };
+      }
+    },
+    {
+      name: "unrule",
+      options: "<#|match> [attrs|clear]",
+      defaultKeys: "none",
+      desc: "Remove specific rule attribute(s) (e.g. unrule class/title pin) or clear rule(s)",
+      resolve: (arg) => {
+        const a = (arg || "").trim();
+        if (!a) return null;
+        return () => {
+          const res = executeUnruleCommand(a);
+          notifyToast(res.ok ? `⚙ ${res.message}` : `⚠ ${res.message}`, 1.8);
+        };
+      }
+    },
+    {
+      name: "apply",
+      options: "[#|match]",
+      defaultKeys: "none",
+      desc: "Apply all (or selected) window rules to currently open windows",
+      resolve: (arg) => () => {
+        const res = applyRulesToOpenWindows(arg);
+        notifyToast(res.ok ? `⚙ ${res.message}` : `⚠ ${res.message}`, 1.8);
+      }
+    },
+    {
+      name: "unapply",
+      options: "[#|match]",
+      defaultKeys: "none",
+      desc: "Revert applied window rules on open windows (restore pre-rule state)",
+      resolve: (arg) => () => {
+        const res = unapplyRulesFromOpenWindows(arg);
+        notifyToast(res.ok ? `⚙ ${res.message}` : `⚠ ${res.message}`, 1.8);
+      }
+    },
+    {
+      name: "autoapply",
+      options: "<on|off|toggle>",
+      defaultKeys: "none",
+      desc: "Toggle or set automatic rule application on newly opened windows",
+      resolve: (arg) => {
+        const a = (arg || "toggle").trim().toLowerCase();
+        if (a !== "on" && a !== "off" && a !== "toggle" && a !== "") return null;
+        return () => {
+          const res = setRulesAutoApply(a || "toggle");
+          notifyToast(res.ok ? `⚙ ${res.message}` : `⚠ ${res.message}`, 1.8);
+        };
+      }
     },
     {
       name: "hud",

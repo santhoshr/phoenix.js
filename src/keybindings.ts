@@ -91,10 +91,18 @@ import {
   queryWorkspace,
   showCommandPanel,
   showKeybindingsHelp,
+  showRulesPanel,
   switchToAnyLastWindow,
   switchToLastWindowInCurrentSpace,
   switchToPreviousTabInOtherWorkspace,
 } from './prompts';
+import {
+  applyRulesToOpenWindows,
+  executeRuleCommand,
+  executeUnruleCommand,
+  setRulesAutoApply,
+  unapplyRulesFromOpenWindows,
+} from './rules';
 import {
   STATE,
   createDefaultScratchpadTree,
@@ -186,6 +194,7 @@ export const NON_REPEATABLE_ACTION_NAMES = new Set<string>([
   'goto',
   'help',
   'command_panel',
+  'rules_panel',
   'repeat_last',
   'repeat_nav',
   'vm_menu',
@@ -245,6 +254,9 @@ NEVER_RECORDED_CALLBACKS.add(openHelpHandler);
 
 const openCommandPanelHandler = (): void => showCommandPanel();
 NEVER_RECORDED_CALLBACKS.add(openCommandPanelHandler);
+
+const openRulesPanelHandler = (): void => showRulesPanel();
+NEVER_RECORDED_CALLBACKS.add(openRulesPanelHandler);
 
 function bindNavKey(key: string, modifiers: ModifierKey[], callback: () => void, label?: string): void {
   NAV_CALLBACKS.add(callback);
@@ -476,6 +488,7 @@ function registerSharedKeybindings(): void {
   bindKey('m', MOD, () => queryShellCommand(), 'shell');
   bindKey('/', MOD, openHelpHandler, 'help');
   bindKey('/', ALTMOD, openCommandPanelHandler, 'command_panel');
+  bindKey('/', CTRLMOD, openRulesPanelHandler, 'rules_panel');
   bindKey('.', ALTMOD, repeatLastExecutedAction, 'repeat_last');
   bindKey('.', CTRLMOD, repeatLastNavAction, 'repeat_nav');
   bindKey(
@@ -1470,6 +1483,74 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     defaultKeys: 'ALTMETA+/',
     desc: 'Open Command Panel (commands, WM actions, history ↑/↓, Tab completion)',
     resolve: () => openCommandPanelHandler,
+  },
+  {
+    name: 'rules_panel',
+    defaultKeys: 'CTRL+META+/',
+    desc: 'Open Window Rules & Current App Info panel (rule/unrule/apply/unapply/autoapply)',
+    resolve: () => openRulesPanelHandler,
+  },
+  {
+    name: 'rule',
+    options: '<match> <attrs...>',
+    defaultKeys: 'none',
+    desc: 'Add/update window rule (e.g. rule class/title tag=2 floating=on pseudotile=on pin=on)',
+    resolve: (arg) => {
+      const a = (arg || '').trim();
+      if (!a) return null;
+      return () => {
+        const res = executeRuleCommand(a);
+        notifyToast(res.ok ? `⚙ ${res.message}` : `⚠ ${res.message}`, 1.8);
+      };
+    },
+  },
+  {
+    name: 'unrule',
+    options: '<#|match> [attrs|clear]',
+    defaultKeys: 'none',
+    desc: 'Remove specific rule attribute(s) (e.g. unrule class/title pin) or clear rule(s)',
+    resolve: (arg) => {
+      const a = (arg || '').trim();
+      if (!a) return null;
+      return () => {
+        const res = executeUnruleCommand(a);
+        notifyToast(res.ok ? `⚙ ${res.message}` : `⚠ ${res.message}`, 1.8);
+      };
+    },
+  },
+  {
+    name: 'apply',
+    options: '[#|match]',
+    defaultKeys: 'none',
+    desc: 'Apply all (or selected) window rules to currently open windows',
+    resolve: (arg) => () => {
+      const res = applyRulesToOpenWindows(arg);
+      notifyToast(res.ok ? `⚙ ${res.message}` : `⚠ ${res.message}`, 1.8);
+    },
+  },
+  {
+    name: 'unapply',
+    options: '[#|match]',
+    defaultKeys: 'none',
+    desc: 'Revert applied window rules on open windows (restore pre-rule state)',
+    resolve: (arg) => () => {
+      const res = unapplyRulesFromOpenWindows(arg);
+      notifyToast(res.ok ? `⚙ ${res.message}` : `⚠ ${res.message}`, 1.8);
+    },
+  },
+  {
+    name: 'autoapply',
+    options: '<on|off|toggle>',
+    defaultKeys: 'none',
+    desc: 'Toggle or set automatic rule application on newly opened windows',
+    resolve: (arg) => {
+      const a = (arg || 'toggle').trim().toLowerCase();
+      if (a !== 'on' && a !== 'off' && a !== 'toggle' && a !== '') return null;
+      return () => {
+        const res = setRulesAutoApply(a || 'toggle');
+        notifyToast(res.ok ? `⚙ ${res.message}` : `⚠ ${res.message}`, 1.8);
+      };
+    },
   },
   {
     name: 'hud',

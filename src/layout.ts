@@ -839,7 +839,10 @@ export function applyLayout(screen?: Screen, options?: ApplyLayoutOptions): void
       if (!meta || !meta.win) continue;
       const lp = meta.lastPlacement;
       if (lp && lp.screenId && lp.screenId !== ss.screenId) continue;
-      const shouldBeVisible = lp
+      const isPinned = STATE.pinnedWindows.has(h);
+      const shouldBeVisible = isPinned
+        ? true
+        : lp
         ? lp.isScratchpad
           ? sp.visible
           : visibleWsIndices.has(lp.wsIndex)
@@ -865,6 +868,10 @@ export function applyLayout(screen?: Screen, options?: ApplyLayoutOptions): void
             meta.win.raise();
           } catch (e) {}
         }
+      } else if (isPinned) {
+        try {
+          meta.win.raise();
+        } catch (e) {}
       }
     }
 

@@ -7,13 +7,15 @@ import {
   setMetaModifiers,
 } from './config';
 import { STATE } from './state';
-import type { KeyOverrideEntry, WindowKeybind } from './types/wm';
+import type { KeyOverrideEntry, WindowKeybind, WindowRule } from './types/wm';
 
 interface StoredUserPrefs {
   version: number;
   meta?: ModifierKey[];
   altMeta?: ModifierKey[];
   windowKeybinds?: WindowKeybind[];
+  windowRules?: WindowRule[];
+  rulesAutoApply?: boolean;
   keyOverrides?: KeyOverrideEntry[];
   hudVisible?: boolean;
   showFrameTabBars?: boolean;
@@ -77,6 +79,45 @@ function sanitizeKeyOverrides(raw: unknown): KeyOverrideEntry[] {
     }));
 }
 
+function sanitizeWindowRules(raw: unknown): WindowRule[] {
+  if (!Array.isArray(raw)) return [];
+  const out: WindowRule[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const r = raw[i];
+    if (!r || typeof r !== 'object' || !r.match || typeof r.match !== 'object' || !r.actions || typeof r.actions !== 'object') {
+      continue;
+    }
+    const match: WindowRule['match'] = {};
+    if (typeof r.match.class === 'string' && r.match.class.trim()) match.class = r.match.class.trim();
+    if (typeof r.match.bundleId === 'string' && r.match.bundleId.trim()) match.bundleId = r.match.bundleId.trim();
+    if (typeof r.match.title === 'string' && r.match.title.trim()) match.title = r.match.title.trim();
+    if (!match.class && !match.bundleId && !match.title) continue;
+
+    const actions: WindowRule['actions'] = {};
+    if (typeof r.actions.tag === 'string' && r.actions.tag.trim()) actions.tag = r.actions.tag.trim();
+    if (typeof r.actions.floating === 'boolean') actions.floating = r.actions.floating;
+    if (typeof r.actions.pseudotile === 'boolean') actions.pseudotile = r.actions.pseudotile;
+    if (r.actions.floatplacement === 'center' || r.actions.floatplacement === 'none') {
+      actions.floatplacement = r.actions.floatplacement;
+    }
+    if (typeof r.actions.pin === 'boolean') actions.pin = r.actions.pin;
+    if (typeof r.actions.scratchpad === 'boolean') actions.scratchpad = r.actions.scratchpad;
+    if (typeof r.actions.shade === 'boolean') actions.shade = r.actions.shade;
+    if (typeof r.actions.focus === 'boolean') actions.focus = r.actions.focus;
+    if (typeof r.actions.switchtag === 'boolean') actions.switchtag = r.actions.switchtag;
+    if (typeof r.actions.manage === 'boolean') actions.manage = r.actions.manage;
+    if (typeof r.actions.once === 'boolean') actions.once = r.actions.once;
+
+    if (Object.keys(actions).length === 0) continue;
+    out.push({
+      id: typeof r.id === 'string' && r.id ? r.id : `R_loaded_${i + 1}`,
+      match,
+      actions,
+    });
+  }
+  return out;
+}
+
 /**
  * Saves generic, always-loaded user preferences (META/ALTMETA modifiers, built-in key
  * overrides, app/window goto shortcuts, HUD/tab-bar visibility, and gap) independently
@@ -98,6 +139,12 @@ export function saveUserPrefs(): void {
       winHash: null,
       matchClass: Boolean(kb.matchClass),
     })),
+    windowRules: STATE.windowRules.map((r) => ({
+      id: r.id,
+      match: { ...r.match },
+      actions: { ...r.actions },
+    })),
+    rulesAutoApply: STATE.rulesAutoApply,
     keyOverrides: STATE.keyOverrides.map((ov) => ({
       op: ov.op,
       fromSpec: ov.fromSpec,
@@ -136,6 +183,10 @@ export function loadUserPrefs(): void {
     }
 
     STATE.windowKeybinds = sanitizeWindowKeybinds(stored.windowKeybinds);
+    STATE.windowRules = sanitizeWindowRules(stored.windowRules);
+    if (typeof stored.rulesAutoApply === 'boolean') {
+      STATE.rulesAutoApply = stored.rulesAutoApply;
+    }
     STATE.keyOverrides = sanitizeKeyOverrides(stored.keyOverrides);
     if (typeof stored.hudVisible === 'boolean') {
       STATE.hudVisible = stored.hudVisible;
@@ -163,6 +214,9 @@ export function loadUserPrefs(): void {
 export function resetUserPrefs(): void {
   setMetaModifiers(DEFAULT_META, DEFAULT_ALTMETA);
   STATE.windowKeybinds = [];
+  STATE.windowRules = [];
+  STATE.rulesAutoApply = true;
+  STATE.ruleAppliedSnapshots = {};
   STATE.keyOverrides = [];
   STATE.commandHistory = [];
   STATE.hudVisible = true;

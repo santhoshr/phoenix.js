@@ -92,6 +92,44 @@ export interface WindowKeybind {
   matchClass?: boolean;
 }
 
+export interface WindowRuleMatch {
+  class?: string;
+  bundleId?: string;
+  title?: string;
+}
+
+export interface WindowRuleActions {
+  tag?: string;
+  floating?: boolean;
+  pseudotile?: boolean;
+  floatplacement?: 'center' | 'none';
+  pin?: boolean;
+  scratchpad?: boolean;
+  shade?: boolean;
+  focus?: boolean;
+  switchtag?: boolean;
+  manage?: boolean;
+  once?: boolean;
+}
+
+export interface WindowRule {
+  id: string;
+  match: WindowRuleMatch;
+  actions: WindowRuleActions;
+}
+
+export interface WindowRuleSnapshot {
+  wasFloating: boolean;
+  wasPseudotiled: boolean;
+  wasShaded: boolean;
+  wasPinned: boolean;
+  wasScratchpad: boolean;
+  wsIndex: number | null;
+  frameId: string | null;
+  screenId: string | null;
+  floatRect: Rectangle | null;
+}
+
 export interface VirtualMonitor {
   id: string;
   name: string;
@@ -376,6 +414,7 @@ export interface WMState {
   parked: Set<number>;
   shaded: Set<number>;
   pseudotiled: Set<number>;
+  pinnedWindows: Set<number>;
   minimized: MinimizedEntry[];
   fullScreenSpaces: Map<number, FullScreenSpaceEntry>;
   fullScreenWinHashes: Set<number>;
@@ -414,6 +453,9 @@ export interface WMState {
   ignoreEventsUntil: number;
   restoreProgress: RestoreProgressState | null;
   windowKeybinds: WindowKeybind[];
+  windowRules: WindowRule[];
+  rulesAutoApply: boolean;
+  ruleAppliedSnapshots: Record<number, WindowRuleSnapshot>;
   keyOverrides: KeyOverrideEntry[];
   commandHistory: string[];
   lastActionLabel: string;

@@ -1,5 +1,6 @@
 import { renderFrameTabBars, renderPersistentHUD } from './hud';
 import { applyLayout } from './layout';
+import { applyRulesToNewWindow } from './rules';
 import {
   STATE,
   currentScreen,
@@ -231,6 +232,18 @@ export function routeWindowToActiveSplit(win: Window | null | undefined, options
     return false;
   }
 
+  // Auto-apply declarative window rules to newly opened windows when enabled
+  if (!existingLoc && STATE.rulesAutoApply && STATE.windowRules.length > 0) {
+    const ruleOutcome = applyRulesToNewWindow(win, h);
+    if (ruleOutcome === 'unmanaged') {
+      return false;
+    }
+    if (ruleOutcome === 'handled') {
+      STATE.armedEmptyFrame = null;
+      return true;
+    }
+  }
+
   const scr = win.screen() || currentScreen();
   const ctx = getActiveTreeContext(scr);
   let targetFrame: FrameNode | null = null;
@@ -327,6 +340,8 @@ export function handleClosedWindow(win: Window | null | undefined): void {
   STATE.parked.delete(h);
   STATE.shaded.delete(h);
   STATE.pseudotiled.delete(h);
+  STATE.pinnedWindows.delete(h);
+  delete STATE.ruleAppliedSnapshots[h];
   STATE.minimized = STATE.minimized.filter((m) => m.hash !== h);
   STATE.fullScreenWinHashes.delete(h);
   for (const [sHash, entry] of STATE.fullScreenSpaces.entries()) {

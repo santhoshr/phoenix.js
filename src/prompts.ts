@@ -29,6 +29,22 @@ import {
   restoreWindowAssignments,
 } from './persistence';
 import {
+  ALL_RULE_ACTION_KEYS,
+  applyRulesToOpenWindows,
+  doesRuleMatchInfo,
+  executeRuleCommand,
+  executeUnruleCommand,
+  formatRuleActions,
+  formatRuleMatch,
+  getCurrentWindowInfo,
+  parseRuleArgs,
+  parseUnruleArgs,
+  resolveTargetRuleIndices,
+  setRulesAutoApply,
+  unapplyRulesFromOpenWindows,
+} from './rules';
+import type { CurrentWindowInfo } from './rules';
+import {
   STATE,
   currentScreen,
   getActiveTreeContext,
@@ -1996,6 +2012,8 @@ const HELP_PALETTE_COMMANDS: HelpPaletteCommand[] = [
 ];
 
 let helpCommandMode = false;
+let helpRulesMode = false;
+let rulesPanelWinInfo: CurrentWindowInfo | null = null;
 let cmdHistoryIndex = -1;
 let cmdDraftBeforeHistory = '';
 let tabCompMatches: string[] = [];
@@ -2034,7 +2052,7 @@ function setHelpSearchInputText(newText: string): void {
 }
 
 function stepCommandHistory(delta: number): void {
-  if (!helpCommandMode || !STATE.helpSearchModal || STATE.commandHistory.length === 0) return;
+  if ((!helpCommandMode && !helpRulesMode) || !STATE.helpSearchModal || STATE.commandHistory.length === 0) return;
   tabCompMatches = [];
   tabCompIndex = -1;
   tabCompStatus = '';
@@ -2088,7 +2106,238 @@ function longestCommonPrefix(items: string[]): string {
   return prefix;
 }
 
+function buildRulesTabCompletionCandidates(rawText: string, curInfo?: CurrentWindowInfo | null): string[] {
+  const candidates: string[] = [];
+  const seen = new Set<string>();
+  const push = (val: string) => {
+    const key = val.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      candidates.push(val);
+    }
+  };
+
+  const info = curInfo || rulesPanelWinInfo || getCurrentWindowInfo();
+  const trimmedStart = rawText.trimStart();
+  const topCmds = ['rule ', 'unrule ', 'apply', 'unapply', 'autoapply ', 'clear'];
+
+  if (!trimmedStart) {
+    for (const c of topCmds) push(c);
+    return candidates;
+  }
+
+  const hasSpace = /\s/.test(trimmedStart);
+  if (!hasSpace) {
+    const q = trimmedStart.toLowerCase();
+    for (const c of topCmds) {
+      if (c.toLowerCase().startsWith(q)) push(c);
+    }
+    return candidates;
+  }
+
+  const trailingSpace = /\s$/.test(trimmedStart);
+  const rawTokens = trimmedStart.trim().split(/\s+/).filter(Boolean);
+  const cmd = (rawTokens[0] || '').toLowerCase();
+  const prevTokens = trailingSpace ? rawTokens : rawTokens.slice(0, -1);
+  const partial = trailingSpace ? '' : rawTokens[rawTokens.length - 1] || '';
+  const partialLow = partial.toLowerCase();
+  const prefixStr = prevTokens.join(' ') + ' ';
+  const earlierArgs = prevTokens.slice(1);
+  const earlierLow = earlierArgs.map((t) => t.toLowerCase());
+
+  const quoteVal = (v: string) => (/\s/.test(v) ? `"${v.replace(/"/g, '\\"')}"` : v);
+
+  if (cmd === 'autoapply') {
+    for (const opt of ['on', 'off', 'toggle']) {
+      if (opt.startsWith(partialLow)) push(`${prefixStr}${opt}`);
+    }
+    return candidates;
+  }
+
+  if (cmd === 'rule') {
+    const usedKeys = new Set<string>();
+    let hasMatcher = false;
+    for (const t of earlierLow) {
+      const eq = t.indexOf('=');
+      const k = eq > 0 ? t.slice(0, eq) : t;
+      if (
+        k === 'class' ||
+        k === 'app' ||
+        k === 'bundle_id' ||
+        k === 'bundle' ||
+        k === 'title' ||
+        k.includes('/')
+      ) {
+        hasMatcher = true;
+      }
+      usedKeys.add(k);
+    }
+
+    // Complete value after '='
+    const eqIdx = partial.indexOf('=');
+    if (eqIdx > 0) {
+      const k = partial.slice(0, eqIdx).toLowerCase();
+      const vPart = partial.slice(eqIdx + 1).toLowerCase();
+      if (k === 'tag' || k === 'ws' || k === 'workspace') {
+        const scr = currentScreen();
+        const ss = getScreenState(scr);
+        const wsOpts: string[] = [];
+        if (ss) {
+          for (const ws of ss.workspaces) {
+            wsOpts.push(String(ws.index + 1));
+            if (ws.name && ws.name !== `WS ${ws.index + 1}`) {
+              wsOpts.push(quoteVal(ws.name));
+            }
+          }
+        } else {
+          for (let i = 1; i <= 10; i++) wsOpts.push(String(i));
+        }
+        for (const o of wsOpts) {
+          if (o.toLowerCase().startsWith(vPart)) push(`${prefixStr}${partial.slice(0, eqIdx + 1)}${o} `);
+        }
+        return candidates;
+      }
+      if (k === 'floatplacement' || k === 'placement') {
+        for (const o of ['center', 'none']) {
+          if (o.startsWith(vPart)) push(`${prefixStr}${partial.slice(0, eqIdx + 1)}${o} `);
+        }
+        return candidates;
+      }
+      if (k === 'class' || k === 'app') {
+        if (info.appName && info.appName.toLowerCase().startsWith(vPart)) {
+          push(`${prefixStr}${partial.slice(0, eqIdx + 1)}${quoteVal(info.appName)} `);
+        }
+        return candidates;
+      }
+      if (k === 'bundle_id' || k === 'bundle') {
+        if (info.bundleId && info.bundleId.toLowerCase().startsWith(vPart)) {
+          push(`${prefixStr}${partial.slice(0, eqIdx + 1)}${quoteVal(info.bundleId)} `);
+        }
+        return candidates;
+      }
+      if (k === 'title') {
+        if (info.title && info.title.toLowerCase().startsWith(vPart)) {
+          push(`${prefixStr}${partial.slice(0, eqIdx + 1)}${quoteVal(info.title)} `);
+        }
+        return candidates;
+      }
+      for (const b of ['on', 'off']) {
+        if (b.startsWith(vPart)) push(`${prefixStr}${partial.slice(0, eqIdx + 1)}${b} `);
+      }
+      return candidates;
+    }
+
+    // Suggest matchers first if not yet specified (or if partial matches a matcher keyword)
+    const matcherSuggestions: string[] = [];
+    if (!hasMatcher || partialLow.length > 0) {
+      matcherSuggestions.push('class ', 'class/title ', 'title ', 'bundle_id ', 'bundle_id/title ');
+      if (info.appName) matcherSuggestions.push(`class=${quoteVal(info.appName)} `);
+      if (info.bundleId) matcherSuggestions.push(`bundle_id=${quoteVal(info.bundleId)} `);
+      if (info.title) matcherSuggestions.push(`title=${quoteVal(info.title)} `);
+    }
+    for (const ms of matcherSuggestions) {
+      if (ms.toLowerCase().startsWith(partialLow)) push(`${prefixStr}${ms}`);
+    }
+
+    // Suggest unused rule attributes
+    const attrSuggestions: Array<{ key: string; text: string }> = [
+      { key: 'tag', text: 'tag=' },
+      { key: 'floating', text: 'floating=on ' },
+      { key: 'floating', text: 'floating=off ' },
+      { key: 'pseudotile', text: 'pseudotile=on ' },
+      { key: 'pseudotile', text: 'pseudotile=off ' },
+      { key: 'floatplacement', text: 'floatplacement=center ' },
+      { key: 'floatplacement', text: 'floatplacement=none ' },
+      { key: 'pin', text: 'pin=on ' },
+      { key: 'pin', text: 'pin=off ' },
+      { key: 'scratchpad', text: 'scratchpad=on ' },
+      { key: 'scratchpad', text: 'scratchpad=off ' },
+      { key: 'shade', text: 'shade=on ' },
+      { key: 'focus', text: 'focus=on ' },
+      { key: 'focus', text: 'focus=off ' },
+      { key: 'switchtag', text: 'switchtag=on ' },
+      { key: 'manage', text: 'manage=off ' },
+      { key: 'once', text: 'once=on ' },
+    ];
+    for (const a of attrSuggestions) {
+      if (usedKeys.has(a.key)) continue;
+      if (a.text.toLowerCase().startsWith(partialLow)) {
+        push(`${prefixStr}${a.text}`);
+      }
+    }
+    return candidates;
+  }
+
+  if (cmd === 'unrule') {
+    const earlierText = earlierArgs.join(' ');
+    const parsedEarlier = earlierText ? parseUnruleArgs(earlierText, info) : null;
+    const hasTarget = Boolean(
+      parsedEarlier &&
+        (parsedEarlier.ruleIndices.length > 0 ||
+          parsedEarlier.match.class ||
+          parsedEarlier.match.bundleId ||
+          parsedEarlier.match.title)
+    );
+
+    if (hasTarget && parsedEarlier) {
+      const targetIdxs = resolveTargetRuleIndices(parsedEarlier.ruleIndices, parsedEarlier.match);
+      const presentAttrs = new Set<string>();
+      for (const idx of targetIdxs) {
+        const rule = STATE.windowRules[idx];
+        if (!rule) continue;
+        for (const k of ALL_RULE_ACTION_KEYS) {
+          if (rule.actions[k] !== undefined && !earlierLow.includes(k)) {
+            presentAttrs.add(k);
+          }
+        }
+      }
+      for (const k of presentAttrs) {
+        if (k.startsWith(partialLow)) push(`${prefixStr}${k} `);
+      }
+      if ('clear'.startsWith(partialLow)) push(`${prefixStr}clear`);
+      for (const k of ALL_RULE_ACTION_KEYS) {
+        if (!presentAttrs.has(k) && !earlierLow.includes(k) && k.startsWith(partialLow)) {
+          push(`${prefixStr}${k} `);
+        }
+      }
+      return candidates;
+    }
+
+    const unruleTargets: string[] = ['clear', 'class ', 'class/title ', 'title ', 'bundle_id ', 'bundle_id/title '];
+    STATE.windowRules.forEach((r, idx) => {
+      unruleTargets.push(`${idx + 1} `);
+      unruleTargets.push(`${formatRuleMatch(r.match)} `);
+    });
+    for (const k of ALL_RULE_ACTION_KEYS) unruleTargets.push(`${k} `);
+    for (const t of unruleTargets) {
+      if (t.toLowerCase().startsWith(partialLow)) push(`${prefixStr}${t}`);
+    }
+    return candidates;
+  }
+
+  if (cmd === 'apply' || cmd === 'unapply') {
+    const targets: string[] = ['class', 'class/title', 'title', 'bundle_id'];
+    STATE.windowRules.forEach((r, idx) => {
+      targets.push(String(idx + 1));
+      targets.push(formatRuleMatch(r.match));
+    });
+    for (const t of targets) {
+      if (t.toLowerCase().startsWith(partialLow)) push(`${prefixStr}${t}`);
+    }
+    return candidates;
+  }
+
+  return candidates;
+}
+
 function buildTabCompletionCandidates(rawText: string): string[] {
+  if (helpRulesMode) {
+    return buildRulesTabCompletionCandidates(rawText, rulesPanelWinInfo);
+  }
+  const trimmedHead = rawText.trimStart().toLowerCase();
+  if (/^(?:rule|unrule|apply|unapply|autoapply)\s/.test(trimmedHead)) {
+    return buildRulesTabCompletionCandidates(rawText);
+  }
   const candidates: string[] = [];
   const seen = new Set<string>();
   const push = (val: string) => {
@@ -2197,7 +2446,7 @@ function buildTabCompletionCandidates(rawText: string): string[] {
 }
 
 function handleCommandTabCompletion(): void {
-  if (!helpCommandMode || !STATE.helpSearchModal) return;
+  if ((!helpCommandMode && !helpRulesMode) || !STATE.helpSearchModal) return;
   const current = STATE.helpFilter || '';
 
   if (tabCompMatches.length > 0) {
@@ -2259,7 +2508,7 @@ function bindHelpKeys(includeSearchTriggers: boolean): void {
     if (id) STATE.helpKeys.push(id);
   };
   bindTemp('escape', [], () => closeHelpOverlay());
-  if (helpCommandMode && STATE.helpSearching) {
+  if ((helpCommandMode || helpRulesMode) && STATE.helpSearching) {
     bindTemp('tab', [], () => handleCommandTabCompletion());
     bindTemp('up', [], () => stepCommandHistory(1));
     bindTemp('down', [], () => stepCommandHistory(-1));
@@ -2533,6 +2782,162 @@ function buildCommandPaletteBodyLines(rawCmdText: string, cmdQuery: string): str
   return lines;
 }
 
+function buildRulesPanelBodyLines(rawText: string): string[] {
+  const lines: string[] = [];
+  const info = rulesPanelWinInfo || getCurrentWindowInfo();
+
+  lines.push('─── Current Window Info ───');
+  if (info.win) {
+    const truncTitle =
+      info.title.length > 64 ? `${info.title.slice(0, 61)}...` : info.title || '(untitled)';
+    const matchedNums: string[] = [];
+    STATE.windowRules.forEach((r, idx) => {
+      if (doesRuleMatchInfo(r, info)) matchedNums.push(`#${idx + 1}`);
+    });
+    lines.push(`  app       : ${info.appName || '(unknown)'}`);
+    lines.push(`  class     : ${info.className || '(unknown)'}`);
+    lines.push(`  bundle_id : ${info.bundleId || '(none)'}`);
+    lines.push(`  title     : ${truncTitle}`);
+    lines.push(
+      `  location  : ${info.locLabel}  │  pid: ${info.pid ?? '?'}  │  hash: ${info.hash ?? '?'}`
+    );
+    lines.push(
+      `  state     : ${info.stateLabel}  │  frame: ${info.frameLabel}  │  matched: ${
+        matchedNums.length > 0 ? matchedNums.join(', ') : 'none'
+      }`
+    );
+  } else {
+    lines.push('  (No active window focused)');
+  }
+
+  const trimmed = rawText.trim();
+  const isUnruleDraft = /^unrule(?:\s|$)/i.test(trimmed);
+  const isRuleDraft = /^rule(?:\s|$)/i.test(trimmed);
+  const unruleArgs = isUnruleDraft ? trimmed.replace(/^unrule\s*/i, '') : '';
+  const ruleArgs = isRuleDraft ? trimmed.replace(/^rule\s*/i, '') : '';
+
+  let unruleTargetSet: Set<number> | null = null;
+  let unruleWillClearRule = false;
+  let unruleClearAll = false;
+  let unruleParsed: ReturnType<typeof parseUnruleArgs> | null = null;
+  if (isUnruleDraft && unruleArgs) {
+    unruleParsed = parseUnruleArgs(unruleArgs, info);
+    if (unruleParsed.ok) {
+      unruleClearAll = unruleParsed.clearAll;
+      unruleWillClearRule = unruleParsed.clearRule;
+      if (!unruleClearAll) {
+        unruleTargetSet = new Set(
+          resolveTargetRuleIndices(unruleParsed.ruleIndices, unruleParsed.match)
+        );
+      }
+    }
+  }
+
+  lines.push(`─── Existing Rules (${STATE.windowRules.length}) ───`);
+  if (STATE.windowRules.length === 0) {
+    lines.push('  (No rules yet — e.g. rule class/title tag=2 floating=on)');
+  } else {
+    STATE.windowRules.forEach((r, idx) => {
+      let mark = ' ';
+      if (unruleClearAll) {
+        mark = '✗';
+      } else if (unruleTargetSet && unruleTargetSet.has(idx)) {
+        mark = unruleWillClearRule ? '✗' : '~';
+      } else if (info.win && doesRuleMatchInfo(r, info)) {
+        mark = '●';
+      }
+      lines.push(
+        `${mark} ${String(idx + 1).padStart(2, ' ')} │ ${formatRuleMatch(r.match)}  →  ${formatRuleActions(r.actions)}`
+      );
+    });
+  }
+
+  if (isRuleDraft && ruleArgs) {
+    const parsed = parseRuleArgs(ruleArgs, info);
+    lines.push('─── Live Preview ───');
+    if (parsed.ok) {
+      const defNote = parsed.defaultedToCurrentClass ? ' (default: current class)' : '';
+      lines.push(
+        `  ✓ ${formatRuleMatch(parsed.match)}  →  ${formatRuleActions(parsed.actions)}${defNote}`
+      );
+    } else {
+      lines.push(`  … ${parsed.error}`);
+    }
+  } else if (isUnruleDraft && unruleArgs && unruleParsed) {
+    lines.push('─── Live Preview ───');
+    if (unruleParsed.ok) {
+      if (unruleParsed.clearAll) {
+        lines.push(`  ✗ Will clear ALL ${STATE.windowRules.length} rule(s)`);
+      } else {
+        const count = unruleTargetSet ? unruleTargetSet.size : 0;
+        if (count === 0) {
+          lines.push('  … No existing rule matches this unrule target');
+        } else if (unruleParsed.clearRule) {
+          lines.push(`  ✗ Will remove ${count} matching rule(s)`);
+        } else {
+          lines.push(
+            `  ~ Will remove [${unruleParsed.attrKeys.join(', ')}] from ${count} matching rule(s)`
+          );
+        }
+      }
+    } else {
+      lines.push(`  … ${unruleParsed.error}`);
+    }
+  }
+
+  lines.push(
+    '─── Commands (any order; bare class/title/bundle_id/class/title = current app) ───',
+    '  rule <match> <attrs...>           : Add/update rule (e.g. rule class/title tag=2 floating=on)',
+    '  unrule <#|match> [attrs...|clear] : Remove specific attr (e.g. unrule class/title pin) or clear rule',
+    '  apply [#|match]                   : Apply all (or selected) rules to open windows now',
+    '  unapply [#|match]                 : Revert rule effects on open windows (restore pre-rule state)',
+    `  autoapply [on|off|toggle]         : Auto-apply rules to new windows (currently ${STATE.rulesAutoApply ? 'ON' : 'OFF'})`,
+    '  clear                             : Remove all window rules',
+    '  Attrs: tag=<ws> floating=on|off pseudotile=on|off floatplacement=center|none pin=on|off',
+    '         scratchpad=on|off shade=on|off focus=on|off switchtag=on|off manage=on|off once=on|off'
+  );
+  return lines;
+}
+
+function executeRulesPanelInput(
+  cmdQuery: string,
+  info?: CurrentWindowInfo | null,
+  allowBareClear = false
+): { handled: boolean; ok: boolean; message: string } {
+  const trimmed = cmdQuery.trim();
+  const low = trimmed.toLowerCase();
+  if (allowBareClear && low === 'clear') {
+    const res = executeUnruleCommand('clear', info || undefined);
+    return { handled: true, ...res };
+  }
+  if (/^rule(?:\s+|$)/i.test(trimmed)) {
+    const args = trimmed.replace(/^rule\s*/i, '');
+    const res = executeRuleCommand(args, info || undefined);
+    return { handled: true, ...res };
+  }
+  if (/^unrule(?:\s+|$)/i.test(trimmed)) {
+    const args = trimmed.replace(/^unrule\s*/i, '');
+    const res = executeUnruleCommand(args, info || undefined);
+    return { handled: true, ...res };
+  }
+  if (/^apply(?:\s+|$)/i.test(trimmed)) {
+    const args = trimmed.replace(/^apply\s*/i, '');
+    const res = applyRulesToOpenWindows(args, info || undefined);
+    return { handled: true, ...res };
+  }
+  if (/^unapply(?:\s+|$)/i.test(trimmed)) {
+    const args = trimmed.replace(/^unapply\s*/i, '');
+    const res = unapplyRulesFromOpenWindows(args, info || undefined);
+    return { handled: true, ...res };
+  }
+  if (/^autoapply(?:\s+|$)/i.test(trimmed)) {
+    const args = trimmed.replace(/^autoapply\s*/i, '');
+    const res = setRulesAutoApply(args || 'toggle');
+    return { handled: true, ...res };
+  }
+  return { handled: false, ok: false, message: '' };
+}
+
 function renderHelpOverlay(filterQuery?: string): void {
   const scr = currentScreen();
   if (!scr) return;
@@ -2540,6 +2945,7 @@ function renderHelpOverlay(filterQuery?: string): void {
     STATE.helpFilter = String(filterQuery || '');
   }
 
+  const isRulesMode = helpRulesMode;
   const isCmdMode = helpCommandMode;
   const rawCmdText = STATE.helpFilter;
   const cmdQuery = rawCmdText.trim().toLowerCase();
@@ -2551,12 +2957,16 @@ function renderHelpOverlay(filterQuery?: string): void {
   const keyRest = isKeyCmd
     ? trimmedCmd.replace(/^(?:keybind|kb|unkeybind|ukb)\s*/i, '')
     : '';
-  const helpResult = isCmdMode ? { matched: [], total: 0 } : filterHelpLines(STATE.helpFilter);
+  const helpResult =
+    isCmdMode || isRulesMode ? { matched: [], total: 0 } : filterHelpLines(STATE.helpFilter);
   const matched = helpResult.matched;
   const hasFilter = STATE.helpFilter.trim().length > 0;
   const wmTitle = STATE.fakeNotionWM ? 'herbstluftwm (fakeNotion)' : 'herbstluftwm';
   const tabBadge = tabCompStatus ? ` │ ${tabCompStatus}` : '';
-  const header = isDebugCmd
+  const autoBadge = `Auto-Apply: ${STATE.rulesAutoApply ? 'ON' : 'OFF'}`;
+  const header = isRulesMode
+    ? `─── ${wmTitle} Window Rules (CTRL+${META_LABEL}+/) │ ${autoBadge}${tabBadge} ───`
+    : isDebugCmd
     ? `─── ${wmTitle} Startup Debug (Press Enter to copy to clipboard) ───`
     : isKeyCmd
     ? `─── ${wmTitle} Key Overrides (keybind|kb │ unkeybind|ukb)${tabBadge} ───`
@@ -2567,7 +2977,9 @@ function renderHelpOverlay(filterQuery?: string): void {
     : hasFilter
     ? `─── ${wmTitle} Help │ Filter: "${STATE.helpFilter.trim()}" (${matched.length}/${helpResult.total}) ───`
     : `─── ${wmTitle} Configured Keys (META = ${META_LABEL}, ALTMETA = ${ALTMETA_LABEL}) ───`;
-  const body = isDebugCmd
+  const body = isRulesMode
+    ? buildRulesPanelBodyLines(rawCmdText)
+    : isDebugCmd
     ? (STATE.startupDebugLog || '(No startup debug log captured yet)').split('\n')
     : isKeyCmd
     ? buildKeyOverridesHelpLines(keyRest, isUnkeybindCmd)
@@ -2578,7 +2990,9 @@ function renderHelpOverlay(filterQuery?: string): void {
     : matched.length > 0
     ? matched
     : [`  (No matching keybindings for "${STATE.helpFilter.trim()}")`];
-  const footer = isDebugCmd
+  const footer = isRulesMode
+    ? '─── Tab: complete  │  ↑/↓: history  │  Enter: run  │  Esc: close ───'
+    : isDebugCmd
     ? '─── Enter: copy debug log to clipboard  │  Esc: close ───'
     : isKeyCmd
     ? '─── Tab: complete  │  ↑/↓: history  │  Enter: apply override  │  Esc: close ───'
@@ -2637,6 +3051,7 @@ function renderHelpOverlay(filterQuery?: string): void {
 function closeHelpSearchInputOnly(): void {
   STATE.helpSearching = false;
   helpCommandMode = false;
+  helpRulesMode = false;
   resetCommandInputNavigation();
   if (STATE.helpSearchModal) {
     try {
@@ -2648,14 +3063,15 @@ function closeHelpSearchInputOnly(): void {
   }
 }
 
-function openHelpSearchInput(asCommandMode = false): void {
+function openHelpSearchInput(asCommandMode = false, asRulesMode = false): void {
   if (!STATE.helpOpen) return;
   closeHelpSearchInputOnly();
   STATE.helpSearching = true;
   helpCommandMode = asCommandMode;
+  helpRulesMode = asRulesMode;
   resetCommandInputNavigation();
 
-  if (asCommandMode) {
+  if (asCommandMode || asRulesMode) {
     STATE.helpFilter = '';
   }
 
@@ -2670,16 +3086,18 @@ function openHelpSearchInput(asCommandMode = false): void {
   m.animationDuration = 0;
   m.hasShadow = true;
   m.isInput = true;
-  m.inputPlaceholder = asCommandMode
+  m.inputPlaceholder = asRulesMode
+    ? 'rule | unrule | apply | unapply | autoapply | clear (Tab: complete)...'
+    : asCommandMode
     ? 'Command or WM action (Tab: complete │ ↑/↓: history │ Enter: run)...'
     : 'Filter configured keys & actions...';
-  if (!asCommandMode && STATE.helpFilter) {
+  if (!asCommandMode && !asRulesMode && STATE.helpFilter) {
     m.text = STATE.helpFilter;
   }
   m.textDidChange = (value: string) => {
     if (!STATE.helpOpen) return;
-    if (!helpCommandMode && value === ' ') {
-      openHelpSearchInput(true);
+    if (!helpCommandMode && !helpRulesMode && value === ' ') {
+      openHelpSearchInput(true, false);
       return;
     }
     if (!programmaticHelpInputUpdate) {
@@ -2690,10 +3108,35 @@ function openHelpSearchInput(asCommandMode = false): void {
   m.textDidCommit = (value: string) => {
     if (!STATE.helpOpen) return;
     const rawVal = String(value || '');
+    if (helpRulesMode) {
+      const cmdQuery = rawVal.trim();
+      const capturedInfo = rulesPanelWinInfo;
+      if (!cmdQuery) {
+        closeHelpOverlay();
+        return;
+      }
+      const res = executeRulesPanelInput(cmdQuery, capturedInfo, true);
+      if (res.handled) {
+        recordCommandHistory(cmdQuery);
+        closeHelpOverlay();
+        notifyToast(res.ok ? `⚙ ${res.message}` : `⚠ ${res.message}`, 1.8);
+        return;
+      }
+      closeHelpOverlay();
+      notifyToast('Use: rule | unrule | apply | unapply | autoapply | clear', 1.8);
+      return;
+    }
     if (helpCommandMode) {
       const cmdQuery = rawVal.trim();
       if (!cmdQuery) {
         closeHelpOverlay();
+        return;
+      }
+      const ruleRes = executeRulesPanelInput(cmdQuery, null, false);
+      if (ruleRes.handled) {
+        recordCommandHistory(cmdQuery);
+        closeHelpOverlay();
+        notifyToast(ruleRes.ok ? `⚙ ${ruleRes.message}` : `⚠ ${ruleRes.message}`, 1.8);
         return;
       }
       if (/^(?:keybind|kb)\s+/i.test(cmdQuery)) {
@@ -2860,11 +3303,17 @@ export function closeHelpOverlay(): void {
   }
 }
 
-export function showKeybindingsHelp(asCommandPanel = false): void {
+export function showKeybindingsHelp(asCommandPanel = false, asRulesPanel = false): void {
   if (STATE.helpOpen) {
-    const alreadySameMode = helpCommandMode === asCommandPanel;
+    const alreadySameMode = helpCommandMode === asCommandPanel && helpRulesMode === asRulesPanel;
     closeHelpOverlay();
     if (alreadySameMode) return;
+  }
+
+  if (asRulesPanel) {
+    rulesPanelWinInfo = getCurrentWindowInfo();
+  } else {
+    rulesPanelWinInfo = null;
   }
 
   const scr = currentScreen();
@@ -2900,9 +3349,13 @@ export function showKeybindingsHelp(asCommandPanel = false): void {
   STATE.helpOpen = true;
   STATE.helpSearching = false;
   STATE.helpFilter = '';
-  openHelpSearchInput(asCommandPanel);
+  openHelpSearchInput(asCommandPanel, asRulesPanel);
 }
 
 export function showCommandPanel(): void {
-  showKeybindingsHelp(true);
+  showKeybindingsHelp(true, false);
+}
+
+export function showRulesPanel(): void {
+  showKeybindingsHelp(false, true);
 }
