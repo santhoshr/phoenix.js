@@ -7329,13 +7329,16 @@
     }
     return false;
   }
+  function isWorkspaceInHiddenVm(ss, wsIndex) {
+    return ss.virtualMonitors.some((v) => !v.visible && v.wsIndex === wsIndex);
+  }
   function switchToPreviousTabInOtherWorkspace() {
     const scr = currentScreen();
     const ss = getScreenState(scr);
     if (!scr || !ss) return false;
     const curSid = ss.screenId;
-    const curWsIdx = ss.activeWsIndex;
     const curCtx = getActiveTreeContext(scr);
+    const curWsIdx = curCtx.workspace ? curCtx.workspace.index : ss.activeWsIndex;
     const curActiveHash = getCurrentActiveTabHash(curCtx);
     if (curActiveHash) recordWindowFocus(curActiveHash);
     for (const h of STATE.focusHistory) {
@@ -7344,6 +7347,7 @@
       const loc = findWindowLocation(h);
       if (!loc || loc.type !== "workspace") continue;
       if (loc.screenState.screenId === curSid && loc.workspace.index === curWsIdx) continue;
+      if (isWorkspaceInHiddenVm(loc.screenState, loc.workspace.index)) continue;
       if (focusWindowByHash(h)) return true;
     }
     const candidateWsIndices = [];
@@ -7356,6 +7360,7 @@
       }
     }
     for (const wsIdx of candidateWsIndices) {
+      if (isWorkspaceInHiddenVm(ss, wsIdx)) continue;
       const ws = ss.workspaces[wsIdx];
       if (!ws) continue;
       const activeFrame = findFrameById(ws.root, ws.activeFrameId);
@@ -8461,7 +8466,8 @@
     "META+` / ALTMETA+`     : Cycle next / previous non-empty workspace & full-screen apps",
     "META+Esc / ALTMETA+Esc : Focus next / previous monitor (also ALTMETA+1..9, META+F1..F3)",
     "META+F5 / ALTMETA+F5   : Restore layouts only / Save ALL (layouts, VMs, floating & window map)",
-    "META+F6 / META+F7      : Place open windows into saved frames / Launch closed apps + place",
+    "META+F6 / ALTMETA+F6   : Place open windows into saved frames / Save common user prefs",
+    "META+F7                : Launch closed apps + place into saved frames",
     "META+F8 / ALTMETA+F8   : VM Menu (cr [name], size, pos, hide/show, rm, 1:Name) / Virtualize WS",
     "CTRL+META+F8           : Monitor Layout Mode (split/swap/resize/float Physical + VMs like tiles)",
     "META+F9 / ALTMETA+F9   : WS Menu (1-N, N:Name, cr [name], rm, prev) / Reset WS or Scratchpad",
@@ -8499,7 +8505,8 @@
     "META+` / ALTMETA+`     : Cycle next / previous non-empty workspace & full-screen apps",
     "META+Backspace / Esc   : Focus next / previous monitor (also META+F1..F3)",
     "META+F5 / ALTMETA+F5   : Restore layouts only / Save ALL (layouts, VMs, floating & window map)",
-    "META+F6 / META+F7      : Place open windows into saved frames / Launch closed apps + place",
+    "META+F6 / ALTMETA+F6   : Place open windows into saved frames / Save common user prefs",
+    "META+F7                : Launch closed apps + place into saved frames",
     "META+F8 / ALTMETA+F8   : VM Menu (cr [name], size, pos, hide/show, rm, 1:Name) / Virtualize WS",
     "CTRL+META+F8           : Monitor Layout Mode (split/swap/resize/float Physical + VMs like tiles)",
     "META+F9 / ALTMETA+F9   : WS Menu (1-N, N:Name, cr [name], rm, prev) / Reset WS",
@@ -8603,6 +8610,17 @@
           Task.run("/usr/bin/killall", ["Phoenix"]);
         } catch (e) {
         }
+      }
+    },
+    {
+      name: "rc",
+      desc: "Save common user prefs (META/ALTMETA, key overrides, app shortcuts, HUD/bars, gap)",
+      run: () => {
+        saveUserPrefs();
+        notifyToast(
+          `💾 Saved common prefs (META=${META_LABEL}, ${STATE.keyOverrides.length} overrides, ${STATE.windowKeybinds.length} shortcuts, gap ${CONFIG.GAP}px)`,
+          1.6
+        );
       }
     },
     {
@@ -8885,8 +8903,8 @@
       y: searchY
     };
     m.show();
-    m.focus();
     renderHelpOverlay(STATE.helpFilter);
+    m.focus();
   }
   function closeHelpOverlay() {
     clearHelpKeys();
@@ -8970,8 +8988,7 @@
     STATE.helpOpen = true;
     STATE.helpSearching = false;
     STATE.helpFilter = "";
-    bindHelpKeys(true);
-    renderHelpOverlay("");
+    openHelpSearchInput(false);
   }
 
   // src/modes.ts
@@ -9594,6 +9611,13 @@ ${pct}${padLine}`;
     bindKey("f5", MOD, () => restoreSavedLayout(false));
     bindKey("f5", ALTMOD, () => saveCurrentLayout());
     bindKey("f6", MOD, () => restoreWindowAssignments(false));
+    bindKey("f6", ALTMOD, () => {
+      saveUserPrefs();
+      notifyToast(
+        `💾 Saved common prefs (META=${META_LABEL}, ${STATE.keyOverrides.length} overrides, ${STATE.windowKeybinds.length} shortcuts, gap ${CONFIG.GAP}px)`,
+        1.6
+      );
+    });
     bindKey("f7", MOD, () => restoreAndLaunchWindowAssignments(false));
     bindKey("f8", MOD, () => queryVirtualMonitor());
     bindKey("f8", ALTMOD, () => virtualizeOrDockCurrentWorkspace());

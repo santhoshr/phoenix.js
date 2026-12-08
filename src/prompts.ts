@@ -317,26 +317,32 @@ export function switchToLastWindowInCurrentSpace(): boolean {
   return false;
 }
 
+function isWorkspaceInHiddenVm(ss: NonNullable<ReturnType<typeof getScreenState>>, wsIndex: number): boolean {
+  return ss.virtualMonitors.some((v) => !v.visible && v.wsIndex === wsIndex);
+}
+
 export function switchToPreviousTabInOtherWorkspace(): boolean {
   const scr = currentScreen();
   const ss = getScreenState(scr);
   if (!scr || !ss) return false;
 
   const curSid = ss.screenId;
-  const curWsIdx = ss.activeWsIndex;
+  const curCtx = getActiveTreeContext(scr);
+  const curWsIdx = curCtx.workspace ? curCtx.workspace.index : ss.activeWsIndex;
 
   // Record currently active tab before switching away so repeated Tab alternates back
-  const curCtx = getActiveTreeContext(scr);
   const curActiveHash = getCurrentActiveTabHash(curCtx);
   if (curActiveHash) recordWindowFocus(curActiveHash);
 
   // 1. Search global MRU focus history for the most recently focused tab in ANOTHER workspace
+  //    (skipping workspaces owned by hidden Virtual Monitors)
   for (const h of STATE.focusHistory) {
     if (!STATE.windows[h] || !STATE.windows[h].win) continue;
     if (STATE.fullScreenWinHashes.has(h)) continue;
     const loc = findWindowLocation(h);
     if (!loc || loc.type !== 'workspace') continue;
     if (loc.screenState.screenId === curSid && loc.workspace.index === curWsIdx) continue;
+    if (isWorkspaceInHiddenVm(loc.screenState, loc.workspace.index)) continue;
 
     if (focusWindowByHash(h)) return true;
   }
@@ -352,6 +358,7 @@ export function switchToPreviousTabInOtherWorkspace(): boolean {
     }
   }
   for (const wsIdx of candidateWsIndices) {
+    if (isWorkspaceInHiddenVm(ss, wsIdx)) continue;
     const ws = ss.workspaces[wsIdx];
     if (!ws) continue;
     const activeFrame = findFrameById(ws.root, ws.activeFrameId);
@@ -1747,7 +1754,8 @@ export const HELP_KEYBINDING_LINES: string[] = [
   'META+` / ALTMETA+`     : Cycle next / previous non-empty workspace & full-screen apps',
   'META+Esc / ALTMETA+Esc : Focus next / previous monitor (also ALTMETA+1..9, META+F1..F3)',
   'META+F5 / ALTMETA+F5   : Restore layouts only / Save ALL (layouts, VMs, floating & window map)',
-  'META+F6 / META+F7      : Place open windows into saved frames / Launch closed apps + place',
+  'META+F6 / ALTMETA+F6   : Place open windows into saved frames / Save common user prefs',
+  'META+F7                : Launch closed apps + place into saved frames',
   'META+F8 / ALTMETA+F8   : VM Menu (cr [name], size, pos, hide/show, rm, 1:Name) / Virtualize WS',
   'CTRL+META+F8           : Monitor Layout Mode (split/swap/resize/float Physical + VMs like tiles)',
   'META+F9 / ALTMETA+F9   : WS Menu (1-N, N:Name, cr [name], rm, prev) / Reset WS or Scratchpad',
@@ -1786,7 +1794,8 @@ export const HLWM_HELP_KEYBINDING_LINES: string[] = [
   'META+` / ALTMETA+`     : Cycle next / previous non-empty workspace & full-screen apps',
   'META+Backspace / Esc   : Focus next / previous monitor (also META+F1..F3)',
   'META+F5 / ALTMETA+F5   : Restore layouts only / Save ALL (layouts, VMs, floating & window map)',
-  'META+F6 / META+F7      : Place open windows into saved frames / Launch closed apps + place',
+  'META+F6 / ALTMETA+F6   : Place open windows into saved frames / Save common user prefs',
+  'META+F7                : Launch closed apps + place into saved frames',
   'META+F8 / ALTMETA+F8   : VM Menu (cr [name], size, pos, hide/show, rm, 1:Name) / Virtualize WS',
   'CTRL+META+F8           : Monitor Layout Mode (split/swap/resize/float Physical + VMs like tiles)',
   'META+F9 / ALTMETA+F9   : WS Menu (1-N, N:Name, cr [name], rm, prev) / Reset WS',
@@ -1894,6 +1903,17 @@ const HELP_PALETTE_COMMANDS: HelpPaletteCommand[] = [
       try {
         Task.run('/usr/bin/killall', ['Phoenix']);
       } catch (e) {}
+    },
+  },
+  {
+    name: 'rc',
+    desc: 'Save common user prefs (META/ALTMETA, key overrides, app shortcuts, HUD/bars, gap)',
+    run: () => {
+      saveUserPrefs();
+      notifyToast(
+        `💾 Saved common prefs (META=${META_LABEL}, ${STATE.keyOverrides.length} overrides, ${STATE.windowKeybinds.length} shortcuts, gap ${CONFIG.GAP}px)`,
+        1.6
+      );
     },
   },
   {
@@ -2244,8 +2264,8 @@ function openHelpSearchInput(asCommandMode = false): void {
     y: searchY,
   };
   m.show();
-  m.focus();
   renderHelpOverlay(STATE.helpFilter);
+  m.focus();
 }
 
 export function closeHelpOverlay(): void {
@@ -2336,6 +2356,5 @@ export function showKeybindingsHelp(): void {
   STATE.helpOpen = true;
   STATE.helpSearching = false;
   STATE.helpFilter = '';
-  bindHelpKeys(true);
-  renderHelpOverlay('');
+  openHelpSearchInput(false);
 }

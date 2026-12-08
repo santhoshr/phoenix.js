@@ -355,8 +355,15 @@ function registerSharedKeybindings(): void {
   bindKey('f5', MOD, () => restoreSavedLayout(false));
   bindKey('f5', ALTMOD, () => saveCurrentLayout());
 
-  // Restore/place open windows into saved workspaces & frames
+  // Restore/place open windows into saved workspaces & frames / Save common user prefs
   bindKey('f6', MOD, () => restoreWindowAssignments(false));
+  bindKey('f6', ALTMOD, () => {
+    saveUserPrefs();
+    notifyToast(
+      `💾 Saved common prefs (META=${META_LABEL}, ${STATE.keyOverrides.length} overrides, ${STATE.windowKeybinds.length} shortcuts, gap ${CONFIG.GAP}px)`,
+      1.6
+    );
+  });
 
   // Restore + launch closed/unavailable apps into matching workspaces & frames
   bindKey('f7', MOD, () => restoreAndLaunchWindowAssignments(false));
