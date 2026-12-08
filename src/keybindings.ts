@@ -290,7 +290,8 @@ export function bindKey(
     if (STATE.wmPaused || STATE.hotkeysPassthrough || STATE.promptModal || STATE.helpSearchModal) return;
     callback();
   });
-  (kh as Key & { __spec?: string }).__spec = spec;
+  (kh as Key & { __spec?: string; __label?: string }).__spec = spec;
+  (kh as Key & { __spec?: string; __label?: string }).__label = label || '';
   STATE.managedKeys.push(kh);
 }
 
@@ -1568,15 +1569,15 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
   },
   {
     name: 'exec_on_tag',
-    options: '<ws> <app_or_cmd>',
+    options: '<ws|sp> <app_or_cmd>',
     defaultKeys: 'none',
-    desc: 'One-shot spawn an app or shell command directly onto target workspace <ws>',
+    desc: 'One-shot spawn an app or shell command directly onto target workspace <ws> or Scratchpad (sp)',
     resolve: (arg) => {
       const a = (arg || '').trim();
       if (!a || !/\s/.test(a)) return null;
       return () => {
         const res = execOnTagCommand(a);
-        notifyToast(res.ok ? `🚀 ${res.message}` : `⚠ ${res.message}`, 1.6);
+        notifyToast(res.ok ? res.message : res.message, 1.6);
       };
     },
   },
@@ -1931,7 +1932,8 @@ export function registerModeKeybindings(): void {
         renderPersistentHUD();
       }
     });
-    (kh as Key & { __spec?: string }).__spec = def.spec;
+    (kh as Key & { __spec?: string; __label?: string }).__spec = def.spec;
+    (kh as Key & { __spec?: string; __label?: string }).__label = def.label || '';
     STATE.managedKeys.push(kh);
   }
 

@@ -118,6 +118,7 @@ export interface WindowRuleActions {
   manage?: boolean;
   once?: boolean;
   keysInactive?: boolean | string[];
+  keysPanelEnable?: boolean | 'all' | string[];
 }
 
 export interface WindowRule {
@@ -488,7 +489,7 @@ export interface WMState {
   rulesAutoApply: boolean;
   ruleAppliedSnapshots: Record<number, WindowRuleSnapshot>;
   wsRuleAppliedSnapshots: Record<string, WorkspaceRuleSnapshot>;
-  pendingSpawnOnTag: { wsIndex: number; expiresAt: number } | null;
+  pendingSpawnOnTag: { wsIndex: number; isScratchpad?: boolean; expiresAt: number } | null;
   keyOverrides: KeyOverrideEntry[];
   commandHistory: string[];
   lastActionLabel: string;

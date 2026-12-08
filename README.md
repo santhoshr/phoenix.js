@@ -215,7 +215,7 @@ Pressing `META + H/J/K/L` at the outer border of a workspace automatically cross
 - **Additional workspace commands** (`ALTMETA + /`):
   - `move_ws_follow <next|prev|1..20>` — move focused window to another workspace (skipping workspaces currently visible on VMs) and follow it.
   - `merge_tag <src> [dst]` — move all windows from `<src>` into `[dst]` (default: current workspace).
-  - `exec_on_tag <ws> <app_or_cmd>` — one-shot launch an app or shell command directly onto `<ws>`.
+  - `exec_on_tag <ws|sp> <app_or_cmd>` — one-shot launch an app or shell command directly onto `<ws>` or Scratchpad (`sp`).
 
 ### Scratchpad (`META + S`, `ALTMETA + Space`)
 
@@ -321,7 +321,7 @@ The top infobox displays the focused window's `app`, `class`, `bundle_id`, `titl
 
 | Attribute | Values / Behavior |
 | :--- | :--- |
-| `tag=<ws>` | Route to workspace number (`1..N`) or workspace name |
+| `tag=<ws\|sp>` | Route to workspace number (`1..N`), workspace name, or Scratchpad (`sp` / `scratchpad`) |
 | `floating=on\|off` | Float or force-tile the window |
 | `pseudotile=on\|off` | Enable or disable pseudotiling |
 | `pin=on\|off` | Sticky floating window that stays visible and raised across all workspaces |
@@ -335,6 +335,7 @@ The top infobox displays the focused window's `app`, `class`, `bundle_id`, `titl
 | `manage=on\|off` | `off` makes the WM ignore the window completely (useful for launchers/popups) |
 | `once=on\|off` | One-shot rule: auto-deletes itself after matching once |
 | `keys_inactive=on\|off\|<keys>` | Per-app hotkey passthrough: `on` disables all WM hotkeys while focused; comma-separated specs (e.g. `a-h,a-j`) disable only those keys |
+| `keys_panel_enable=all\|off\|<list>` | Companion to `keys_inactive` (alias `keys_enable=`): keeps specified panels and/or arbitrary key specs enabled while `keys_inactive` is active (e.g. `all`, `help,command,rules`, `all,meta-h,a-l`) |
 
 > **Reactive geometry**: `size`/`size-f`/`size-p` and `pos`/`pos-f`/`pos-p` do not require `floating=on` or `pseudotile=on` in the rule. They activate automatically whenever a matching window enters float, pin, `☁ FLOAT-WS`, `☁ FLOAT-SP`, or pseudotile.
 

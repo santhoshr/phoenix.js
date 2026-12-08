@@ -75,7 +75,43 @@ export const ALL_RULE_ACTION_KEYS: RuleActionKey[] = [
   'manage',
   'once',
   'keysInactive',
+  'keysPanelEnable',
 ];
+
+export const ALL_INPUT_PANEL_ACTIONS: string[] = [
+  'help',
+  'command_panel',
+  'rules_panel',
+  'goto',
+  'pull',
+  'send_ws',
+  'vm_menu',
+  'ws_menu',
+  'window_keybind',
+  'shell',
+];
+
+const INPUT_PANEL_ALIASES: Record<string, string> = {
+  help: 'help',
+  command: 'command_panel',
+  cmd: 'command_panel',
+  command_panel: 'command_panel',
+  rules: 'rules_panel',
+  rule: 'rules_panel',
+  rules_panel: 'rules_panel',
+  goto: 'goto',
+  pull: 'pull',
+  send_ws: 'send_ws',
+  send: 'send_ws',
+  vm: 'vm_menu',
+  vm_menu: 'vm_menu',
+  ws: 'ws_menu',
+  ws_menu: 'ws_menu',
+  keybind: 'window_keybind',
+  kb: 'window_keybind',
+  window_keybind: 'window_keybind',
+  shell: 'shell',
+};
 
 export const RULE_ACTION_CLI_NAMES: Record<RuleActionKey, string> = {
   tag: 'tag',
@@ -96,6 +132,7 @@ export const RULE_ACTION_CLI_NAMES: Record<RuleActionKey, string> = {
   manage: 'manage',
   once: 'once',
   keysInactive: 'keys_inactive',
+  keysPanelEnable: 'keys_panel_enable',
 };
 
 const ACTION_KEY_ALIASES: Record<string, RuleActionKey> = {
@@ -131,6 +168,10 @@ const ACTION_KEY_ALIASES: Record<string, RuleActionKey> = {
   keys_inactive: 'keysInactive',
   keysinactive: 'keysInactive',
   passthrough: 'keysInactive',
+  keys_panel_enable: 'keysPanelEnable',
+  keyspanelenable: 'keysPanelEnable',
+  panel_enable: 'keysPanelEnable',
+  keys_enable: 'keysPanelEnable',
 };
 
 const MATCH_KEYWORD_MAP: Record<string, keyof WindowRuleMatch> = {
@@ -337,6 +378,15 @@ export function formatRuleActions(actions: WindowRuleActions): string {
       parts.push(`keys_inactive=${actions.keysInactive.join(',')}`);
     } else {
       parts.push(`keys_inactive=${actions.keysInactive ? 'on' : 'off'}`);
+    }
+  }
+  if (actions.keysPanelEnable !== undefined) {
+    if (actions.keysPanelEnable === 'all' || actions.keysPanelEnable === true) {
+      parts.push('keys_panel_enable=all');
+    } else if (actions.keysPanelEnable === false) {
+      parts.push('keys_panel_enable=off');
+    } else if (Array.isArray(actions.keysPanelEnable)) {
+      parts.push(`keys_panel_enable=${actions.keysPanelEnable.join(',')}`);
     }
   }
   return parts.join(' ');
@@ -565,7 +615,57 @@ export function parseRuleArgs(rawArgs: string, curInfo?: CurrentWindowInfo): Par
       }
 
       if (actKey === 'tag') {
-        actions.tag = vRaw;
+        const tagLow = vRaw.toLowerCase();
+        if (tagLow === 'sp' || tagLow === 'scratchpad') {
+          actions.scratchpad = true;
+        } else {
+          actions.tag = vRaw;
+        }
+      } else if (actKey === 'keysPanelEnable') {
+        const pv = vRaw.toLowerCase();
+        if (pv === 'all' || pv === 'on' || pv === 'true' || pv === '1') {
+          actions.keysPanelEnable = 'all';
+        } else if (pv === 'off' || pv === 'none' || pv === 'false' || pv === '0') {
+          actions.keysPanelEnable = false;
+        } else {
+          const items = pv.split(',').map((s) => s.trim()).filter(Boolean);
+          const mapped: string[] = [];
+          for (const it of items) {
+            if (it === 'all') {
+              if (!mapped.includes('all')) mapped.push('all');
+              continue;
+            }
+            const resolvedPanel = INPUT_PANEL_ALIASES[it];
+            if (resolvedPanel) {
+              if (!mapped.includes(resolvedPanel)) mapped.push(resolvedPanel);
+              continue;
+            }
+            const parsedKey = parseVimKeySpec(it);
+            if (parsedKey) {
+              // Keep symbolic spec (e.g. meta-h) if user wrote meta/altmeta, else canonical spec (e.g. a-l)
+              const storedSpec = /^(?:meta|altmeta|mod|altmod)[-+]/i.test(it) ? it : parsedKey.spec;
+              if (!mapped.includes(storedSpec)) mapped.push(storedSpec);
+              continue;
+            }
+            return {
+              ok: false,
+              match,
+              actions,
+              defaultedToCurrentClass: false,
+              error: `Invalid keys_panel_enable item "${it}" (use all, panel name, or key spec like meta-h, a-l)`,
+            };
+          }
+          if (mapped.length === 0) {
+            return {
+              ok: false,
+              match,
+              actions,
+              defaultedToCurrentClass: false,
+              error: 'keys_panel_enable requires all, off, panel names, or key specs (e.g. help,meta-h,a-l)',
+            };
+          }
+          actions.keysPanelEnable = mapped;
+        }
       } else if (actKey === 'size' || actKey === 'sizeF' || actKey === 'sizeP') {
         if (!isValidSizeSpec(vRaw)) {
           return {
@@ -695,6 +795,10 @@ export function parseRuleArgs(rawArgs: string, curInfo?: CurrentWindowInfo): Par
         };
       }
       actions[bareActKey] = `${info.liveFrame.x},${info.liveFrame.y}`;
+      continue;
+    }
+    if (bareActKey === 'keysPanelEnable') {
+      actions.keysPanelEnable = 'all';
       continue;
     }
     if (bareActKey && bareActKey !== 'tag' && bareActKey !== 'floatplacement') {
@@ -2417,23 +2521,34 @@ export function setRulesAutoApply(mode?: string): RuleCommandResult {
   };
 }
 
+export interface ActiveKeysInactiveState {
+  mode: 'none' | 'all' | 'specs';
+  disabledSpecs: Set<string>;
+  exemptActions: Set<string>;
+  exemptSpecs: Set<string>;
+}
+
 /**
- * Evaluates `keys_inactive` rules for the currently focused window.
- * Returns:
- *  - 'all'       : disable all managed WM hotkeys while this app/window is focused
- *  - Set<string> : disable only these canonical key specs while this app/window is focused
- *  - false       : all managed hotkeys remain active
+ * Evaluates `keys_inactive` and `keys_panel_enable` rules for the currently focused window.
  */
-export function getActiveKeysInactiveForFocusedWindow(): false | 'all' | Set<string> {
-  if (STATE.windowRules.length === 0) return false;
-  const rulesWithKi = STATE.windowRules.filter((r) => r.actions.keysInactive !== undefined);
-  if (rulesWithKi.length === 0) return false;
+export function getActiveKeysInactiveForFocusedWindow(): ActiveKeysInactiveState {
+  const empty: ActiveKeysInactiveState = {
+    mode: 'none',
+    disabledSpecs: new Set(),
+    exemptActions: new Set(),
+    exemptSpecs: new Set(),
+  };
+  if (STATE.windowRules.length === 0) return empty;
+  const rulesWithKi = STATE.windowRules.filter(
+    (r) => r.actions.keysInactive !== undefined || r.actions.keysPanelEnable !== undefined
+  );
+  if (rulesWithKi.length === 0) return empty;
 
   let fw: Window | undefined;
   try {
     fw = Window.focused();
   } catch (e) {}
-  if (!fw) return false;
+  if (!fw) return empty;
 
   let appName = '';
   let bundleId: string | null = null;
@@ -2448,10 +2563,13 @@ export function getActiveKeysInactiveForFocusedWindow(): false | 'all' | Set<str
   } catch (e) {}
 
   const matched = rulesWithKi.filter((r) => doesRuleMatchInfo(r, { appName, bundleId, title }));
-  if (matched.length === 0) return false;
+  if (matched.length === 0) return empty;
 
   let disableAll = false;
   const disabledSpecs = new Set<string>();
+  const exemptActions = new Set<string>();
+  const exemptSpecs = new Set<string>();
+
   for (const r of matched) {
     const ki = r.actions.keysInactive;
     if (ki === true) {
@@ -2465,42 +2583,80 @@ export function getActiveKeysInactiveForFocusedWindow(): false | 'all' | Set<str
         disabledSpecs.add(parsed ? parsed.spec : s.toLowerCase());
       }
     }
+
+    const kpe = r.actions.keysPanelEnable;
+    if (kpe === 'all' || kpe === true) {
+      for (const p of ALL_INPUT_PANEL_ACTIONS) exemptActions.add(p);
+    } else if (kpe === false) {
+      exemptActions.clear();
+      exemptSpecs.clear();
+    } else if (Array.isArray(kpe)) {
+      for (const item of kpe) {
+        const low = item.toLowerCase();
+        if (low === 'all') {
+          for (const p of ALL_INPUT_PANEL_ACTIONS) exemptActions.add(p);
+        } else if (INPUT_PANEL_ALIASES[low]) {
+          exemptActions.add(INPUT_PANEL_ALIASES[low]);
+        } else {
+          const parsed = parseVimKeySpec(item);
+          if (parsed) exemptSpecs.add(parsed.spec);
+        }
+      }
+    }
   }
 
-  if (disableAll) return 'all';
-  return disabledSpecs.size > 0 ? disabledSpecs : false;
+  if (disableAll) {
+    return { mode: 'all', disabledSpecs, exemptActions, exemptSpecs };
+  }
+  if (disabledSpecs.size > 0) {
+    return { mode: 'specs', disabledSpecs, exemptActions, exemptSpecs };
+  }
+  return empty;
 }
 
 /**
- * One-shot `exec_on_tag <ws> <app_or_cmd>`:
- * Arms a temporary 8-second spawn-on-tag target for `<ws>` and launches the app or shell command.
- * The next newly opened window is routed directly into `<ws>` without permanently altering rules.
+ * One-shot `exec_on_tag <ws|sp> <app_or_cmd>`:
+ * Arms a temporary 8-second spawn-on-tag target for `<ws>` (or `sp`/`scratchpad`) and launches
+ * the app or shell command. The next newly opened window is routed directly there.
  */
 export function execOnTagCommand(rawArgs: string): RuleCommandResult {
   const trimmed = (rawArgs || '').trim();
   const spaceIdx = trimmed.search(/\s/);
   if (spaceIdx <= 0) {
-    return { ok: false, message: 'Usage: exec_on_tag <ws> <app_or_cmd> (e.g. exec_on_tag 2 Firefox)' };
+    return { ok: false, message: 'Usage: exec_on_tag <ws|sp> <app_or_cmd> (e.g. exec_on_tag 2 Firefox | exec_on_tag sp Ghostty)' };
   }
   const wsToken = trimmed.slice(0, spaceIdx).trim();
   const cmdText = trimmed.slice(spaceIdx + 1).trim();
   if (!cmdText) {
-    return { ok: false, message: 'Usage: exec_on_tag <ws> <app_or_cmd>' };
+    return { ok: false, message: 'Usage: exec_on_tag <ws|sp> <app_or_cmd>' };
   }
 
   const scr = currentScreen();
   const ss = getScreenState(scr);
   if (!scr || !ss) return { ok: false, message: 'No active screen' };
 
-  const targetWs = resolveWorkspaceByTag(ss.workspaces, wsToken);
-  if (!targetWs) {
-    return { ok: false, message: `Workspace "${wsToken}" not found` };
-  }
+  const wsLow = wsToken.toLowerCase();
+  const isSp = wsLow === 'sp' || wsLow === 'scratchpad';
+  let targetName = 'Scratchpad';
 
-  STATE.pendingSpawnOnTag = {
-    wsIndex: targetWs.index,
-    expiresAt: Date.now() + 8000,
-  };
+  if (isSp) {
+    STATE.pendingSpawnOnTag = {
+      wsIndex: -1,
+      isScratchpad: true,
+      expiresAt: Date.now() + 8000,
+    };
+  } else {
+    const targetWs = resolveWorkspaceByTag(ss.workspaces, wsToken);
+    if (!targetWs) {
+      return { ok: false, message: `Workspace "${wsToken}" not found (use 1..N, name, or sp)` };
+    }
+    targetName = targetWs.name;
+    STATE.pendingSpawnOnTag = {
+      wsIndex: targetWs.index,
+      isScratchpad: false,
+      expiresAt: Date.now() + 8000,
+    };
+  }
 
   const looksLikeShellCmd = /[\/|;&><$`~]|\s-/.test(cmdText) || /^open\s+/i.test(cmdText);
   try {
@@ -2517,7 +2673,7 @@ export function execOnTagCommand(rawArgs: string): RuleCommandResult {
 
   return {
     ok: true,
-    message: `Spawning "${cmdText}" → ${targetWs.name}`,
+    message: `Spawning "${cmdText}" → ${targetName}`,
   };
 }
 

@@ -1517,6 +1517,14 @@
         );
         if (cleanedKeys.length > 0) actions.keysInactive = cleanedKeys;
       }
+      if (r.actions.keysPanelEnable === "all" || typeof r.actions.keysPanelEnable === "boolean") {
+        actions.keysPanelEnable = r.actions.keysPanelEnable;
+      } else if (Array.isArray(r.actions.keysPanelEnable)) {
+        const cleanedPanels = r.actions.keysPanelEnable.filter(
+          (k) => typeof k === "string" && k.trim().length > 0
+        );
+        if (cleanedPanels.length > 0) actions.keysPanelEnable = cleanedPanels;
+      }
       if (Object.keys(actions).length === 0) continue;
       out.push({
         id: typeof r.id === "string" && r.id ? r.id : `R_loaded_${i + 1}`,
@@ -4477,8 +4485,42 @@
     "switchtag",
     "manage",
     "once",
-    "keysInactive"
+    "keysInactive",
+    "keysPanelEnable"
   ];
+  var ALL_INPUT_PANEL_ACTIONS = [
+    "help",
+    "command_panel",
+    "rules_panel",
+    "goto",
+    "pull",
+    "send_ws",
+    "vm_menu",
+    "ws_menu",
+    "window_keybind",
+    "shell"
+  ];
+  var INPUT_PANEL_ALIASES = {
+    help: "help",
+    command: "command_panel",
+    cmd: "command_panel",
+    command_panel: "command_panel",
+    rules: "rules_panel",
+    rule: "rules_panel",
+    rules_panel: "rules_panel",
+    goto: "goto",
+    pull: "pull",
+    send_ws: "send_ws",
+    send: "send_ws",
+    vm: "vm_menu",
+    vm_menu: "vm_menu",
+    ws: "ws_menu",
+    ws_menu: "ws_menu",
+    keybind: "window_keybind",
+    kb: "window_keybind",
+    window_keybind: "window_keybind",
+    shell: "shell"
+  };
   var RULE_ACTION_CLI_NAMES = {
     tag: "tag",
     floating: "floating",
@@ -4497,7 +4539,8 @@
     switchtag: "switchtag",
     manage: "manage",
     once: "once",
-    keysInactive: "keys_inactive"
+    keysInactive: "keys_inactive",
+    keysPanelEnable: "keys_panel_enable"
   };
   var ACTION_KEY_ALIASES = {
     tag: "tag",
@@ -4531,7 +4574,11 @@
     once: "once",
     keys_inactive: "keysInactive",
     keysinactive: "keysInactive",
-    passthrough: "keysInactive"
+    passthrough: "keysInactive",
+    keys_panel_enable: "keysPanelEnable",
+    keyspanelenable: "keysPanelEnable",
+    panel_enable: "keysPanelEnable",
+    keys_enable: "keysPanelEnable"
   };
   var MATCH_KEYWORD_MAP = {
     class: "class",
@@ -4724,6 +4771,15 @@
         parts.push(`keys_inactive=${actions.keysInactive ? "on" : "off"}`);
       }
     }
+    if (actions.keysPanelEnable !== void 0) {
+      if (actions.keysPanelEnable === "all" || actions.keysPanelEnable === true) {
+        parts.push("keys_panel_enable=all");
+      } else if (actions.keysPanelEnable === false) {
+        parts.push("keys_panel_enable=off");
+      } else if (Array.isArray(actions.keysPanelEnable)) {
+        parts.push(`keys_panel_enable=${actions.keysPanelEnable.join(",")}`);
+      }
+    }
     return parts.join(" ");
   }
   function formatRuleSummary(rule) {
@@ -4903,7 +4959,56 @@
           return { ok: false, match, actions, defaultedToCurrentClass: false, error: `Unknown rule key "${kRaw}"` };
         }
         if (actKey === "tag") {
-          actions.tag = vRaw;
+          const tagLow = vRaw.toLowerCase();
+          if (tagLow === "sp" || tagLow === "scratchpad") {
+            actions.scratchpad = true;
+          } else {
+            actions.tag = vRaw;
+          }
+        } else if (actKey === "keysPanelEnable") {
+          const pv = vRaw.toLowerCase();
+          if (pv === "all" || pv === "on" || pv === "true" || pv === "1") {
+            actions.keysPanelEnable = "all";
+          } else if (pv === "off" || pv === "none" || pv === "false" || pv === "0") {
+            actions.keysPanelEnable = false;
+          } else {
+            const items = pv.split(",").map((s) => s.trim()).filter(Boolean);
+            const mapped = [];
+            for (const it of items) {
+              if (it === "all") {
+                if (!mapped.includes("all")) mapped.push("all");
+                continue;
+              }
+              const resolvedPanel = INPUT_PANEL_ALIASES[it];
+              if (resolvedPanel) {
+                if (!mapped.includes(resolvedPanel)) mapped.push(resolvedPanel);
+                continue;
+              }
+              const parsedKey = parseVimKeySpec(it);
+              if (parsedKey) {
+                const storedSpec = /^(?:meta|altmeta|mod|altmod)[-+]/i.test(it) ? it : parsedKey.spec;
+                if (!mapped.includes(storedSpec)) mapped.push(storedSpec);
+                continue;
+              }
+              return {
+                ok: false,
+                match,
+                actions,
+                defaultedToCurrentClass: false,
+                error: `Invalid keys_panel_enable item "${it}" (use all, panel name, or key spec like meta-h, a-l)`
+              };
+            }
+            if (mapped.length === 0) {
+              return {
+                ok: false,
+                match,
+                actions,
+                defaultedToCurrentClass: false,
+                error: "keys_panel_enable requires all, off, panel names, or key specs (e.g. help,meta-h,a-l)"
+              };
+            }
+            actions.keysPanelEnable = mapped;
+          }
         } else if (actKey === "size" || actKey === "sizeF" || actKey === "sizeP") {
           if (!isValidSizeSpec(vRaw)) {
             return {
@@ -5029,6 +5134,10 @@
           };
         }
         actions[bareActKey] = `${info.liveFrame.x},${info.liveFrame.y}`;
+        continue;
+      }
+      if (bareActKey === "keysPanelEnable") {
+        actions.keysPanelEnable = "all";
         continue;
       }
       if (bareActKey && bareActKey !== "tag" && bareActKey !== "floatplacement") {
@@ -6425,15 +6534,23 @@
     };
   }
   function getActiveKeysInactiveForFocusedWindow() {
-    if (STATE.windowRules.length === 0) return false;
-    const rulesWithKi = STATE.windowRules.filter((r) => r.actions.keysInactive !== void 0);
-    if (rulesWithKi.length === 0) return false;
+    const empty = {
+      mode: "none",
+      disabledSpecs: /* @__PURE__ */ new Set(),
+      exemptActions: /* @__PURE__ */ new Set(),
+      exemptSpecs: /* @__PURE__ */ new Set()
+    };
+    if (STATE.windowRules.length === 0) return empty;
+    const rulesWithKi = STATE.windowRules.filter(
+      (r) => r.actions.keysInactive !== void 0 || r.actions.keysPanelEnable !== void 0
+    );
+    if (rulesWithKi.length === 0) return empty;
     let fw;
     try {
       fw = Window.focused();
     } catch (e) {
     }
-    if (!fw) return false;
+    if (!fw) return empty;
     let appName = "";
     let bundleId = null;
     let title = "";
@@ -6447,9 +6564,11 @@
     } catch (e) {
     }
     const matched = rulesWithKi.filter((r) => doesRuleMatchInfo(r, { appName, bundleId, title }));
-    if (matched.length === 0) return false;
+    if (matched.length === 0) return empty;
     let disableAll = false;
     const disabledSpecs = /* @__PURE__ */ new Set();
+    const exemptActions = /* @__PURE__ */ new Set();
+    const exemptSpecs = /* @__PURE__ */ new Set();
     for (const r of matched) {
       const ki = r.actions.keysInactive;
       if (ki === true) {
@@ -6463,32 +6582,69 @@
           disabledSpecs.add(parsed ? parsed.spec : s.toLowerCase());
         }
       }
+      const kpe = r.actions.keysPanelEnable;
+      if (kpe === "all" || kpe === true) {
+        for (const p of ALL_INPUT_PANEL_ACTIONS) exemptActions.add(p);
+      } else if (kpe === false) {
+        exemptActions.clear();
+        exemptSpecs.clear();
+      } else if (Array.isArray(kpe)) {
+        for (const item of kpe) {
+          const low = item.toLowerCase();
+          if (low === "all") {
+            for (const p of ALL_INPUT_PANEL_ACTIONS) exemptActions.add(p);
+          } else if (INPUT_PANEL_ALIASES[low]) {
+            exemptActions.add(INPUT_PANEL_ALIASES[low]);
+          } else {
+            const parsed = parseVimKeySpec(item);
+            if (parsed) exemptSpecs.add(parsed.spec);
+          }
+        }
+      }
     }
-    if (disableAll) return "all";
-    return disabledSpecs.size > 0 ? disabledSpecs : false;
+    if (disableAll) {
+      return { mode: "all", disabledSpecs, exemptActions, exemptSpecs };
+    }
+    if (disabledSpecs.size > 0) {
+      return { mode: "specs", disabledSpecs, exemptActions, exemptSpecs };
+    }
+    return empty;
   }
   function execOnTagCommand(rawArgs) {
     const trimmed = (rawArgs || "").trim();
     const spaceIdx = trimmed.search(/\s/);
     if (spaceIdx <= 0) {
-      return { ok: false, message: "Usage: exec_on_tag <ws> <app_or_cmd> (e.g. exec_on_tag 2 Firefox)" };
+      return { ok: false, message: "Usage: exec_on_tag <ws|sp> <app_or_cmd> (e.g. exec_on_tag 2 Firefox | exec_on_tag sp Ghostty)" };
     }
     const wsToken = trimmed.slice(0, spaceIdx).trim();
     const cmdText = trimmed.slice(spaceIdx + 1).trim();
     if (!cmdText) {
-      return { ok: false, message: "Usage: exec_on_tag <ws> <app_or_cmd>" };
+      return { ok: false, message: "Usage: exec_on_tag <ws|sp> <app_or_cmd>" };
     }
     const scr = currentScreen();
     const ss = getScreenState(scr);
     if (!scr || !ss) return { ok: false, message: "No active screen" };
-    const targetWs = resolveWorkspaceByTag(ss.workspaces, wsToken);
-    if (!targetWs) {
-      return { ok: false, message: `Workspace "${wsToken}" not found` };
+    const wsLow = wsToken.toLowerCase();
+    const isSp = wsLow === "sp" || wsLow === "scratchpad";
+    let targetName = "Scratchpad";
+    if (isSp) {
+      STATE.pendingSpawnOnTag = {
+        wsIndex: -1,
+        isScratchpad: true,
+        expiresAt: Date.now() + 8e3
+      };
+    } else {
+      const targetWs = resolveWorkspaceByTag(ss.workspaces, wsToken);
+      if (!targetWs) {
+        return { ok: false, message: `Workspace "${wsToken}" not found (use 1..N, name, or sp)` };
+      }
+      targetName = targetWs.name;
+      STATE.pendingSpawnOnTag = {
+        wsIndex: targetWs.index,
+        isScratchpad: false,
+        expiresAt: Date.now() + 8e3
+      };
     }
-    STATE.pendingSpawnOnTag = {
-      wsIndex: targetWs.index,
-      expiresAt: Date.now() + 8e3
-    };
     const looksLikeShellCmd = /[\/|;&><$`~]|\s-/.test(cmdText) || /^open\s+/i.test(cmdText);
     try {
       if (looksLikeShellCmd) {
@@ -6503,7 +6659,7 @@
     }
     return {
       ok: true,
-      message: `Spawning "${cmdText}" → ${targetWs.name}`
+      message: `Spawning "${cmdText}" → ${targetName}`
     };
   }
 
@@ -10502,6 +10658,7 @@
       callback();
     });
     kh.__spec = spec;
+    kh.__label = label || "";
     STATE.managedKeys.push(kh);
   }
   function bindMasterKey(key, modifiers, callback) {
@@ -11666,15 +11823,15 @@
     },
     {
       name: "exec_on_tag",
-      options: "<ws> <app_or_cmd>",
+      options: "<ws|sp> <app_or_cmd>",
       defaultKeys: "none",
-      desc: "One-shot spawn an app or shell command directly onto target workspace <ws>",
+      desc: "One-shot spawn an app or shell command directly onto target workspace <ws> or Scratchpad (sp)",
       resolve: (arg) => {
         const a = (arg || "").trim();
         if (!a || !/\s/.test(a)) return null;
         return () => {
           const res = execOnTagCommand(a);
-          notifyToast(res.ok ? `🚀 ${res.message}` : `⚠ ${res.message}`, 1.6);
+          notifyToast(res.ok ? res.message : res.message, 1.6);
         };
       }
     },
@@ -12014,6 +12171,7 @@
         }
       });
       kh.__spec = def.spec;
+      kh.__label = def.label || "";
       STATE.managedKeys.push(kh);
     }
     syncManagedHotkeysRegistration();
@@ -13973,7 +14131,7 @@
         if (k === "tag") {
           const scr = currentScreen();
           const ss = getScreenState(scr);
-          const wsOpts = [];
+          const wsOpts = ["sp"];
           if (ss) {
             for (const ws of ss.workspaces) {
               wsOpts.push(String(ws.index + 1));
@@ -13986,6 +14144,29 @@
           }
           for (const o of wsOpts) {
             if (o.toLowerCase().startsWith(vPart)) push(`${prefixStr}${partial.slice(0, eqIdx + 1)}${o} `);
+          }
+          return candidates;
+        }
+        if (k === "keys_panel_enable" || k === "keyspanelenable" || k === "panel_enable") {
+          const commaIdx = vPart.lastIndexOf(",");
+          const listPrefix = commaIdx >= 0 ? partial.slice(0, eqIdx + 1 + commaIdx + 1) : partial.slice(0, eqIdx + 1);
+          const itemPart = commaIdx >= 0 ? vPart.slice(commaIdx + 1) : vPart;
+          const panelOpts = [
+            "all",
+            "off",
+            "help",
+            "command",
+            "rules",
+            "goto",
+            "pull",
+            "send_ws",
+            "vm",
+            "ws",
+            "keybind",
+            "shell"
+          ];
+          for (const o of panelOpts) {
+            if (o.startsWith(itemPart)) push(`${prefixStr}${listPrefix}${o}`);
           }
           return candidates;
         }
@@ -14112,6 +14293,8 @@
         { key: "once", text: "once=on " },
         { key: "keys_inactive", text: "keys_inactive=on " },
         { key: "keys_inactive", text: "keys_inactive=off " },
+        { key: "keys_panel_enable", text: "keys_panel_enable=all " },
+        { key: "keys_panel_enable", text: "keys_panel_enable=" },
         { key: "floatplacement", text: "floatplacement=center " }
       ];
       for (const a of attrSuggestions) {
@@ -14766,9 +14949,9 @@
       "  apply / unapply [#|w#|match]      : Apply or revert window & workspace rules now",
       `  autoapply [on|off|toggle]         : Auto-apply rules on new windows/WS/startup (currently ${STATE.rulesAutoApply ? "ON" : "OFF"})`,
       "  clear                             : Remove all window & workspace rules",
-      "  Win Attrs: tag=<ws> floating=on|off pseudotile=on|off pin=on|off scratchpad=on|off shade=on|off",
+      "  Win Attrs: tag=<ws|sp> floating=on|off pseudotile=on|off pin=on|off scratchpad=on|off shade=on|off",
       "             size[-f|-p][=<WxH|%>] pos[-f|-p][=<center|top-right|x,y>] geom keys_inactive=on|off|<keys>",
-      "             focus/switchtag/manage/once (bare size/pos/geom captures live)",
+      "             keys_panel_enable=<all|off|help,command,rules,goto,pull,send_ws,vm,ws,keybind,shell> focus/switchtag/manage/once",
       "  WS  Attrs: preset=<full|half|third|middle|3col> layout=<vertical|horizontal|max|grid> ratio=<10..90> floating=on|off"
     );
     return lines;
@@ -15178,11 +15361,19 @@
     if (isPausedOrPassthrough && STATE.helpOpen) {
       closeHelpOverlay();
     }
-    const inactiveForApp = !shouldDisable ? getActiveKeysInactiveForFocusedWindow() : false;
+    const inactiveForApp = !shouldDisable ? getActiveKeysInactiveForFocusedWindow() : null;
     for (const kh of STATE.managedKeys) {
       try {
-        const spec = kh.__spec || "";
-        const disableThis = shouldDisable || inactiveForApp === "all" || inactiveForApp instanceof Set && Boolean(spec) && inactiveForApp.has(spec);
+        const tagged = kh;
+        const spec = tagged.__spec || "";
+        const actionName = (tagged.__label || "").split(/\s+/)[0] || "";
+        let disableThis = shouldDisable;
+        if (!disableThis && inactiveForApp && inactiveForApp.mode !== "none") {
+          const isExempt = Boolean(actionName) && inactiveForApp.exemptActions.has(actionName) || Boolean(spec) && inactiveForApp.exemptSpecs.has(spec);
+          if (!isExempt) {
+            disableThis = inactiveForApp.mode === "all" || inactiveForApp.mode === "specs" && Boolean(spec) && inactiveForApp.disabledSpecs.has(spec);
+          }
+        }
         if (disableThis) {
           kh.disable();
         } else {
@@ -15745,20 +15936,38 @@ ${pct}${padLine}`;
       if (Date.now() <= pending.expiresAt) {
         const scrSpawn = win.screen() || currentScreen();
         const ssSpawn = getScreenState(scrSpawn);
-        const targetWs = ssSpawn && ssSpawn.workspaces[pending.wsIndex];
-        if (scrSpawn && targetWs) {
-          const destFrame = findFrameById(targetWs.root, targetWs.activeFrameId) || getLeafFrames(targetWs.root)[0];
-          if (destFrame) {
-            attachWindowToFrame(win, destFrame);
-            targetWs.activeFrameId = destFrame.id;
-            STATE.armedEmptyFrame = null;
-            applyLayout(scrSpawn, {
-              forceResize: true,
-              raiseAll: true,
-              raiseActive: ssSpawn.activeWsIndex === targetWs.index,
-              focusActive: ssSpawn.activeWsIndex === targetWs.index
-            });
-            return true;
+        if (scrSpawn && ssSpawn) {
+          if (pending.isScratchpad) {
+            const spFrame = findFrameById(ssSpawn.scratchpad.root, ssSpawn.scratchpad.activeFrameId) || getLeafFrames(ssSpawn.scratchpad.root)[0];
+            if (spFrame) {
+              attachWindowToFrame(win, spFrame);
+              ssSpawn.scratchpad.activeFrameId = spFrame.id;
+              STATE.armedEmptyFrame = null;
+              applyLayout(scrSpawn, {
+                forceResize: true,
+                raiseAll: true,
+                raiseActive: ssSpawn.scratchpad.visible,
+                focusActive: ssSpawn.scratchpad.visible && ssSpawn.scratchpad.focused
+              });
+              return true;
+            }
+          } else {
+            const targetWs = ssSpawn.workspaces[pending.wsIndex];
+            if (targetWs) {
+              const destFrame = findFrameById(targetWs.root, targetWs.activeFrameId) || getLeafFrames(targetWs.root)[0];
+              if (destFrame) {
+                attachWindowToFrame(win, destFrame);
+                targetWs.activeFrameId = destFrame.id;
+                STATE.armedEmptyFrame = null;
+                applyLayout(scrSpawn, {
+                  forceResize: true,
+                  raiseAll: true,
+                  raiseActive: ssSpawn.activeWsIndex === targetWs.index,
+                  focusActive: ssSpawn.activeWsIndex === targetWs.index
+                });
+                return true;
+              }
+            }
           }
         }
       }
@@ -15932,7 +16141,7 @@ ${pct}${padLine}`;
     });
     Event.on("appDidActivate", (app) => {
       if (STATE.wmPaused || !app) return;
-      if (STATE.windowRules.some((r) => r.actions.keysInactive !== void 0)) {
+      if (STATE.windowRules.some((r) => r.actions.keysInactive !== void 0 || r.actions.keysPanelEnable !== void 0)) {
         syncManagedHotkeysRegistration();
       }
       if (isEventGuarded()) return;
@@ -16078,7 +16287,7 @@ ${pct}${padLine}`;
     });
     Event.on("windowDidFocus", (win) => {
       if (STATE.wmPaused || !win) return;
-      if (STATE.windowRules.some((r) => r.actions.keysInactive !== void 0)) {
+      if (STATE.windowRules.some((r) => r.actions.keysInactive !== void 0 || r.actions.keysPanelEnable !== void 0)) {
         syncManagedHotkeysRegistration();
       }
       if (isEventGuarded()) return;

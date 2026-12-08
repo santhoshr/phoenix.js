@@ -122,6 +122,14 @@ function sanitizeWindowRules(raw: unknown): WindowRule[] {
       );
       if (cleanedKeys.length > 0) actions.keysInactive = cleanedKeys;
     }
+    if (r.actions.keysPanelEnable === 'all' || typeof r.actions.keysPanelEnable === 'boolean') {
+      actions.keysPanelEnable = r.actions.keysPanelEnable;
+    } else if (Array.isArray(r.actions.keysPanelEnable)) {
+      const cleanedPanels = r.actions.keysPanelEnable.filter(
+        (k: unknown): k is string => typeof k === 'string' && k.trim().length > 0
+      );
+      if (cleanedPanels.length > 0) actions.keysPanelEnable = cleanedPanels;
+    }
 
     if (Object.keys(actions).length === 0) continue;
     out.push({

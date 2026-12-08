@@ -2227,7 +2227,7 @@ function buildRulesTabCompletionCandidates(rawText: string, curInfo?: CurrentWin
       if (k === 'tag') {
         const scr = currentScreen();
         const ss = getScreenState(scr);
-        const wsOpts: string[] = [];
+        const wsOpts: string[] = ['sp'];
         if (ss) {
           for (const ws of ss.workspaces) {
             wsOpts.push(String(ws.index + 1));
@@ -2240,6 +2240,29 @@ function buildRulesTabCompletionCandidates(rawText: string, curInfo?: CurrentWin
         }
         for (const o of wsOpts) {
           if (o.toLowerCase().startsWith(vPart)) push(`${prefixStr}${partial.slice(0, eqIdx + 1)}${o} `);
+        }
+        return candidates;
+      }
+      if (k === 'keys_panel_enable' || k === 'keyspanelenable' || k === 'panel_enable') {
+        const commaIdx = vPart.lastIndexOf(',');
+        const listPrefix = commaIdx >= 0 ? partial.slice(0, eqIdx + 1 + commaIdx + 1) : partial.slice(0, eqIdx + 1);
+        const itemPart = commaIdx >= 0 ? vPart.slice(commaIdx + 1) : vPart;
+        const panelOpts = [
+          'all',
+          'off',
+          'help',
+          'command',
+          'rules',
+          'goto',
+          'pull',
+          'send_ws',
+          'vm',
+          'ws',
+          'keybind',
+          'shell',
+        ];
+        for (const o of panelOpts) {
+          if (o.startsWith(itemPart)) push(`${prefixStr}${listPrefix}${o}`);
         }
         return candidates;
       }
@@ -2371,6 +2394,8 @@ function buildRulesTabCompletionCandidates(rawText: string, curInfo?: CurrentWin
       { key: 'once', text: 'once=on ' },
       { key: 'keys_inactive', text: 'keys_inactive=on ' },
       { key: 'keys_inactive', text: 'keys_inactive=off ' },
+      { key: 'keys_panel_enable', text: 'keys_panel_enable=all ' },
+      { key: 'keys_panel_enable', text: 'keys_panel_enable=' },
       { key: 'floatplacement', text: 'floatplacement=center ' },
     ];
     for (const a of attrSuggestions) {
@@ -3127,9 +3152,9 @@ function buildRulesPanelBodyLines(rawText: string): string[] {
     '  apply / unapply [#|w#|match]      : Apply or revert window & workspace rules now',
     `  autoapply [on|off|toggle]         : Auto-apply rules on new windows/WS/startup (currently ${STATE.rulesAutoApply ? 'ON' : 'OFF'})`,
     '  clear                             : Remove all window & workspace rules',
-    '  Win Attrs: tag=<ws> floating=on|off pseudotile=on|off pin=on|off scratchpad=on|off shade=on|off',
+    '  Win Attrs: tag=<ws|sp> floating=on|off pseudotile=on|off pin=on|off scratchpad=on|off shade=on|off',
     '             size[-f|-p][=<WxH|%>] pos[-f|-p][=<center|top-right|x,y>] geom keys_inactive=on|off|<keys>',
-    '             focus/switchtag/manage/once (bare size/pos/geom captures live)',
+    '             keys_panel_enable=<all|off|help,command,rules,goto,pull,send_ws,vm,ws,keybind,shell> focus/switchtag/manage/once',
     '  WS  Attrs: preset=<full|half|third|middle|3col> layout=<vertical|horizontal|max|grid> ratio=<10..90> floating=on|off'
   );
   return lines;

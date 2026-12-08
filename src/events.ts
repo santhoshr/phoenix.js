@@ -237,28 +237,48 @@ export function routeWindowToActiveSplit(win: Window | null | undefined, options
     return false;
   }
 
-  // One-shot exec_on_tag routing: send the next newly opened window to the armed workspace
+  // One-shot exec_on_tag routing: send the next newly opened window to the armed workspace or Scratchpad
   if (!existingLoc && STATE.pendingSpawnOnTag) {
     const pending = STATE.pendingSpawnOnTag;
     STATE.pendingSpawnOnTag = null;
     if (Date.now() <= pending.expiresAt) {
       const scrSpawn = win.screen() || currentScreen();
       const ssSpawn = getScreenState(scrSpawn);
-      const targetWs = ssSpawn && ssSpawn.workspaces[pending.wsIndex];
-      if (scrSpawn && targetWs) {
-        const destFrame =
-          findFrameById(targetWs.root, targetWs.activeFrameId) || getLeafFrames(targetWs.root)[0];
-        if (destFrame) {
-          attachWindowToFrame(win, destFrame);
-          targetWs.activeFrameId = destFrame.id;
-          STATE.armedEmptyFrame = null;
-          applyLayout(scrSpawn, {
-            forceResize: true,
-            raiseAll: true,
-            raiseActive: ssSpawn.activeWsIndex === targetWs.index,
-            focusActive: ssSpawn.activeWsIndex === targetWs.index,
-          });
-          return true;
+      if (scrSpawn && ssSpawn) {
+        if (pending.isScratchpad) {
+          const spFrame =
+            findFrameById(ssSpawn.scratchpad.root, ssSpawn.scratchpad.activeFrameId) ||
+            getLeafFrames(ssSpawn.scratchpad.root)[0];
+          if (spFrame) {
+            attachWindowToFrame(win, spFrame);
+            ssSpawn.scratchpad.activeFrameId = spFrame.id;
+            STATE.armedEmptyFrame = null;
+            applyLayout(scrSpawn, {
+              forceResize: true,
+              raiseAll: true,
+              raiseActive: ssSpawn.scratchpad.visible,
+              focusActive: ssSpawn.scratchpad.visible && ssSpawn.scratchpad.focused,
+            });
+            return true;
+          }
+        } else {
+          const targetWs = ssSpawn.workspaces[pending.wsIndex];
+          if (targetWs) {
+            const destFrame =
+              findFrameById(targetWs.root, targetWs.activeFrameId) || getLeafFrames(targetWs.root)[0];
+            if (destFrame) {
+              attachWindowToFrame(win, destFrame);
+              targetWs.activeFrameId = destFrame.id;
+              STATE.armedEmptyFrame = null;
+              applyLayout(scrSpawn, {
+                forceResize: true,
+                raiseAll: true,
+                raiseActive: ssSpawn.activeWsIndex === targetWs.index,
+                focusActive: ssSpawn.activeWsIndex === targetWs.index,
+              });
+              return true;
+            }
+          }
         }
       }
     }
@@ -470,7 +490,7 @@ export function registerEvents(): void {
 
   Event.on('appDidActivate', (app: App) => {
     if (STATE.wmPaused || !app) return;
-    if (STATE.windowRules.some((r) => r.actions.keysInactive !== undefined)) {
+    if (STATE.windowRules.some((r) => r.actions.keysInactive !== undefined || r.actions.keysPanelEnable !== undefined)) {
       syncManagedHotkeysRegistration();
     }
     if (isEventGuarded()) return;
@@ -626,7 +646,7 @@ export function registerEvents(): void {
 
   Event.on('windowDidFocus', (win: Window) => {
     if (STATE.wmPaused || !win) return;
-    if (STATE.windowRules.some((r) => r.actions.keysInactive !== undefined)) {
+    if (STATE.windowRules.some((r) => r.actions.keysInactive !== undefined || r.actions.keysPanelEnable !== undefined)) {
       syncManagedHotkeysRegistration();
     }
     if (isEventGuarded()) return;

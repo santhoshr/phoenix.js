@@ -73,14 +73,23 @@ export function syncManagedHotkeysRegistration(): void {
   if (isPausedOrPassthrough && STATE.helpOpen) {
     closeHelpOverlay();
   }
-  const inactiveForApp = !shouldDisable ? getActiveKeysInactiveForFocusedWindow() : false;
+  const inactiveForApp = !shouldDisable ? getActiveKeysInactiveForFocusedWindow() : null;
   for (const kh of STATE.managedKeys) {
     try {
-      const spec = (kh as Key & { __spec?: string }).__spec || '';
-      const disableThis =
-        shouldDisable ||
-        inactiveForApp === 'all' ||
-        (inactiveForApp instanceof Set && Boolean(spec) && inactiveForApp.has(spec));
+      const tagged = kh as Key & { __spec?: string; __label?: string };
+      const spec = tagged.__spec || '';
+      const actionName = (tagged.__label || '').split(/\s+/)[0] || '';
+      let disableThis = shouldDisable;
+      if (!disableThis && inactiveForApp && inactiveForApp.mode !== 'none') {
+        const isExempt =
+          (Boolean(actionName) && inactiveForApp.exemptActions.has(actionName)) ||
+          (Boolean(spec) && inactiveForApp.exemptSpecs.has(spec));
+        if (!isExempt) {
+          disableThis =
+            inactiveForApp.mode === 'all' ||
+            (inactiveForApp.mode === 'specs' && Boolean(spec) && inactiveForApp.disabledSpecs.has(spec));
+        }
+      }
       if (disableThis) {
         kh.disable();
       } else {
