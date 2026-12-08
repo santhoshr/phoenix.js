@@ -70,6 +70,8 @@ function sanitizeKeyOverrides(raw: unknown): KeyOverrideEntry[] {
       toMods: Array.isArray(ov.toMods) ? [...ov.toMods] : undefined,
       fromRaw: typeof ov.fromRaw === 'string' ? ov.fromRaw : undefined,
       toRaw: typeof ov.toRaw === 'string' ? ov.toRaw : undefined,
+      action: typeof ov.action === 'string' ? ov.action : undefined,
+      actionArg: typeof ov.actionArg === 'string' ? ov.actionArg : undefined,
     }));
 }
 
@@ -102,6 +104,8 @@ export function saveUserPrefs(): void {
       toMods: ov.toMods ? [...ov.toMods] : undefined,
       fromRaw: ov.fromRaw,
       toRaw: ov.toRaw,
+      action: ov.action,
+      actionArg: ov.actionArg,
     })),
     hudVisible: STATE.hudVisible,
     showFrameTabBars: CONFIG.SHOW_FRAME_TAB_BARS,

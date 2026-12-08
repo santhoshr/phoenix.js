@@ -3552,6 +3552,38 @@
     }
     return Window.focused();
   }
+  function cycleFrameFocus(delta) {
+    const ctx = getActiveTreeContext();
+    const frames = getLeafFrames(ctx.root);
+    if (frames.length === 0) return;
+    const currentWin = Window.focused() || getActiveContextWindow();
+    const originWinHash = currentWin ? registerWindow(currentWin) : null;
+    if (originWinHash) recordWindowFocus(originWinHash);
+    const idx = frames.findIndex((f) => f.id === ctx.activeFrameId);
+    const nextIdx = (idx + delta + frames.length) % frames.length;
+    const nextFrame = frames[nextIdx];
+    ctx.activeFrameId = nextFrame.id;
+    normalizeFrameTabsAndScroll(nextFrame);
+    if (nextFrame.tabs.length === 0) {
+      STATE.armedEmptyFrame = {
+        frameId: nextFrame.id,
+        originWinHash,
+        timestamp: nowMs()
+      };
+      applyLayout(ctx.screen, {
+        forceResize: false,
+        raiseActive: false,
+        focusActive: false
+      });
+    } else {
+      STATE.armedEmptyFrame = null;
+      applyLayout(ctx.screen, {
+        forceResize: false,
+        raiseActive: true,
+        focusActive: true
+      });
+    }
+  }
   function switchTabInActiveFrame(indexOrDelta, isRelative) {
     const ctx = getActiveTreeContext();
     const frame = findFrameById(ctx.root, ctx.activeFrameId);
@@ -3608,6 +3640,28 @@
     renderPersistentHUD(ctx.screen);
     renderFrameTabBars(ctx.screen);
   }
+  function scrollActiveFrameTabs(delta) {
+    const ctx = getActiveTreeContext();
+    const frame = findFrameById(ctx.root, ctx.activeFrameId);
+    if (!frame || frame.tabs.length === 0) return;
+    const maxOffset = Math.max(0, frame.tabs.length - CONFIG.HUD_VISIBLE_TABS);
+    frame.tabScrollOffset = Math.max(0, Math.min(maxOffset, (frame.tabScrollOffset || 0) + delta));
+    renderPersistentHUD(ctx.screen);
+    renderFrameTabBars(ctx.screen);
+  }
+  function moveTabInActiveFrame(delta) {
+    const ctx = getActiveTreeContext();
+    const frame = findFrameById(ctx.root, ctx.activeFrameId);
+    if (!frame || frame.tabs.length < 2) return;
+    const from = frame.activeTab;
+    const to = (from + delta + frame.tabs.length) % frame.tabs.length;
+    const item = frame.tabs.splice(from, 1)[0];
+    frame.tabs.splice(to, 0, item);
+    frame.activeTab = to;
+    normalizeFrameTabsAndScroll(frame);
+    renderPersistentHUD(ctx.screen);
+    renderFrameTabBars(ctx.screen);
+  }
   function toggleShadeFocusedWindow() {
     const win = getActiveContextWindow();
     if (!win) return;
@@ -3622,6 +3676,20 @@
       STATE.windows[h].lastAppliedRect = null;
     }
     applyLayout(currentScreen(), { forceResize: true, raiseActive: true, focusActive: true });
+  }
+  function toggleMaximizeFrameDirection(dir) {
+    const ctx = getActiveTreeContext();
+    const frame = findFrameById(ctx.root, ctx.activeFrameId);
+    if (!frame) return;
+    if (dir === "v") {
+      frame.maxH = !frame.maxH;
+    } else {
+      frame.maxV = !frame.maxV;
+    }
+    for (const h of frame.tabs) {
+      if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+    }
+    applyLayout(ctx.screen, { forceResize: true, raiseActive: true, focusActive: true });
   }
   function toggleTagFocusedWindow() {
     let win = Window.focused();
@@ -4863,7 +4931,9 @@
       toKey: typeof ov.toKey === "string" ? ov.toKey : void 0,
       toMods: Array.isArray(ov.toMods) ? [...ov.toMods] : void 0,
       fromRaw: typeof ov.fromRaw === "string" ? ov.fromRaw : void 0,
-      toRaw: typeof ov.toRaw === "string" ? ov.toRaw : void 0
+      toRaw: typeof ov.toRaw === "string" ? ov.toRaw : void 0,
+      action: typeof ov.action === "string" ? ov.action : void 0,
+      actionArg: typeof ov.actionArg === "string" ? ov.actionArg : void 0
     }));
   }
   function saveUserPrefs() {
@@ -4889,7 +4959,9 @@
         toKey: ov.toKey,
         toMods: ov.toMods ? [...ov.toMods] : void 0,
         fromRaw: ov.fromRaw,
-        toRaw: ov.toRaw
+        toRaw: ov.toRaw,
+        action: ov.action,
+        actionArg: ov.actionArg
       })),
       hudVisible: STATE.hudVisible,
       showFrameTabBars: CONFIG.SHOW_FRAME_TAB_BARS,
@@ -8703,9 +8775,8 @@
   }
   function buildKeyOverridesHelpLines(rawRest, isUnkeybind = false) {
     const lines = [];
-    if (STATE.keyOverrides.length === 0) {
-      lines.push("  (No custom key overrides yet — all built-in shortcuts are at defaults)");
-    } else {
+    if (STATE.keyOverrides.length > 0) {
+      lines.push("─── Active Overrides ───");
       const rmMatch = isUnkeybind ? ["", rawRest] : rawRest.match(/^(?:remove|rm|del|delete)\s*(.*)$/i);
       const numTokens = rmMatch ? rmMatch[1].trim().split(/[\s,]+/).filter(Boolean) : [];
       const allNums = numTokens.length > 0 && numTokens.every((t) => /^\d+$/.test(t));
@@ -8713,8 +8784,8 @@
       STATE.keyOverrides.forEach((ov, idx) => {
         const num = idx + 1;
         const mark = selectedNums && selectedNums.has(num) ? "✗" : " ";
-        const curFromSpec = (ov.fromRaw ? parseVimKeySpec(ov.fromRaw)?.spec : null) || ov.fromSpec;
-        const fromLabel = ov.fromRaw && ov.fromRaw !== curFromSpec ? `${ov.fromRaw} (${curFromSpec})` : curFromSpec;
+        const curFromSpec = ov.action ? ov.fromRaw || ov.fromSpec : (ov.fromRaw ? parseVimKeySpec(ov.fromRaw)?.spec : null) || ov.fromSpec;
+        const fromLabel = !ov.action && ov.fromRaw && ov.fromRaw !== curFromSpec ? `${ov.fromRaw} (${curFromSpec})` : curFromSpec;
         if (ov.op === "remove") {
           lines.push(`${mark} ${String(num).padStart(2, " ")} │ remove  ${fromLabel}`);
         } else {
@@ -8725,12 +8796,47 @@
         }
       });
     }
+    if (!isUnkeybind) {
+      const stripped = rawRest.trim().replace(/^(?:add|rebind)\s+/i, "");
+      const filterTok = stripped.split(/\s+/)[0]?.toLowerCase() || "";
+      if (!filterTok) {
+        const sortedNames = KEYBIND_ACTIONS.map((a) => {
+          const hasAddl = getAdditionalKeysForAction(a.name).length > 0;
+          return hasAddl ? `${a.name}*` : a.name;
+        }).sort();
+        const cols = 4;
+        const colWidth = 19;
+        lines.push(`─── Mappable Actions (${KEYBIND_ACTIONS.length} — type name after "kb " to inspect/bind) ───`);
+        for (let i = 0; i < sortedNames.length; i += cols) {
+          const row = sortedNames.slice(i, i + cols).map((n) => n.padEnd(colWidth, " ")).join("").trimEnd();
+          lines.push(`  ${row}`);
+        }
+      } else {
+        const matchedActions = KEYBIND_ACTIONS.filter(
+          (a) => `${a.name} ${a.options || ""} ${a.defaultKeys} ${a.desc}`.toLowerCase().includes(filterTok)
+        );
+        const maxShown = 14;
+        const shownActions = matchedActions.slice(0, maxShown);
+        const countNote = matchedActions.length > maxShown ? ` (showing ${maxShown}/${matchedActions.length})` : ` (${matchedActions.length})`;
+        lines.push(`─── Matching Actions${countNote} ───`);
+        if (shownActions.length === 0) {
+          lines.push(`  (No action matching "${filterTok}")`);
+        } else {
+          for (const act of shownActions) {
+            const optsPart = act.options ? ` ${act.options}` : "";
+            const addl = getAdditionalKeysForAction(act.name);
+            const addlStr = addl.length > 0 ? addl.join(", ") : "none";
+            lines.push(`  ${act.name}${optsPart}  default (${act.defaultKeys})  additional (${addlStr})`);
+            lines.push(`    ${act.desc}`);
+          }
+        }
+      }
+    }
     lines.push(
       "─── Usage (aliases: kb = keybind, ukb = unkeybind) ───",
-      "  <space>keybind rebind altmeta-s meta-s : Move built-in shortcut to new key",
-      "  <space>keybind add a-s-r a-space       : Duplicate shortcut onto another key",
-      "  <space>unkeybind <key | # # ...>       : Disable shortcut or remove override #",
-      "  <space>keybind reset                   : Restore all built-in defaults"
+      "  <space>kb <action> [opt] <key>       : Bind action (e.g. kb zoom m-z | kb focus left a-left)",
+      "  <space>kb rebind|add <old> <new>     : Move or duplicate a built-in shortcut",
+      "  <space>ukb <key | # # ...>           : Disable shortcut or remove override #  │  kb reset"
     );
     return lines;
   }
@@ -8757,8 +8863,8 @@
     const cmdQuery = rawCmdText.trim().toLowerCase();
     const trimmedCmd = rawCmdText.trimStart();
     const isDebugCmd = isCmdMode && cmdQuery === "debug";
-    const isUnkeybindCmd = isCmdMode && (cmdQuery === "unkeybind" || cmdQuery === "ukb" || /^(?:unkeybind|ukb)\s/i.test(trimmedCmd));
-    const isKeyCmd = isCmdMode && (isUnkeybindCmd || cmdQuery === "keybind" || cmdQuery === "kb" || /^(?:keybind|kb)\s/i.test(trimmedCmd));
+    const isUnkeybindCmd = isCmdMode && /^(?:unkeybind|ukb)\s/i.test(trimmedCmd);
+    const isKeyCmd = isCmdMode && (isUnkeybindCmd || /^(?:keybind|kb)\s/i.test(trimmedCmd));
     const isMetaCmd = isCmdMode && (cmdQuery === "meta" || /^meta\s/i.test(trimmedCmd));
     const keyRest = isKeyCmd ? trimmedCmd.replace(/^(?:keybind|kb|unkeybind|ukb)\s*/i, "") : "";
     const allLines = activeHelpLines();
@@ -9708,6 +9814,577 @@ ${pct}${padLine}`;
     });
     bindKey("z", MOD, () => toggleShadeFocusedWindow());
   }
+  var CARDINAL_DIRS = /* @__PURE__ */ new Set(["left", "down", "up", "right"]);
+  function resolveDirectionArg(arg) {
+    const a = (arg || "").toLowerCase();
+    if (a === "h" || a === "left") return "left";
+    if (a === "j" || a === "down") return "down";
+    if (a === "k" || a === "up") return "up";
+    if (a === "l" || a === "right") return "right";
+    return CARDINAL_DIRS.has(a) ? a : null;
+  }
+  function resolveStepArg(arg) {
+    const a = (arg || "next").toLowerCase();
+    if (a === "next" || a === "+1" || a === "1" || a === "fwd") return 1;
+    if (a === "prev" || a === "-1" || a === "back") return -1;
+    return null;
+  }
+  var KEYBIND_ACTIONS = [
+    {
+      name: "focus",
+      options: "<left|down|up|right>",
+      defaultKeys: "META+H/J/K/L, Arrows",
+      desc: "Focus window/frame directionally (within frame or across splits)",
+      resolve: (arg) => {
+        const dir = resolveDirectionArg(arg);
+        return dir ? () => hlwmFocusDirection(dir) : null;
+      }
+    },
+    {
+      name: "shift",
+      options: "<left|down|up|right>",
+      defaultKeys: "ALTMETA+H/J/K/L, Arrows",
+      desc: "Shift focused window directionally across frames or snap float",
+      resolve: (arg) => {
+        const dir = resolveDirectionArg(arg);
+        return dir ? () => hlwmShiftDirection(dir) : null;
+      }
+    },
+    {
+      name: "resize",
+      options: "<left|down|up|right>",
+      defaultKeys: "CTRL+META+H/J/K/L, Arrows",
+      desc: "Resize active split, floating window, or pseudotile directionally",
+      resolve: (arg) => {
+        const dir = resolveDirectionArg(arg);
+        return dir ? () => hlwmResizeDirection(dir) : null;
+      }
+    },
+    {
+      name: "split",
+      options: "<h|v>",
+      defaultKeys: "META+U (h), META+O (v)",
+      desc: "Split active frame horizontally (bottom) or vertically (right)",
+      resolve: (arg) => {
+        const a = (arg || "").toLowerCase();
+        const dir = a === "h" || a === "horizontal" || a === "bottom" ? "h" : a === "v" || a === "vertical" || a === "right" ? "v" : null;
+        return dir ? () => splitActiveFrame(dir) : null;
+      }
+    },
+    {
+      name: "explode",
+      defaultKeys: "ALTMETA+O, CTRL+META+Space",
+      desc: "Auto-split active frame & distribute windows across subframes",
+      resolve: () => () => hlwmSplitExplode()
+    },
+    {
+      name: "remove",
+      defaultKeys: "META+R",
+      desc: "Remove active frame and merge its windows into sibling frame",
+      resolve: () => () => destroyActiveFrame()
+    },
+    {
+      name: "cycle_layout",
+      defaultKeys: "META+Space",
+      desc: "Cycle frame layout algorithm (vertical -> horizontal -> max -> grid)",
+      resolve: () => () => hlwmCycleLayout()
+    },
+    {
+      name: "resize_mode",
+      defaultKeys: "ALTMETA+R",
+      desc: "Enter interactive Resize Mode (HJKL/Arrows, = 50/50, c center, Esc exit)",
+      resolve: () => () => enterResizeMode()
+    },
+    {
+      name: "zoom",
+      defaultKeys: "META+F",
+      desc: "Toggle tmux-style Workspace / Scratchpad Zoom (non-destructive)",
+      resolve: () => () => hlwmToggleWorkspaceZoom()
+    },
+    {
+      name: "fullscreen",
+      defaultKeys: "ALTMETA+F",
+      desc: "Toggle native macOS full-screen Space on focused window",
+      resolve: () => () => toggleNativeFullScreen()
+    },
+    {
+      name: "float",
+      defaultKeys: "CTRL+META+F",
+      desc: "Toggle client window between floating and tiled",
+      resolve: () => () => toggleFloatFocusedWindow()
+    },
+    {
+      name: "workspace_float",
+      defaultKeys: "ALTMETA+S",
+      desc: "Toggle workspace/tag floating mode (independent floating layout)",
+      resolve: () => () => hlwmToggleWorkspaceFloating()
+    },
+    {
+      name: "pseudotile",
+      defaultKeys: "META+P",
+      desc: "Toggle pseudotile (keep preferred size centered inside tile)",
+      resolve: () => () => hlwmTogglePseudotile()
+    },
+    {
+      name: "shade",
+      defaultKeys: "META+Z",
+      desc: "Toggle window roll-up shade to titlebar height",
+      resolve: () => () => toggleShadeFocusedWindow()
+    },
+    {
+      name: "minimize",
+      defaultKeys: "ALTMETA+M",
+      desc: "Minimize focused window (LIFO stack, reclaims tile space)",
+      resolve: () => () => hlwmMinimizeFocusedWindow()
+    },
+    {
+      name: "unminimize",
+      defaultKeys: "CTRL+META+M",
+      desc: "Restore most recently minimized window in current workspace (LIFO)",
+      resolve: () => () => hlwmUnminimizeLastWindow()
+    },
+    {
+      name: "close",
+      defaultKeys: "ALTMETA+C",
+      desc: "Close focused window",
+      resolve: () => () => {
+        const w = getActiveContextWindow();
+        if (w) w.close();
+      }
+    },
+    {
+      name: "terminate",
+      defaultKeys: "none",
+      desc: "Terminate application owning focused window",
+      resolve: () => () => {
+        const w = getActiveContextWindow();
+        if (w && w.app()) w.app().terminate({ force: false });
+      }
+    },
+    {
+      name: "cycle_all",
+      options: "<next|prev>",
+      defaultKeys: "META+Tab (next), ALTMETA+Tab (prev)",
+      desc: "Cycle focus across all windows in current workspace",
+      resolve: (arg) => {
+        const step = resolveStepArg(arg);
+        return step ? () => hlwmCycleAllWindows(step) : null;
+      }
+    },
+    {
+      name: "cycle_tab",
+      options: "<next|prev>",
+      defaultKeys: "META+C (next)",
+      desc: "Cycle next / previous tab within active frame",
+      resolve: (arg) => {
+        const step = resolveStepArg(arg);
+        return step ? () => switchTabInActiveFrame(step, true) : null;
+      }
+    },
+    {
+      name: "cycle_frame",
+      options: "<next|prev>",
+      defaultKeys: "none",
+      desc: "Cycle focus across split frames only (skipping inner tabs)",
+      resolve: (arg) => {
+        const step = resolveStepArg(arg);
+        return step ? () => cycleFrameFocus(step) : null;
+      }
+    },
+    {
+      name: "tag",
+      defaultKeys: "META+T",
+      desc: "Toggle tag on focused window for batch attach",
+      resolve: () => () => toggleTagFocusedWindow()
+    },
+    {
+      name: "clear_tags",
+      defaultKeys: "ALTMETA+T",
+      desc: "Clear all tagged windows",
+      resolve: () => () => clearAllTags()
+    },
+    {
+      name: "attach_tags",
+      defaultKeys: "META+N",
+      desc: "Attach all tagged windows into active frame",
+      resolve: () => () => attachTaggedWindowsToActiveFrame()
+    },
+    {
+      name: "scratchpad",
+      defaultKeys: "META+S",
+      desc: "Toggle split-capable Scratchpad overlay",
+      resolve: () => () => toggleScratchpad()
+    },
+    {
+      name: "scratchpad_move",
+      defaultKeys: "ALTMETA+Space",
+      desc: "Move focused window into or out of Scratchpad",
+      resolve: () => () => moveFocusedWindowToOrFromScratchpad()
+    },
+    {
+      name: "use_ws",
+      options: "<1..20>",
+      defaultKeys: "META+1..9, 0",
+      desc: "Switch to workspace N (repeat alternates to previous workspace)",
+      resolve: (arg) => {
+        const n = parseInt(arg || "", 10);
+        return !isNaN(n) && n >= 1 && n <= 20 ? () => switchToWorkspace(n - 1) : null;
+      }
+    },
+    {
+      name: "move_ws",
+      options: "<1..20>",
+      defaultKeys: "ALTMETA+1..9, 0",
+      desc: "Move focused window to workspace N",
+      resolve: (arg) => {
+        const n = parseInt(arg || "", 10);
+        return !isNaN(n) && n >= 1 && n <= 20 ? () => hlwmMoveFocusedWindowToWorkspace(n - 1) : null;
+      }
+    },
+    {
+      name: "cycle_ws",
+      options: "<next|prev>",
+      defaultKeys: "META+`/. (next), ALTMETA+`/META+, (prev)",
+      desc: "Cycle next / previous non-empty workspace & native full-screen Spaces",
+      resolve: (arg) => {
+        const step = resolveStepArg(arg);
+        return step ? () => cycleWorkspace(step) : null;
+      }
+    },
+    {
+      name: "cycle_monitor",
+      options: "<next|prev>",
+      defaultKeys: "META+Esc/Delete (next), ALTMETA+Esc (prev)",
+      desc: "Focus next / previous monitor (Virtual Monitor or physical display)",
+      resolve: (arg) => {
+        const step = resolveStepArg(arg);
+        return step ? () => {
+          if (cycleVirtualMonitorsOnScreen(step)) return;
+          const scr = currentScreen();
+          if (scr) focusScreen(step > 0 ? scr.next() : scr.previous());
+        } : null;
+      }
+    },
+    {
+      name: "focus_screen",
+      options: "<1|2|3>",
+      defaultKeys: "META+F1/F2/F3",
+      desc: "Focus physical display 1, 2, or 3 directly",
+      resolve: (arg) => {
+        const n = parseInt(arg || "", 10);
+        return !isNaN(n) && n >= 1 && n <= 6 ? () => {
+          const s = Screen.all()[n - 1];
+          if (s) focusScreen(s);
+        } : null;
+      }
+    },
+    {
+      name: "vm_menu",
+      defaultKeys: "META+F8",
+      desc: "Open Virtual Monitor Menu (cr, size, pos, pin, bind, keybind, hide/show)",
+      resolve: () => () => queryVirtualMonitor()
+    },
+    {
+      name: "virtualize",
+      defaultKeys: "ALTMETA+F8",
+      desc: "Virtualize current workspace into a VM (or dock focused VM to Physical)",
+      resolve: () => () => virtualizeOrDockCurrentWorkspace()
+    },
+    {
+      name: "monitor_layout",
+      defaultKeys: "CTRL+META+F8",
+      desc: "Open HUD Monitor Layout Designer (split/swap/resize/pin/pad/gap)",
+      resolve: () => () => enterMonitorLayoutMode()
+    },
+    {
+      name: "ws_menu",
+      defaultKeys: "META+F9",
+      desc: "Open Workspace Menu (switch, rename, cr/rm 11+, restore)",
+      resolve: () => () => queryWorkspace()
+    },
+    {
+      name: "reset_ws",
+      defaultKeys: "ALTMETA+F9",
+      desc: "Reset current workspace (or Scratchpad when visible) to default layout",
+      resolve: () => () => resetCurrentWorkspaceOrScratchpad()
+    },
+    {
+      name: "goto",
+      defaultKeys: "META+G",
+      desc: "Go to window prompt (Enter: last in WS, Tab: other WS, G: any last)",
+      resolve: () => () => queryGoToWindow()
+    },
+    {
+      name: "pull",
+      defaultKeys: "ALTMETA+G",
+      desc: "Pull a window from another workspace into the active frame",
+      resolve: () => () => queryPullWindowToActiveFrame()
+    },
+    {
+      name: "send_ws",
+      defaultKeys: "CTRL+META+G",
+      desc: "Send focused window to workspace (by #, name, or VM name)",
+      resolve: () => () => querySendWindowToWorkspace()
+    },
+    {
+      name: "window_keybind",
+      defaultKeys: "CTRL+ALTMETA+K",
+      desc: "Bind persistent vim shortcut to focus/cycle app or window class",
+      resolve: () => () => queryBindWindowKeybind()
+    },
+    {
+      name: "shell",
+      defaultKeys: "META+M",
+      desc: "Run shell command prompt",
+      resolve: () => () => queryShellCommand()
+    },
+    {
+      name: "terminal",
+      defaultKeys: "META+Return",
+      desc: "Launch / focus terminal emulator",
+      resolve: () => () => launchTerminal()
+    },
+    {
+      name: "help",
+      defaultKeys: "META+/",
+      desc: "Open searchable Help Overlay & Space Command Palette",
+      resolve: () => () => showKeybindingsHelp()
+    },
+    {
+      name: "hud",
+      defaultKeys: "ALTMETA+U",
+      desc: "Toggle persistent corner Desktop Splits HUD",
+      resolve: () => () => {
+        STATE.hudVisible = !STATE.hudVisible;
+        saveUserPrefs();
+        renderPersistentHUD();
+      }
+    },
+    {
+      name: "tab_bars",
+      defaultKeys: "META+B",
+      desc: "Toggle per-frame / per-window top Tab Bar overlays",
+      resolve: () => () => {
+        CONFIG.SHOW_FRAME_TAB_BARS = !CONFIG.SHOW_FRAME_TAB_BARS;
+        saveUserPrefs();
+        renderFrameTabBars();
+        notifyToast(`Per-frame tab bars: ${CONFIG.SHOW_FRAME_TAB_BARS ? "ON" : "OFF"}`, 1.1);
+      }
+    },
+    {
+      name: "save_all",
+      defaultKeys: "ALTMETA+F5",
+      desc: "Save ALL (layouts, VMs, padding, gaps, floatRect, window map)",
+      resolve: () => () => saveCurrentLayout()
+    },
+    {
+      name: "restore_layout",
+      defaultKeys: "META+F5",
+      desc: "Restore saved workspace & VM layouts only",
+      resolve: () => () => restoreSavedLayout(false)
+    },
+    {
+      name: "restore_windows",
+      defaultKeys: "META+F6",
+      desc: "Place currently open windows into saved frames",
+      resolve: () => () => restoreWindowAssignments(false)
+    },
+    {
+      name: "launch_windows",
+      defaultKeys: "META+F7",
+      desc: "Launch closed apps & place into saved frames",
+      resolve: () => () => restoreAndLaunchWindowAssignments(false)
+    },
+    {
+      name: "save_prefs",
+      defaultKeys: "ALTMETA+F6",
+      desc: "Save common user prefs (META/ALTMETA, keybinds, HUD/bars, gap)",
+      resolve: () => () => {
+        saveUserPrefs();
+        notifyToast(
+          `💾 Saved common prefs (META=${META_LABEL}, ${STATE.keyOverrides.length} overrides, ${STATE.windowKeybinds.length} shortcuts, gap ${CONFIG.GAP}px)`,
+          1.6
+        );
+      }
+    },
+    {
+      name: "nudge",
+      defaultKeys: "none",
+      desc: "Force re-apply layout & re-tile all windows on current screen",
+      resolve: () => () => applyLayout(currentScreen(), { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true })
+    },
+    {
+      name: "sleep_display",
+      defaultKeys: "none",
+      desc: "Put display to sleep (pmset displaysleepnow)",
+      resolve: () => () => {
+        Task.run("/usr/bin/pmset", ["displaysleepnow"]);
+      }
+    },
+    {
+      name: "pause",
+      defaultKeys: "META+F12",
+      desc: "Pause / Resume Window Management (keeps layout intact)",
+      resolve: () => () => togglePauseWindowManagement()
+    },
+    {
+      name: "passthrough",
+      defaultKeys: "ALTMETA+F12",
+      desc: "Toggle Hotkeys Passthrough (passes all managed shortcuts to apps)",
+      resolve: () => () => toggleHotkeysPassthrough()
+    },
+    {
+      name: "wm_mode",
+      options: "<hlwm|notionwm>",
+      defaultKeys: "ALTMETA+F11 (hlwm), META+F11 (notionwm)",
+      desc: "Switch / reset window manager mode to herbstluftwm or NotionWM",
+      resolve: (arg) => {
+        const a = (arg || "").toLowerCase();
+        if (a === "hlwm" || a === "herbstluftwm") return () => switchWMModeAndReset("herbstluftwm");
+        if (a === "notionwm" || a === "notion") return () => switchWMModeAndReset("notionwm");
+        return null;
+      }
+    },
+    {
+      name: "focus_tab",
+      options: "<1..9>",
+      defaultKeys: "none (NotionWM: META+A/S/D/F)",
+      desc: "Switch directly to tab N in active frame (repeat alternates to previous)",
+      resolve: (arg) => {
+        const n = parseInt(arg || "", 10);
+        return !isNaN(n) && n >= 1 && n <= 9 ? () => switchTabInActiveFrame(n - 1, false) : null;
+      }
+    },
+    {
+      name: "move_tab",
+      options: "<next|prev>",
+      defaultKeys: "none (NotionWM: META+]/META+[)",
+      desc: "Reorder active tab right / left within active frame",
+      resolve: (arg) => {
+        const step = resolveStepArg(arg);
+        return step ? () => moveTabInActiveFrame(step) : null;
+      }
+    },
+    {
+      name: "scroll_tabs",
+      options: "<next|prev>",
+      defaultKeys: "none (NotionWM: ALTMETA+]/ALTMETA+[)",
+      desc: "Scroll HUD tab bar viewport right / left",
+      resolve: (arg) => {
+        const step = resolveStepArg(arg);
+        return step ? () => scrollActiveFrameTabs(step) : null;
+      }
+    },
+    {
+      name: "max_frame",
+      options: "<h|v>",
+      defaultKeys: "none (NotionWM: META+H/META+V)",
+      desc: "Maximize / restore active frame full horizontal width (h) or vertical height (v)",
+      resolve: (arg) => {
+        const a = (arg || "").toLowerCase();
+        if (a === "h" || a === "width" || a === "horizontal") return () => toggleMaximizeFrameDirection("v");
+        if (a === "v" || a === "height" || a === "vertical") return () => toggleMaximizeFrameDirection("h");
+        return null;
+      }
+    },
+    {
+      name: "raise",
+      defaultKeys: "none (NotionWM: ALTMETA+R)",
+      desc: "Raise focused window to top of z-order",
+      resolve: () => () => {
+        const w = getActiveContextWindow();
+        if (w) w.raise();
+      }
+    },
+    {
+      name: "prev_ws",
+      defaultKeys: "META+F9 Enter",
+      desc: "Switch to previous workspace or native full-screen Space",
+      resolve: () => () => switchToPreviousWorkspaceOrFullScreen()
+    },
+    {
+      name: "last_win",
+      options: "<ws|other|any>",
+      defaultKeys: "META+G Enter (ws) / Tab (other) / G (any)",
+      desc: "Jump to last focused window in current WS, other WS, or anywhere",
+      resolve: (arg) => {
+        const a = (arg || "any").toLowerCase();
+        if (a === "ws" || a === "cur" || a === "current") return () => switchToLastWindowInCurrentSpace();
+        if (a === "other") return () => switchToPreviousTabInOtherWorkspace();
+        if (a === "any") return () => switchToAnyLastWindow();
+        return null;
+      }
+    },
+    {
+      name: "toggle_vm",
+      defaultKeys: "META+F8 Enter",
+      desc: "Toggle focus between Physical monitor and last Virtual Monitor",
+      resolve: () => () => toggleFocusBetweenPhysicalAndLastVM()
+    },
+    {
+      name: "restore_vms",
+      defaultKeys: "<space>rv",
+      desc: "Restore saved Virtual Monitors & monitor layout",
+      resolve: () => () => restoreSavedVirtualMonitors()
+    },
+    {
+      name: "restore_all",
+      defaultKeys: "<space>r",
+      desc: "Restore ALL (layouts + VMs + launch & place apps)",
+      resolve: () => () => {
+        restoreSavedLayout(true);
+        restoreAndLaunchWindowAssignments(false);
+      }
+    },
+    {
+      name: "reload",
+      defaultKeys: "<space>re",
+      desc: "Reload Phoenix configuration (Phoenix.reload)",
+      resolve: () => () => {
+        notifyToast("⟳ Reloading Phoenix...", 1.5);
+        Timer.after(0.1, () => {
+          try {
+            Phoenix.reload();
+          } catch (e) {
+          }
+        });
+      }
+    },
+    {
+      name: "quit",
+      defaultKeys: "<space>quit",
+      desc: "Quit Phoenix application",
+      resolve: () => () => {
+        try {
+          const app = App.get("Phoenix");
+          if (app) {
+            app.terminate({ force: false });
+            return;
+          }
+        } catch (e) {
+        }
+        try {
+          Task.run("/usr/bin/killall", ["Phoenix"]);
+        } catch (e) {
+        }
+      }
+    }
+  ];
+  function findKeybindAction(name) {
+    const q = (name || "").trim().toLowerCase();
+    return KEYBIND_ACTIONS.find((a) => a.name === q) || null;
+  }
+  function getAdditionalKeysForAction(actionName) {
+    const out = [];
+    for (const ov of STATE.keyOverrides) {
+      if (ov.action !== actionName || ov.op === "remove") continue;
+      const curTo = (ov.toRaw ? parseVimKeySpec(ov.toRaw)?.spec : null) || ov.toSpec || "";
+      const keyLabel = ov.toRaw || curTo;
+      if (!keyLabel) continue;
+      out.push(ov.actionArg ? `${ov.actionArg}:${keyLabel}` : keyLabel);
+    }
+    return out;
+  }
   function registerModeKeybindings() {
     refreshModifierArrays();
     clearManagedKeys();
@@ -9741,16 +10418,31 @@ ${pct}${padLine}`;
       const resolvedToSpec = dynTo ? dynTo.spec : ov.toSpec;
       const resolvedToKey = dynTo ? dynTo.key : ov.toKey;
       const resolvedToMods = dynTo ? dynTo.mods : ov.toMods;
-      const src = defaultMap.get(resolvedFromSpec) || effectiveMap.get(resolvedFromSpec);
-      if (!src || !resolvedToSpec || !resolvedToKey || !resolvedToMods) continue;
-      if (ov.op === "rebind") {
-        effectiveMap.delete(resolvedFromSpec);
+      if (!resolvedToSpec || !resolvedToKey || !resolvedToMods) continue;
+      let callback = null;
+      if (ov.action) {
+        const actionDef = findKeybindAction(ov.action);
+        if (actionDef) {
+          callback = actionDef.resolve(ov.actionArg);
+        }
+        if (ov.op === "rebind" && resolvedFromSpec) {
+          effectiveMap.delete(resolvedFromSpec);
+        }
+      } else {
+        const src = defaultMap.get(resolvedFromSpec) || effectiveMap.get(resolvedFromSpec);
+        if (src) {
+          callback = src.callback;
+          if (ov.op === "rebind") {
+            effectiveMap.delete(resolvedFromSpec);
+          }
+        }
       }
+      if (!callback) continue;
       effectiveMap.set(resolvedToSpec, {
         spec: resolvedToSpec,
         key: resolvedToKey,
         mods: [...resolvedToMods],
-        callback: src.callback
+        callback
       });
     }
     for (const def of effectiveMap.values()) {
@@ -9832,16 +10524,59 @@ ${pct}${padLine}`;
       registerModeKeybindings();
       return { ok: true, message: `Disabled shortcut ${rawTarget} (${parsed.spec})` };
     }
-    if (op === "rebind" || op === "add") {
-      if (parts.length < 3) {
-        return { ok: false, message: `Usage: keybind ${op} <srcKey> <newKey>` };
+    if (op === "rebind" || op === "add" || findKeybindAction(op)) {
+      const isShorthandAction = op !== "rebind" && op !== "add";
+      const effectiveOp = op === "rebind" ? "rebind" : "add";
+      const args = isShorthandAction ? parts : parts.slice(1);
+      if (args.length < 2) {
+        return { ok: false, message: `Usage: keybind ${effectiveOp} <action [opt] | srcKey> <newKey>` };
       }
-      const fromRaw = parts[1];
-      const toRaw = parts[2];
+      const resolveOvFrom = (ov) => (ov.fromRaw ? parseVimKeySpec(ov.fromRaw)?.spec : null) || ov.fromSpec;
+      const resolveOvTo = (ov) => (ov.toRaw ? parseVimKeySpec(ov.toRaw)?.spec : null) || ov.toSpec;
+      const actionDef = findKeybindAction(args[0]);
+      if (actionDef) {
+        const actionArg = args.length >= 3 ? args[1] : void 0;
+        const toRaw2 = args.length >= 3 ? args[2] : args[1];
+        const toParsed2 = parseVimKeySpec(toRaw2);
+        if (!toParsed2) {
+          return { ok: false, message: `Invalid target key "${toRaw2}" (e.g. meta-s, a-space, f12)` };
+        }
+        if (!actionDef.resolve(actionArg)) {
+          return {
+            ok: false,
+            message: actionDef.options ? `Action "${actionDef.name}" requires option ${actionDef.options}` : `Invalid option for action "${actionDef.name}"`
+          };
+        }
+        const actionLabel = actionArg ? `${actionDef.name} ${actionArg}` : actionDef.name;
+        STATE.keyOverrides = STATE.keyOverrides.filter((ov) => {
+          if (resolveOvTo(ov) === toParsed2.spec) return false;
+          if (ov.op === "remove" && resolveOvFrom(ov) === toParsed2.spec) return false;
+          return true;
+        });
+        STATE.keyOverrides.push({
+          op: effectiveOp,
+          fromSpec: actionLabel,
+          fromRaw: actionLabel,
+          toSpec: toParsed2.spec,
+          toKey: toParsed2.key,
+          toMods: toParsed2.mods,
+          toRaw: toRaw2,
+          action: actionDef.name,
+          actionArg
+        });
+        saveUserPrefs();
+        registerModeKeybindings();
+        return {
+          ok: true,
+          message: `Bound ${toRaw2} (${toParsed2.spec}) → ${actionLabel}`
+        };
+      }
+      const fromRaw = args[0];
+      const toRaw = args[1];
       const fromParsed = parseVimKeySpec(fromRaw);
       const toParsed = parseVimKeySpec(toRaw);
       if (!fromParsed) {
-        return { ok: false, message: `Invalid source key "${fromRaw}" (e.g. altmeta-s, a-s-r)` };
+        return { ok: false, message: `Invalid action or source key "${fromRaw}"` };
       }
       if (!toParsed) {
         return { ok: false, message: `Invalid target key "${toRaw}" (e.g. meta-s, a-space)` };
@@ -9852,16 +10587,14 @@ ${pct}${padLine}`;
           message: `No built-in shortcut found for "${fromRaw}" (${fromParsed.spec})`
         };
       }
-      const resolveOvFrom = (ov) => (ov.fromRaw ? parseVimKeySpec(ov.fromRaw)?.spec : null) || ov.fromSpec;
-      const resolveOvTo = (ov) => (ov.toRaw ? parseVimKeySpec(ov.toRaw)?.spec : null) || ov.toSpec;
       STATE.keyOverrides = STATE.keyOverrides.filter((ov) => {
-        if (op === "rebind" && ov.op === "rebind" && resolveOvFrom(ov) === fromParsed.spec) return false;
+        if (effectiveOp === "rebind" && ov.op === "rebind" && resolveOvFrom(ov) === fromParsed.spec) return false;
         if (resolveOvTo(ov) === toParsed.spec) return false;
         if (ov.op === "remove" && resolveOvFrom(ov) === toParsed.spec) return false;
         return true;
       });
       STATE.keyOverrides.push({
-        op,
+        op: effectiveOp,
         fromSpec: fromParsed.spec,
         toSpec: toParsed.spec,
         toKey: toParsed.key,
@@ -9873,7 +10606,7 @@ ${pct}${padLine}`;
       registerModeKeybindings();
       return {
         ok: true,
-        message: op === "rebind" ? `Rebound ${fromRaw} (${fromParsed.spec}) → ${toRaw} (${toParsed.spec})` : `Added ${toRaw} (${toParsed.spec}) ← ${fromRaw} (${fromParsed.spec})`
+        message: effectiveOp === "rebind" ? `Rebound ${fromRaw} (${fromParsed.spec}) → ${toRaw} (${toParsed.spec})` : `Added ${toRaw} (${toParsed.spec}) ← ${fromRaw} (${fromParsed.spec})`
       };
     }
     return {

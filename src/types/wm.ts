@@ -78,6 +78,8 @@ export interface KeyOverrideEntry {
   toMods?: ModifierKey[];
   fromRaw?: string;
   toRaw?: string;
+  action?: string;
+  actionArg?: string;
 }
 
 export interface WindowKeybind {

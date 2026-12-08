@@ -6,7 +6,13 @@ import {
 import { ALTMETA_LABEL, CONFIG, META_LABEL, OFFSCREEN_ORIGIN } from './config';
 import { hlwmMoveFocusedWindowToWorkspace, unminimizeWindowByHash } from './herbstluftwm';
 import { notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
-import { applyKeyOverrideCommand, applyMetaCommand, registerAllKeybindings } from './keybindings';
+import {
+  KEYBIND_ACTIONS,
+  applyKeyOverrideCommand,
+  applyMetaCommand,
+  getAdditionalKeysForAction,
+  registerAllKeybindings,
+} from './keybindings';
 import { applyLayout } from './layout';
 import { resetUserPrefs, saveUserPrefs } from './userPrefs';
 import {
@@ -2005,9 +2011,8 @@ function filterHelpLines(query: string): string[] {
 
 function buildKeyOverridesHelpLines(rawRest: string, isUnkeybind = false): string[] {
   const lines: string[] = [];
-  if (STATE.keyOverrides.length === 0) {
-    lines.push('  (No custom key overrides yet — all built-in shortcuts are at defaults)');
-  } else {
+  if (STATE.keyOverrides.length > 0) {
+    lines.push('─── Active Overrides ───');
     const rmMatch = isUnkeybind
       ? ['', rawRest]
       : rawRest.match(/^(?:remove|rm|del|delete)\s*(.*)$/i);
@@ -2018,9 +2023,13 @@ function buildKeyOverridesHelpLines(rawRest: string, isUnkeybind = false): strin
     STATE.keyOverrides.forEach((ov, idx) => {
       const num = idx + 1;
       const mark = selectedNums && selectedNums.has(num) ? '✗' : ' ';
-      const curFromSpec = (ov.fromRaw ? parseVimKeySpec(ov.fromRaw)?.spec : null) || ov.fromSpec;
+      const curFromSpec = ov.action
+        ? ov.fromRaw || ov.fromSpec
+        : (ov.fromRaw ? parseVimKeySpec(ov.fromRaw)?.spec : null) || ov.fromSpec;
       const fromLabel =
-        ov.fromRaw && ov.fromRaw !== curFromSpec ? `${ov.fromRaw} (${curFromSpec})` : curFromSpec;
+        !ov.action && ov.fromRaw && ov.fromRaw !== curFromSpec
+          ? `${ov.fromRaw} (${curFromSpec})`
+          : curFromSpec;
       if (ov.op === 'remove') {
         lines.push(`${mark} ${String(num).padStart(2, ' ')} │ remove  ${fromLabel}`);
       } else {
@@ -2032,12 +2041,60 @@ function buildKeyOverridesHelpLines(rawRest: string, isUnkeybind = false): strin
       }
     });
   }
+
+  if (!isUnkeybind) {
+    // Strip leading "add " / "rebind " when filtering the action catalog live
+    const stripped = rawRest.trim().replace(/^(?:add|rebind)\s+/i, '');
+    const filterTok = stripped.split(/\s+/)[0]?.toLowerCase() || '';
+
+    if (!filterTok) {
+      // Unfiltered: show ALL available actions in a compact multi-column grid (fish tab / dir /w style)
+      const sortedNames = KEYBIND_ACTIONS.map((a) => {
+        const hasAddl = getAdditionalKeysForAction(a.name).length > 0;
+        return hasAddl ? `${a.name}*` : a.name;
+      }).sort();
+      const cols = 4;
+      const colWidth = 19;
+      lines.push(`─── Mappable Actions (${KEYBIND_ACTIONS.length} — type name after "kb " to inspect/bind) ───`);
+      for (let i = 0; i < sortedNames.length; i += cols) {
+        const row = sortedNames
+          .slice(i, i + cols)
+          .map((n) => n.padEnd(colWidth, ' '))
+          .join('')
+          .trimEnd();
+        lines.push(`  ${row}`);
+      }
+    } else {
+      const matchedActions = KEYBIND_ACTIONS.filter((a) =>
+        `${a.name} ${a.options || ''} ${a.defaultKeys} ${a.desc}`.toLowerCase().includes(filterTok)
+      );
+      const maxShown = 14;
+      const shownActions = matchedActions.slice(0, maxShown);
+      const countNote =
+        matchedActions.length > maxShown
+          ? ` (showing ${maxShown}/${matchedActions.length})`
+          : ` (${matchedActions.length})`;
+      lines.push(`─── Matching Actions${countNote} ───`);
+
+      if (shownActions.length === 0) {
+        lines.push(`  (No action matching "${filterTok}")`);
+      } else {
+        for (const act of shownActions) {
+          const optsPart = act.options ? ` ${act.options}` : '';
+          const addl = getAdditionalKeysForAction(act.name);
+          const addlStr = addl.length > 0 ? addl.join(', ') : 'none';
+          lines.push(`  ${act.name}${optsPart}  default (${act.defaultKeys})  additional (${addlStr})`);
+          lines.push(`    ${act.desc}`);
+        }
+      }
+    }
+  }
+
   lines.push(
     '─── Usage (aliases: kb = keybind, ukb = unkeybind) ───',
-    '  <space>keybind rebind altmeta-s meta-s : Move built-in shortcut to new key',
-    '  <space>keybind add a-s-r a-space       : Duplicate shortcut onto another key',
-    '  <space>unkeybind <key | # # ...>       : Disable shortcut or remove override #',
-    '  <space>keybind reset                   : Restore all built-in defaults'
+    '  <space>kb <action> [opt] <key>       : Bind action (e.g. kb zoom m-z | kb focus left a-left)',
+    '  <space>kb rebind|add <old> <new>     : Move or duplicate a built-in shortcut',
+    '  <space>ukb <key | # # ...>           : Disable shortcut or remove override #  │  kb reset'
   );
   return lines;
 }
@@ -2067,14 +2124,8 @@ function renderHelpOverlay(filterQuery?: string): void {
   const cmdQuery = rawCmdText.trim().toLowerCase();
   const trimmedCmd = rawCmdText.trimStart();
   const isDebugCmd = isCmdMode && cmdQuery === 'debug';
-  const isUnkeybindCmd =
-    isCmdMode && (cmdQuery === 'unkeybind' || cmdQuery === 'ukb' || /^(?:unkeybind|ukb)\s/i.test(trimmedCmd));
-  const isKeyCmd =
-    isCmdMode &&
-    (isUnkeybindCmd ||
-      cmdQuery === 'keybind' ||
-      cmdQuery === 'kb' ||
-      /^(?:keybind|kb)\s/i.test(trimmedCmd));
+  const isUnkeybindCmd = isCmdMode && /^(?:unkeybind|ukb)\s/i.test(trimmedCmd);
+  const isKeyCmd = isCmdMode && (isUnkeybindCmd || /^(?:keybind|kb)\s/i.test(trimmedCmd));
   const isMetaCmd = isCmdMode && (cmdQuery === 'meta' || /^meta\s/i.test(trimmedCmd));
   const keyRest = isKeyCmd
     ? trimmedCmd.replace(/^(?:keybind|kb|unkeybind|ukb)\s*/i, '')
