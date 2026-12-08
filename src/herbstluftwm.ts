@@ -1,7 +1,7 @@
-import { getActiveContextWindow, switchTabInActiveFrame } from './actions';
+import { destroyActiveFrame, getActiveContextWindow, switchTabInActiveFrame } from './actions';
 import { CONFIG } from './config';
 import { notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
-import { applyLayout, parkWindow, unparkWindow } from './layout';
+import { applyLayout, cancelPendingFocusAssert, focusWindowReliably, parkWindow, unparkWindow } from './layout';
 import {
   STATE,
   createFrameNode,
@@ -30,7 +30,7 @@ import {
   getWindowShortName,
   registerWindow,
 } from './windows';
-import type { CardinalDirection, FrameLayoutAlgorithm, FrameNode, SplitNode } from './types/wm';
+import type { CardinalDirection, FrameLayoutAlgorithm, FrameNode, LayoutNode, SplitNode } from './types/wm';
 
 const HLWM_LAYOUT_CYCLE: FrameLayoutAlgorithm[] = ['vertical', 'horizontal', 'max', 'grid'];
 
@@ -1267,4 +1267,389 @@ export function hlwmToggleWorkspaceZoom(): void {
   if (STATE.windows[activeHash]) STATE.windows[activeHash].lastAppliedRect = null;
   applyLayout(ctx.screen, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
   notifyToast(`⤢ Zoom ON: ${getWindowShortName(activeHash).slice(0, 22)}`, 1.1);
+}
+
+/**
+ * herbstluftwm `close_or_remove`: closes the focused window, or removes the active frame if empty.
+ */
+export function hlwmCloseOrRemove(): void {
+  const focusedFloat = getFocusedFloatingWindow();
+  if (focusedFloat) {
+    try {
+      focusedFloat.win.close();
+    } catch (e) {}
+    return;
+  }
+
+  const ctx = getActiveTreeContext();
+  const frame = findFrameById(ctx.root, ctx.activeFrameId);
+  if (frame) {
+    frame.tabs = frame.tabs.filter((h) => Boolean(STATE.windows[h] && STATE.windows[h].win));
+  }
+  if (!frame || frame.tabs.length === 0) {
+    destroyActiveFrame();
+    return;
+  }
+  const w = getActiveContextWindow();
+  if (w) {
+    try {
+      w.close();
+    } catch (e) {}
+  }
+}
+
+/**
+ * herbstluftwm `close_and_remove`: closes the focused window and removes its frame if it was the last window.
+ */
+export function hlwmCloseAndRemove(): void {
+  const focusedFloat = getFocusedFloatingWindow();
+  if (focusedFloat) {
+    try {
+      focusedFloat.win.close();
+    } catch (e) {}
+    return;
+  }
+
+  const ctx = getActiveTreeContext();
+  const frame = findFrameById(ctx.root, ctx.activeFrameId);
+  if (frame) {
+    frame.tabs = frame.tabs.filter((h) => Boolean(STATE.windows[h] && STATE.windows[h].win));
+  }
+  if (!frame || frame.tabs.length === 0) {
+    destroyActiveFrame();
+    return;
+  }
+
+  const wasLastInFrame = frame.tabs.length === 1;
+  const hasParent = Boolean(findParentOfNode(ctx.root, frame.id, null));
+  const w = getActiveContextWindow();
+  const h = w ? registerWindow(w) : null;
+  if (w) {
+    try {
+      w.close();
+    } catch (e) {}
+  }
+  if (wasLastInFrame && hasParent) {
+    if (h) detachWindowEverywhere(h);
+    destroyActiveFrame();
+  }
+}
+
+/**
+ * herbstluftwm `rotate`: rotates the active workspace (or Scratchpad) split tree 90° clockwise.
+ * - Vertical split (Left | Right) -> Horizontal split (Top / Bottom), keeping (first, second)
+ * - Horizontal split (Top / Bottom) -> Vertical split (Left | Right), swapping (second, first) & 1 - ratio
+ */
+function rotateLayoutTreeClockwise(node: LayoutNode): void {
+  if (node.type !== 'split') return;
+  rotateLayoutTreeClockwise(node.first);
+  rotateLayoutTreeClockwise(node.second);
+  if (node.dir === 'v') {
+    node.dir = 'h';
+  } else {
+    node.dir = 'v';
+    const tmp = node.first;
+    node.first = node.second;
+    node.second = tmp;
+    node.ratio = Math.min(0.9, Math.max(0.1, Number((1 - (node.ratio || 0.5)).toFixed(4))));
+  }
+}
+
+export function hlwmRotateTree(): void {
+  const ctx = getActiveTreeContext();
+  if (ctx.root.type !== 'split') {
+    notifyToast('Nothing to rotate (single frame)', 1.1);
+    return;
+  }
+  rotateLayoutTreeClockwise(ctx.root);
+  for (const f of getLeafFrames(ctx.root)) {
+    for (const h of f.tabs) {
+      if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+    }
+  }
+  applyLayout(ctx.screen, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+  notifyToast('↻ Rotated split tree 90° CW', 1.0);
+}
+
+/**
+ * herbstluftwm `floating_focused toggle`: switches focus between the floating layer
+ * (STATE.floating windows in the current workspace) and the tiled layer.
+ */
+export function hlwmToggleFloatingFocused(): void {
+  const ctx = getActiveTreeContext();
+  const targetScreenId = ctx.screenState.screenId;
+  const targetWsIndex = ctx.workspace ? ctx.workspace.index : ctx.screenState.activeWsIndex;
+
+  const floatingHashes: number[] = [];
+  for (const h of STATE.floating) {
+    const meta = STATE.windows[h];
+    if (!meta || !meta.win || STATE.parked.has(h)) continue;
+    const lp = meta.lastPlacement;
+    if (lp) {
+      if (lp.screenId && lp.screenId !== targetScreenId) continue;
+      if (ctx.isScratchpad ? !lp.isScratchpad : lp.isScratchpad || lp.wsIndex !== targetWsIndex) {
+        continue;
+      }
+    }
+    floatingHashes.push(h);
+  }
+
+  let focusedHash: number | null = null;
+  try {
+    const fw = Window.focused();
+    if (fw) focusedHash = registerWindow(fw);
+  } catch (e) {}
+
+  const isCurrentlyFloating = focusedHash !== null && floatingHashes.includes(focusedHash);
+
+  if (isCurrentlyFloating) {
+    // Jump from floating layer -> active tiled frame
+    const activeFrame =
+      findFrameById(ctx.root, ctx.activeFrameId) ||
+      getLeafFrames(ctx.root).find((f) => f.tabs.length > 0) ||
+      null;
+    if (!activeFrame || activeFrame.tabs.length === 0) {
+      notifyToast('No tiled windows in current workspace', 1.2);
+      return;
+    }
+    normalizeFrameTabsAndScroll(activeFrame);
+    const targetHash = activeFrame.tabs[activeFrame.activeTab];
+    const targetMeta = STATE.windows[targetHash];
+    if (!targetMeta || !targetMeta.win) return;
+    ctx.activeFrameId = activeFrame.id;
+    recordWindowFocus(targetHash);
+    cancelPendingFocusAssert();
+    setEventGuard(220);
+    focusWindowReliably(targetMeta.win);
+    renderPersistentHUD(ctx.screen);
+    renderFrameTabBars(ctx.screen);
+    notifyToast(`Tiled layer: ${getWindowShortName(targetHash).slice(0, 20)}`, 1.0);
+  } else {
+    // Jump from tiled layer -> most recently focused floating window in this workspace
+    if (floatingHashes.length === 0) {
+      notifyToast('No floating windows in current workspace', 1.2);
+      return;
+    }
+    const targetHash =
+      STATE.focusHistory.find((h) => floatingHashes.includes(h)) || floatingHashes[0];
+    const targetMeta = STATE.windows[targetHash];
+    if (!targetMeta || !targetMeta.win) return;
+    recordWindowFocus(targetHash);
+    cancelPendingFocusAssert();
+    setEventGuard(220);
+    focusWindowReliably(targetMeta.win);
+    renderPersistentHUD(ctx.screen);
+    renderFrameTabBars(ctx.screen);
+    notifyToast(`Floating layer: ${getWindowShortName(targetHash).slice(0, 20)}`, 1.0);
+  }
+}
+
+/**
+ * FIFO Unminimize (`jumpto longest-minimized`):
+ * Restores the OLDEST minimized window on the current workspace/Scratchpad.
+ */
+export function hlwmUnminimizeFifo(): void {
+  const ctx = getActiveTreeContext();
+  const sid = ctx.screenState.screenId;
+  const curWsIdx = ctx.workspace ? ctx.workspace.index : ctx.screenState.activeWsIndex;
+
+  for (let i = 0; i < STATE.minimized.length; i++) {
+    const entry = STATE.minimized[i];
+    if (entry.screenId !== sid) continue;
+    if (ctx.isScratchpad ? !entry.isScratchpad : entry.isScratchpad || entry.wsIndex !== curWsIdx) {
+      continue;
+    }
+    const meta = STATE.windows[entry.hash];
+    if (!meta || !meta.win) {
+      STATE.minimized.splice(i, 1);
+      i--;
+      continue;
+    }
+    if (unminimizeWindowByHash(entry.hash)) {
+      notifyToast(`⊞ Restored (FIFO): ${getWindowShortName(entry.hash).slice(0, 20)}`, 1.1);
+      return;
+    }
+  }
+
+  notifyToast('No minimized windows in current workspace', 1.3);
+}
+
+/**
+ * Escalate Close -> Force-Kill on 3rd press (`closeorkill.sh`):
+ * Presses 1-2 within 3s send polite close(); press 3 force-terminates the app.
+ */
+let lastCloseAttempt: { hash: number; count: number; at: number } | null = null;
+
+export function hlwmCloseOrKill(): void {
+  const w = getActiveContextWindow();
+  if (!w) return;
+  const h = registerWindow(w);
+  const now = nowMs();
+
+  if (h && lastCloseAttempt && lastCloseAttempt.hash === h && now - lastCloseAttempt.at < 3000) {
+    lastCloseAttempt.count += 1;
+    lastCloseAttempt.at = now;
+  } else {
+    lastCloseAttempt = { hash: h || 0, count: 1, at: now };
+  }
+
+  if (lastCloseAttempt.count >= 3) {
+    lastCloseAttempt = null;
+    try {
+      const app = w.app();
+      if (app) {
+        const name = app.name() || 'App';
+        app.terminate({ force: true });
+        notifyToast(`☠ Force-killed ${name}`, 1.4);
+        return;
+      }
+    } catch (e) {}
+  }
+
+  try {
+    w.close();
+  } catch (e) {}
+  if (lastCloseAttempt && lastCloseAttempt.count === 2) {
+    notifyToast('Press again to force-kill app', 1.2);
+  }
+}
+
+/**
+ * Focus / Zen Mode toggle: hides HUD, tab bars, and sets gap=0; restores prior values on 2nd press.
+ */
+let savedZenState: { hudVisible: boolean; showFrameTabBars: boolean; gap: number } | null = null;
+
+export function hlwmToggleZenMode(): void {
+  const scr = currentScreen();
+  if (savedZenState) {
+    STATE.hudVisible = savedZenState.hudVisible;
+    CONFIG.SHOW_FRAME_TAB_BARS = savedZenState.showFrameTabBars;
+    CONFIG.GAP = savedZenState.gap;
+    savedZenState = null;
+    if (scr) {
+      applyLayout(scr, { forceResize: true, raiseAll: false, raiseActive: true, focusActive: false });
+      renderPersistentHUD(scr);
+      renderFrameTabBars(scr);
+    }
+    notifyToast('Zen Mode OFF (HUD, tab bars & gaps restored)', 1.2);
+  } else {
+    savedZenState = {
+      hudVisible: STATE.hudVisible,
+      showFrameTabBars: CONFIG.SHOW_FRAME_TAB_BARS,
+      gap: CONFIG.GAP,
+    };
+    STATE.hudVisible = false;
+    CONFIG.SHOW_FRAME_TAB_BARS = false;
+    CONFIG.GAP = 0;
+    if (scr) {
+      applyLayout(scr, { forceResize: true, raiseAll: false, raiseActive: true, focusActive: false });
+      renderPersistentHUD(scr);
+      renderFrameTabBars(scr);
+    }
+    notifyToast('Zen Mode ON (distraction-free)', 1.2);
+  }
+}
+
+/**
+ * Grid Exposé (`maximize.sh grid`): temporarily collapses the active workspace into a single
+ * `grid` frame showing all windows side-by-side; toggles back to the exact saved split tree
+ * while keeping whichever window you focused active.
+ */
+interface ExposeSnapshot {
+  root: LayoutNode;
+  activeFrameId: string;
+  floating: boolean;
+  zoomed: boolean;
+}
+const exposeSnapshots = new Map<string, ExposeSnapshot>();
+
+export function hlwmToggleExpose(): void {
+  const ctx = getActiveTreeContext();
+  if (ctx.isScratchpad || !ctx.workspace) {
+    notifyToast('Exposé works on workspaces', 1.2);
+    return;
+  }
+  const ws = ctx.workspace;
+  const key = `${ctx.screenState.screenId}:${ws.index}`;
+  const existing = exposeSnapshots.get(key);
+
+  if (existing) {
+    // Capture currently focused window before restoring original split tree
+    let chosenHash: number | null = null;
+    try {
+      const fw = Window.focused();
+      if (fw) chosenHash = registerWindow(fw);
+    } catch (e) {}
+
+    exposeSnapshots.delete(key);
+    ws.root = existing.root;
+    ws.activeFrameId = existing.activeFrameId;
+    ws.floating = existing.floating;
+    ws.zoomed = existing.zoomed;
+
+    // Ensure any windows still open are present and focus the chosen window's frame/tab
+    const leaves = getLeafFrames(ws.root);
+    for (const f of leaves) {
+      f.tabs = f.tabs.filter((h) => Boolean(STATE.windows[h] && STATE.windows[h].win));
+      for (const h of f.tabs) {
+        if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+      }
+      if (chosenHash !== null) {
+        const idx = f.tabs.indexOf(chosenHash);
+        if (idx >= 0) {
+          ws.activeFrameId = f.id;
+          f.activeTab = idx;
+          normalizeFrameTabsAndScroll(f);
+        }
+      }
+    }
+
+    applyLayout(ctx.screen, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+    notifyToast(`Exposé OFF: ${ws.name}`, 1.1);
+    return;
+  }
+
+  const allHashes: number[] = [];
+  for (const f of getLeafFrames(ws.root)) {
+    for (const h of f.tabs) {
+      if (STATE.windows[h]?.win && !allHashes.includes(h)) allHashes.push(h);
+    }
+  }
+  if (allHashes.length <= 1) {
+    notifyToast('Need 2+ windows in workspace for Exposé', 1.2);
+    return;
+  }
+
+  let focusedHash: number | null = null;
+  try {
+    const fw = Window.focused();
+    if (fw) focusedHash = registerWindow(fw);
+  } catch (e) {}
+
+  exposeSnapshots.set(key, {
+    root: ws.root,
+    activeFrameId: ws.activeFrameId,
+    floating: Boolean(ws.floating),
+    zoomed: Boolean(ws.zoomed),
+  });
+
+  const gridFrame = createFrameNode('F');
+  gridFrame.layout = 'grid';
+  gridFrame.tabs = allHashes;
+  if (focusedHash !== null) {
+    const idx = allHashes.indexOf(focusedHash);
+    if (idx >= 0) gridFrame.activeTab = idx;
+  }
+  normalizeFrameTabsAndScroll(gridFrame);
+
+  ws.root = gridFrame;
+  ws.activeFrameId = gridFrame.id;
+  ws.floating = false;
+  ws.zoomed = false;
+  for (const h of allHashes) {
+    if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+  }
+
+  applyLayout(ctx.screen, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+  notifyToast(`Exposé ON: ${allHashes.length} windows in grid`, 1.2);
 }

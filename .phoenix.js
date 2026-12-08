@@ -5212,6 +5212,321 @@
     applyLayout(ctx.screen, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
     notifyToast(`⤢ Zoom ON: ${getWindowShortName(activeHash).slice(0, 22)}`, 1.1);
   }
+  function hlwmCloseOrRemove() {
+    const focusedFloat = getFocusedFloatingWindow();
+    if (focusedFloat) {
+      try {
+        focusedFloat.win.close();
+      } catch (e) {
+      }
+      return;
+    }
+    const ctx = getActiveTreeContext();
+    const frame = findFrameById(ctx.root, ctx.activeFrameId);
+    if (frame) {
+      frame.tabs = frame.tabs.filter((h) => Boolean(STATE.windows[h] && STATE.windows[h].win));
+    }
+    if (!frame || frame.tabs.length === 0) {
+      destroyActiveFrame();
+      return;
+    }
+    const w = getActiveContextWindow();
+    if (w) {
+      try {
+        w.close();
+      } catch (e) {
+      }
+    }
+  }
+  function hlwmCloseAndRemove() {
+    const focusedFloat = getFocusedFloatingWindow();
+    if (focusedFloat) {
+      try {
+        focusedFloat.win.close();
+      } catch (e) {
+      }
+      return;
+    }
+    const ctx = getActiveTreeContext();
+    const frame = findFrameById(ctx.root, ctx.activeFrameId);
+    if (frame) {
+      frame.tabs = frame.tabs.filter((h2) => Boolean(STATE.windows[h2] && STATE.windows[h2].win));
+    }
+    if (!frame || frame.tabs.length === 0) {
+      destroyActiveFrame();
+      return;
+    }
+    const wasLastInFrame = frame.tabs.length === 1;
+    const hasParent = Boolean(findParentOfNode(ctx.root, frame.id, null));
+    const w = getActiveContextWindow();
+    const h = w ? registerWindow(w) : null;
+    if (w) {
+      try {
+        w.close();
+      } catch (e) {
+      }
+    }
+    if (wasLastInFrame && hasParent) {
+      if (h) detachWindowEverywhere(h);
+      destroyActiveFrame();
+    }
+  }
+  function rotateLayoutTreeClockwise(node) {
+    if (node.type !== "split") return;
+    rotateLayoutTreeClockwise(node.first);
+    rotateLayoutTreeClockwise(node.second);
+    if (node.dir === "v") {
+      node.dir = "h";
+    } else {
+      node.dir = "v";
+      const tmp = node.first;
+      node.first = node.second;
+      node.second = tmp;
+      node.ratio = Math.min(0.9, Math.max(0.1, Number((1 - (node.ratio || 0.5)).toFixed(4))));
+    }
+  }
+  function hlwmRotateTree() {
+    const ctx = getActiveTreeContext();
+    if (ctx.root.type !== "split") {
+      notifyToast("Nothing to rotate (single frame)", 1.1);
+      return;
+    }
+    rotateLayoutTreeClockwise(ctx.root);
+    for (const f of getLeafFrames(ctx.root)) {
+      for (const h of f.tabs) {
+        if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+      }
+    }
+    applyLayout(ctx.screen, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+    notifyToast("↻ Rotated split tree 90° CW", 1);
+  }
+  function hlwmToggleFloatingFocused() {
+    const ctx = getActiveTreeContext();
+    const targetScreenId = ctx.screenState.screenId;
+    const targetWsIndex = ctx.workspace ? ctx.workspace.index : ctx.screenState.activeWsIndex;
+    const floatingHashes = [];
+    for (const h of STATE.floating) {
+      const meta = STATE.windows[h];
+      if (!meta || !meta.win || STATE.parked.has(h)) continue;
+      const lp = meta.lastPlacement;
+      if (lp) {
+        if (lp.screenId && lp.screenId !== targetScreenId) continue;
+        if (ctx.isScratchpad ? !lp.isScratchpad : lp.isScratchpad || lp.wsIndex !== targetWsIndex) {
+          continue;
+        }
+      }
+      floatingHashes.push(h);
+    }
+    let focusedHash = null;
+    try {
+      const fw = Window.focused();
+      if (fw) focusedHash = registerWindow(fw);
+    } catch (e) {
+    }
+    const isCurrentlyFloating = focusedHash !== null && floatingHashes.includes(focusedHash);
+    if (isCurrentlyFloating) {
+      const activeFrame = findFrameById(ctx.root, ctx.activeFrameId) || getLeafFrames(ctx.root).find((f) => f.tabs.length > 0) || null;
+      if (!activeFrame || activeFrame.tabs.length === 0) {
+        notifyToast("No tiled windows in current workspace", 1.2);
+        return;
+      }
+      normalizeFrameTabsAndScroll(activeFrame);
+      const targetHash = activeFrame.tabs[activeFrame.activeTab];
+      const targetMeta = STATE.windows[targetHash];
+      if (!targetMeta || !targetMeta.win) return;
+      ctx.activeFrameId = activeFrame.id;
+      recordWindowFocus(targetHash);
+      cancelPendingFocusAssert();
+      setEventGuard(220);
+      focusWindowReliably(targetMeta.win);
+      renderPersistentHUD(ctx.screen);
+      renderFrameTabBars(ctx.screen);
+      notifyToast(`Tiled layer: ${getWindowShortName(targetHash).slice(0, 20)}`, 1);
+    } else {
+      if (floatingHashes.length === 0) {
+        notifyToast("No floating windows in current workspace", 1.2);
+        return;
+      }
+      const targetHash = STATE.focusHistory.find((h) => floatingHashes.includes(h)) || floatingHashes[0];
+      const targetMeta = STATE.windows[targetHash];
+      if (!targetMeta || !targetMeta.win) return;
+      recordWindowFocus(targetHash);
+      cancelPendingFocusAssert();
+      setEventGuard(220);
+      focusWindowReliably(targetMeta.win);
+      renderPersistentHUD(ctx.screen);
+      renderFrameTabBars(ctx.screen);
+      notifyToast(`Floating layer: ${getWindowShortName(targetHash).slice(0, 20)}`, 1);
+    }
+  }
+  function hlwmUnminimizeFifo() {
+    const ctx = getActiveTreeContext();
+    const sid = ctx.screenState.screenId;
+    const curWsIdx = ctx.workspace ? ctx.workspace.index : ctx.screenState.activeWsIndex;
+    for (let i = 0; i < STATE.minimized.length; i++) {
+      const entry = STATE.minimized[i];
+      if (entry.screenId !== sid) continue;
+      if (ctx.isScratchpad ? !entry.isScratchpad : entry.isScratchpad || entry.wsIndex !== curWsIdx) {
+        continue;
+      }
+      const meta = STATE.windows[entry.hash];
+      if (!meta || !meta.win) {
+        STATE.minimized.splice(i, 1);
+        i--;
+        continue;
+      }
+      if (unminimizeWindowByHash(entry.hash)) {
+        notifyToast(`⊞ Restored (FIFO): ${getWindowShortName(entry.hash).slice(0, 20)}`, 1.1);
+        return;
+      }
+    }
+    notifyToast("No minimized windows in current workspace", 1.3);
+  }
+  var lastCloseAttempt = null;
+  function hlwmCloseOrKill() {
+    const w = getActiveContextWindow();
+    if (!w) return;
+    const h = registerWindow(w);
+    const now = nowMs();
+    if (h && lastCloseAttempt && lastCloseAttempt.hash === h && now - lastCloseAttempt.at < 3e3) {
+      lastCloseAttempt.count += 1;
+      lastCloseAttempt.at = now;
+    } else {
+      lastCloseAttempt = { hash: h || 0, count: 1, at: now };
+    }
+    if (lastCloseAttempt.count >= 3) {
+      lastCloseAttempt = null;
+      try {
+        const app = w.app();
+        if (app) {
+          const name = app.name() || "App";
+          app.terminate({ force: true });
+          notifyToast(`☠ Force-killed ${name}`, 1.4);
+          return;
+        }
+      } catch (e) {
+      }
+    }
+    try {
+      w.close();
+    } catch (e) {
+    }
+    if (lastCloseAttempt && lastCloseAttempt.count === 2) {
+      notifyToast("Press again to force-kill app", 1.2);
+    }
+  }
+  var savedZenState = null;
+  function hlwmToggleZenMode() {
+    const scr = currentScreen();
+    if (savedZenState) {
+      STATE.hudVisible = savedZenState.hudVisible;
+      CONFIG.SHOW_FRAME_TAB_BARS = savedZenState.showFrameTabBars;
+      CONFIG.GAP = savedZenState.gap;
+      savedZenState = null;
+      if (scr) {
+        applyLayout(scr, { forceResize: true, raiseAll: false, raiseActive: true, focusActive: false });
+        renderPersistentHUD(scr);
+        renderFrameTabBars(scr);
+      }
+      notifyToast("Zen Mode OFF (HUD, tab bars & gaps restored)", 1.2);
+    } else {
+      savedZenState = {
+        hudVisible: STATE.hudVisible,
+        showFrameTabBars: CONFIG.SHOW_FRAME_TAB_BARS,
+        gap: CONFIG.GAP
+      };
+      STATE.hudVisible = false;
+      CONFIG.SHOW_FRAME_TAB_BARS = false;
+      CONFIG.GAP = 0;
+      if (scr) {
+        applyLayout(scr, { forceResize: true, raiseAll: false, raiseActive: true, focusActive: false });
+        renderPersistentHUD(scr);
+        renderFrameTabBars(scr);
+      }
+      notifyToast("Zen Mode ON (distraction-free)", 1.2);
+    }
+  }
+  var exposeSnapshots = /* @__PURE__ */ new Map();
+  function hlwmToggleExpose() {
+    const ctx = getActiveTreeContext();
+    if (ctx.isScratchpad || !ctx.workspace) {
+      notifyToast("Exposé works on workspaces", 1.2);
+      return;
+    }
+    const ws = ctx.workspace;
+    const key = `${ctx.screenState.screenId}:${ws.index}`;
+    const existing = exposeSnapshots.get(key);
+    if (existing) {
+      let chosenHash = null;
+      try {
+        const fw = Window.focused();
+        if (fw) chosenHash = registerWindow(fw);
+      } catch (e) {
+      }
+      exposeSnapshots.delete(key);
+      ws.root = existing.root;
+      ws.activeFrameId = existing.activeFrameId;
+      ws.floating = existing.floating;
+      ws.zoomed = existing.zoomed;
+      const leaves = getLeafFrames(ws.root);
+      for (const f of leaves) {
+        f.tabs = f.tabs.filter((h) => Boolean(STATE.windows[h] && STATE.windows[h].win));
+        for (const h of f.tabs) {
+          if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+        }
+        if (chosenHash !== null) {
+          const idx = f.tabs.indexOf(chosenHash);
+          if (idx >= 0) {
+            ws.activeFrameId = f.id;
+            f.activeTab = idx;
+            normalizeFrameTabsAndScroll(f);
+          }
+        }
+      }
+      applyLayout(ctx.screen, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+      notifyToast(`Exposé OFF: ${ws.name}`, 1.1);
+      return;
+    }
+    const allHashes = [];
+    for (const f of getLeafFrames(ws.root)) {
+      for (const h of f.tabs) {
+        if (STATE.windows[h]?.win && !allHashes.includes(h)) allHashes.push(h);
+      }
+    }
+    if (allHashes.length <= 1) {
+      notifyToast("Need 2+ windows in workspace for Exposé", 1.2);
+      return;
+    }
+    let focusedHash = null;
+    try {
+      const fw = Window.focused();
+      if (fw) focusedHash = registerWindow(fw);
+    } catch (e) {
+    }
+    exposeSnapshots.set(key, {
+      root: ws.root,
+      activeFrameId: ws.activeFrameId,
+      floating: Boolean(ws.floating),
+      zoomed: Boolean(ws.zoomed)
+    });
+    const gridFrame = createFrameNode("F");
+    gridFrame.layout = "grid";
+    gridFrame.tabs = allHashes;
+    if (focusedHash !== null) {
+      const idx = allHashes.indexOf(focusedHash);
+      if (idx >= 0) gridFrame.activeTab = idx;
+    }
+    normalizeFrameTabsAndScroll(gridFrame);
+    ws.root = gridFrame;
+    ws.activeFrameId = gridFrame.id;
+    ws.floating = false;
+    ws.zoomed = false;
+    for (const h of allHashes) {
+      if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+    }
+    applyLayout(ctx.screen, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+    notifyToast(`Exposé ON: ${allHashes.length} windows in grid`, 1.2);
+  }
 
   // src/userPrefs.ts
   var VALID_MODS = /* @__PURE__ */ new Set(["ctrl", "control", "alt", "option", "cmd", "command", "shift"]);
@@ -6379,6 +6694,60 @@
     applyLayout(targetScr, { forceResize: false, raiseActive: false, focusActive: false });
     notifyToast(`Cleared ${count} keybind${count === 1 ? "" : "s"} on ${vm.name}`, 1.3);
     return true;
+  }
+  function toggleVirtualDualHead() {
+    const scr = currentScreen();
+    const ss = getScreenState(scr);
+    if (!scr || !ss) return;
+    const existing = ss.virtualMonitors.find((v) => v.name === "DualHead");
+    if (existing && existing.visible) {
+      removeVirtualMonitor(existing, scr);
+      notifyToast("Dual-Head OFF (100% Physical)", 1.2);
+      return;
+    }
+    const vm = existing || createVirtualMonitor(void 0, "DualHead");
+    if (!vm) return;
+    vm.visible = true;
+    ss.monitorTree = {
+      id: nextNodeId("MS"),
+      type: "split",
+      dir: "v",
+      ratio: 0.5,
+      first: createMonitorLeaf(PHYSICAL_MONITOR_NODE_ID),
+      second: createMonitorLeaf(vm.id)
+    };
+    syncMonitorBoxesFromTree(ss);
+    ss.activeVirtualMonitorId = vm.id;
+    ss.lastVirtualMonitorId = vm.id;
+    applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+    const wsName = ss.workspaces[vm.wsIndex]?.name || `WS ${vm.wsIndex + 1}`;
+    notifyToast(`Dual-Head ON (50/50 | ${wsName})`, 1.3);
+  }
+  function toggleFloatMon() {
+    const scr = currentScreen();
+    const ss = getScreenState(scr);
+    if (!scr || !ss) return;
+    const existing = ss.virtualMonitors.find((v) => v.name === "FloatMon");
+    if (existing) {
+      if (existing.visible) {
+        hideVirtualMonitor(existing, scr);
+        notifyToast("FloatMon hidden", 1.1);
+      } else {
+        existing.visible = true;
+        focusVirtualMonitor(existing, scr);
+        notifyToast(`FloatMon shown (${ss.workspaces[existing.wsIndex]?.name || "WS"})`, 1.1);
+      }
+      return;
+    }
+    const vm = createVirtualMonitor(void 0, "FloatMon");
+    if (!vm) return;
+    vm.box = { x: 0, y: 0, w: 1, h: 1 };
+    vm.pinned = true;
+    vm.visible = true;
+    const ws = ss.workspaces[vm.wsIndex];
+    if (ws) ws.floating = true;
+    applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+    notifyToast(`FloatMon ON (sticky floating layer on ${ws ? ws.name : "WS"})`, 1.4);
   }
 
   // src/persistence.ts
@@ -10423,6 +10792,30 @@ ${pct}${padLine}`;
       resolve: () => () => destroyActiveFrame()
     },
     {
+      name: "close_or_remove",
+      defaultKeys: "none",
+      desc: "Close focused window, or remove active frame if empty",
+      resolve: () => () => hlwmCloseOrRemove()
+    },
+    {
+      name: "close_and_remove",
+      defaultKeys: "none",
+      desc: "Close focused window and remove its frame if it was the last window",
+      resolve: () => () => hlwmCloseAndRemove()
+    },
+    {
+      name: "close_or_kill",
+      defaultKeys: "none",
+      desc: "Polite close on presses 1-2; force-kill app on 3rd press within 3s",
+      resolve: () => () => hlwmCloseOrKill()
+    },
+    {
+      name: "rotate",
+      defaultKeys: "none",
+      desc: "Rotate workspace (or Scratchpad) split tree 90° clockwise",
+      resolve: () => () => hlwmRotateTree()
+    },
+    {
       name: "create_frame",
       defaultKeys: "none",
       fakeNotionKeys: "ALTMETA+X",
@@ -10472,6 +10865,36 @@ ${pct}${padLine}`;
       resolve: () => () => hlwmToggleWorkspaceFloating()
     },
     {
+      name: "floating_focused",
+      defaultKeys: "none",
+      desc: "Toggle focus between floating layer and tiled layer in current workspace",
+      resolve: () => () => hlwmToggleFloatingFocused()
+    },
+    {
+      name: "expose",
+      defaultKeys: "none",
+      desc: "Toggle Grid Exposé (collapse all WS windows into grid, pick one, restore tree)",
+      resolve: () => () => hlwmToggleExpose()
+    },
+    {
+      name: "zen",
+      defaultKeys: "none",
+      desc: "Toggle Focus/Zen mode (hides HUD, tab bars & sets gap=0; restores on exit)",
+      resolve: () => () => hlwmToggleZenMode()
+    },
+    {
+      name: "dualhead",
+      defaultKeys: "none",
+      desc: "Toggle 50/50 side-by-side Virtual Dual-Head (Physical | DualHead VM)",
+      resolve: () => () => toggleVirtualDualHead()
+    },
+    {
+      name: "floatmon",
+      defaultKeys: "none",
+      desc: "Toggle sticky global floating layer (pinned full-screen FloatMon VM)",
+      resolve: () => () => toggleFloatMon()
+    },
+    {
       name: "pseudotile",
       defaultKeys: "META+P",
       desc: "Toggle pseudotile (keep preferred size centered inside tile)",
@@ -10495,6 +10918,12 @@ ${pct}${padLine}`;
       defaultKeys: "CTRL+META+M",
       desc: "Restore most recently minimized window in current workspace (LIFO)",
       resolve: () => () => hlwmUnminimizeLastWindow()
+    },
+    {
+      name: "unminimize_fifo",
+      defaultKeys: "none",
+      desc: "Restore longest-minimized (oldest) window in current workspace (FIFO)",
+      resolve: () => () => hlwmUnminimizeFifo()
     },
     {
       name: "close",

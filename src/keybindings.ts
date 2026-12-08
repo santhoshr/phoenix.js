@@ -26,17 +26,25 @@ import {
   setMetaModifiers,
 } from './config';
 import {
+  hlwmCloseAndRemove,
+  hlwmCloseOrKill,
+  hlwmCloseOrRemove,
   hlwmCycleAllWindows,
   hlwmCycleLayout,
   hlwmFocusDirection,
   hlwmMinimizeFocusedWindow,
   hlwmMoveFocusedWindowToWorkspace,
   hlwmResizeDirection,
+  hlwmRotateTree,
   hlwmShiftDirection,
   hlwmSplitExplode,
+  hlwmToggleExpose,
+  hlwmToggleFloatingFocused,
   hlwmTogglePseudotile,
   hlwmToggleWorkspaceFloating,
   hlwmToggleWorkspaceZoom,
+  hlwmToggleZenMode,
+  hlwmUnminimizeFifo,
   hlwmUnminimizeLastWindow,
 } from './herbstluftwm';
 import { notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
@@ -87,7 +95,9 @@ import {
   canonicalKeySpec,
   cycleVirtualMonitorsOnScreen,
   parseVimKeySpec,
+  toggleFloatMon,
   toggleFocusBetweenPhysicalAndLastVM,
+  toggleVirtualDualHead,
   virtualizeOrDockCurrentWorkspace,
 } from './virtualMonitors';
 import {
@@ -722,6 +732,30 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     resolve: () => () => destroyActiveFrame(),
   },
   {
+    name: 'close_or_remove',
+    defaultKeys: 'none',
+    desc: 'Close focused window, or remove active frame if empty',
+    resolve: () => () => hlwmCloseOrRemove(),
+  },
+  {
+    name: 'close_and_remove',
+    defaultKeys: 'none',
+    desc: 'Close focused window and remove its frame if it was the last window',
+    resolve: () => () => hlwmCloseAndRemove(),
+  },
+  {
+    name: 'close_or_kill',
+    defaultKeys: 'none',
+    desc: 'Polite close on presses 1-2; force-kill app on 3rd press within 3s',
+    resolve: () => () => hlwmCloseOrKill(),
+  },
+  {
+    name: 'rotate',
+    defaultKeys: 'none',
+    desc: 'Rotate workspace (or Scratchpad) split tree 90° clockwise',
+    resolve: () => () => hlwmRotateTree(),
+  },
+  {
     name: 'create_frame',
     defaultKeys: 'none',
     fakeNotionKeys: 'ALTMETA+X',
@@ -771,6 +805,36 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     resolve: () => () => hlwmToggleWorkspaceFloating(),
   },
   {
+    name: 'floating_focused',
+    defaultKeys: 'none',
+    desc: 'Toggle focus between floating layer and tiled layer in current workspace',
+    resolve: () => () => hlwmToggleFloatingFocused(),
+  },
+  {
+    name: 'expose',
+    defaultKeys: 'none',
+    desc: 'Toggle Grid Exposé (collapse all WS windows into grid, pick one, restore tree)',
+    resolve: () => () => hlwmToggleExpose(),
+  },
+  {
+    name: 'zen',
+    defaultKeys: 'none',
+    desc: 'Toggle Focus/Zen mode (hides HUD, tab bars & sets gap=0; restores on exit)',
+    resolve: () => () => hlwmToggleZenMode(),
+  },
+  {
+    name: 'dualhead',
+    defaultKeys: 'none',
+    desc: 'Toggle 50/50 side-by-side Virtual Dual-Head (Physical | DualHead VM)',
+    resolve: () => () => toggleVirtualDualHead(),
+  },
+  {
+    name: 'floatmon',
+    defaultKeys: 'none',
+    desc: 'Toggle sticky global floating layer (pinned full-screen FloatMon VM)',
+    resolve: () => () => toggleFloatMon(),
+  },
+  {
     name: 'pseudotile',
     defaultKeys: 'META+P',
     desc: 'Toggle pseudotile (keep preferred size centered inside tile)',
@@ -794,6 +858,12 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     defaultKeys: 'CTRL+META+M',
     desc: 'Restore most recently minimized window in current workspace (LIFO)',
     resolve: () => () => hlwmUnminimizeLastWindow(),
+  },
+  {
+    name: 'unminimize_fifo',
+    defaultKeys: 'none',
+    desc: 'Restore longest-minimized (oldest) window in current workspace (FIFO)',
+    resolve: () => () => hlwmUnminimizeFifo(),
   },
   {
     name: 'close',

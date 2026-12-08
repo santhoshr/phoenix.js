@@ -1331,3 +1331,75 @@ export function clearVirtualMonitorKeybinds(
   notifyToast(`Cleared ${count} keybind${count === 1 ? '' : 's'} on ${vm.name}`, 1.3);
   return true;
 }
+
+/**
+ * One-key Virtual Dual-Head toggle (`toggledualhead.sh`):
+ * Splits the active screen 50% | 50% into Physical (left) and a docked `DualHead` VM (right),
+ * and toggles back to 100% Physical on the second press.
+ */
+export function toggleVirtualDualHead(): void {
+  const scr = currentScreen();
+  const ss = getScreenState(scr);
+  if (!scr || !ss) return;
+
+  const existing = ss.virtualMonitors.find((v) => v.name === 'DualHead');
+  if (existing && existing.visible) {
+    removeVirtualMonitor(existing, scr);
+    notifyToast('Dual-Head OFF (100% Physical)', 1.2);
+    return;
+  }
+
+  const vm = existing || createVirtualMonitor(undefined, 'DualHead');
+  if (!vm) return;
+  vm.visible = true;
+
+  // Dock Physical (50% left) | DualHead (50% right) in ss.monitorTree
+  ss.monitorTree = {
+    id: nextNodeId('MS'),
+    type: 'split',
+    dir: 'v',
+    ratio: 0.5,
+    first: createMonitorLeaf(PHYSICAL_MONITOR_NODE_ID),
+    second: createMonitorLeaf(vm.id),
+  };
+  syncMonitorBoxesFromTree(ss);
+  ss.activeVirtualMonitorId = vm.id;
+  ss.lastVirtualMonitorId = vm.id;
+  applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+  const wsName = ss.workspaces[vm.wsIndex]?.name || `WS ${vm.wsIndex + 1}`;
+  notifyToast(`Dual-Head ON (50/50 | ${wsName})`, 1.3);
+}
+
+/**
+ * Sticky Global Floating Layer (`floatmon.sh` / `toggle_single_float.sh`):
+ * Toggles a full-screen overlapping pinned floating VM (`FloatMon`) whose workspace is
+ * in `☁ FLOAT-WS` mode, keeping its floating windows visible across all workspace switches.
+ */
+export function toggleFloatMon(): void {
+  const scr = currentScreen();
+  const ss = getScreenState(scr);
+  if (!scr || !ss) return;
+
+  const existing = ss.virtualMonitors.find((v) => v.name === 'FloatMon');
+  if (existing) {
+    if (existing.visible) {
+      hideVirtualMonitor(existing, scr);
+      notifyToast('FloatMon hidden', 1.1);
+    } else {
+      existing.visible = true;
+      focusVirtualMonitor(existing, scr);
+      notifyToast(`FloatMon shown (${ss.workspaces[existing.wsIndex]?.name || 'WS'})`, 1.1);
+    }
+    return;
+  }
+
+  const vm = createVirtualMonitor(undefined, 'FloatMon');
+  if (!vm) return;
+  vm.box = { x: 0, y: 0, w: 1, h: 1 };
+  vm.pinned = true;
+  vm.visible = true;
+  const ws = ss.workspaces[vm.wsIndex];
+  if (ws) ws.floating = true;
+  applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+  notifyToast(`FloatMon ON (sticky floating layer on ${ws ? ws.name : 'WS'})`, 1.4);
+}
