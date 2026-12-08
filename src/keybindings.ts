@@ -129,6 +129,32 @@ interface ManagedBindingDef {
 let pendingDefaultBindings: ManagedBindingDef[] | null = null;
 let lastDefaultBindingsMap = new Map<string, ManagedBindingDef>();
 
+let lastExecutedAction: { label: string; run: () => void } | null = null;
+let isRepeatingAction = false;
+const NON_RECORDED_CALLBACKS = new WeakSet<() => void>();
+
+export function recordLastExecutedAction(label: string, run: () => void): void {
+  if (isRepeatingAction || NON_RECORDED_CALLBACKS.has(run)) return;
+  lastExecutedAction = { label, run };
+}
+
+export function repeatLastExecutedAction(): void {
+  if (!lastExecutedAction) {
+    notifyToast('No previous action to repeat', 1.2);
+    return;
+  }
+  isRepeatingAction = true;
+  try {
+    lastExecutedAction.run();
+  } finally {
+    isRepeatingAction = false;
+  }
+}
+NON_RECORDED_CALLBACKS.add(repeatLastExecutedAction);
+
+const openHelpHandler = (): void => showKeybindingsHelp();
+NON_RECORDED_CALLBACKS.add(openHelpHandler);
+
 /**
  * Registers a managed hotkey (buffered during registerModeKeybindings so user keyOverrides
  * for rebind/add/remove are applied cleanly before instantiating Carbon hotkeys).
@@ -312,7 +338,8 @@ function registerSharedKeybindings(): void {
   bindKey('g', CTRLMOD, () => querySendWindowToWorkspace());
   bindKey('k', CTRLALTMOD, () => queryBindWindowKeybind());
   bindKey('m', MOD, () => queryShellCommand());
-  bindKey('/', MOD, () => showKeybindingsHelp());
+  bindKey('/', MOD, openHelpHandler);
+  bindKey('.', ALTMOD, repeatLastExecutedAction);
   bindKey('u', ALTMOD, () => {
     STATE.hudVisible = !STATE.hudVisible;
     saveUserPrefs();
@@ -996,6 +1023,12 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     },
   },
   {
+    name: 'repeat_last',
+    defaultKeys: 'ALTMETA+.',
+    desc: 'Repeat the last executed WM action or <space> command',
+    resolve: () => repeatLastExecutedAction,
+  },
+  {
     name: 'pause',
     defaultKeys: 'META+F12',
     desc: 'Pause / Resume Window Management (keeps layout intact)',
@@ -1231,6 +1264,7 @@ export function registerModeKeybindings(): void {
   for (const def of effectiveMap.values()) {
     const kh = new Key(def.key, def.mods, () => {
       if (STATE.wmPaused || STATE.hotkeysPassthrough || STATE.promptModal || STATE.helpSearchModal) return;
+      recordLastExecutedAction(def.spec, def.callback);
       def.callback();
     });
     STATE.managedKeys.push(kh);
