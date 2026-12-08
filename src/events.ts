@@ -628,11 +628,23 @@ export function registerEvents(): void {
     }
 
     if (loc.type === 'scratchpad') {
+      const wasSpFocused = loc.screenState.scratchpad.focused;
       loc.screenState.scratchpad.focused = true;
       loc.screenState.scratchpad.activeFrameId = loc.frame.id;
       loc.frame.activeTab = loc.tabIndex;
       normalizeFrameTabsAndScroll(loc.frame);
       recordWindowFocus(h);
+      if (!wasSpFocused && loc.screenState.scratchpad.visible) {
+        const spFrames = getLeafFrames(loc.screenState.scratchpad.root);
+        const hasMultipleSpWindows =
+          spFrames.reduce((sum, f) => sum + f.tabs.length, 0) > 1;
+        if (hasMultipleSpWindows) {
+          const targetScr =
+            Screen.all().find((s) => s.identifier() === loc.screenState.screenId) || currentScreen();
+          applyLayout(targetScr, { forceResize: false, raiseActive: true, focusActive: true });
+          return;
+        }
+      }
     } else if (loc.type === 'workspace') {
       const prevVmId = loc.screenState.activeVirtualMonitorId;
       const prevSpFocused = loc.screenState.scratchpad.focused;

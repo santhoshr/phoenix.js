@@ -1227,7 +1227,8 @@
       }
     }
     if (sp.visible) {
-      lines.push("─── Scratchpad Splits ───");
+      const spFloatBadge = sp.floating ? " ☁ FLOAT" : "";
+      lines.push(`─── Scratchpad Splits${spFloatBadge} ───`);
       lines.push(formatTreeDiagram(sp.root, sp.focused ? sp.activeFrameId : null, ""));
     }
     if (STATE.lastNavLabel || STATE.lastActionLabel) {
@@ -1391,7 +1392,7 @@
         vmWs.zoomed
       );
     }
-    if (sp.visible) {
+    if (sp.visible && !sp.floating) {
       renderTreeBars(sp.root, sp.activeFrameId, boxToRect(svf, sp.box), spFocused, sp.zoomed);
     }
     hideAllPooledFrameBars(slotIdx);
@@ -3418,8 +3419,10 @@
       if (meta) meta.lastAppliedRect = null;
     }
     const curLoc = findWindowLocation(hash);
-    const isInFloatingWs = Boolean(curLoc && curLoc.type === "workspace" && curLoc.workspace.floating);
-    if (!wantFloating && (STATE.floating.has(hash) || isInFloatingWs)) {
+    const isInFloatingContainer = Boolean(
+      curLoc && curLoc.type === "workspace" && curLoc.workspace.floating || curLoc && curLoc.type === "scratchpad" && curLoc.screenState.scratchpad.floating
+    );
+    if (!wantFloating && (STATE.floating.has(hash) || isInFloatingContainer)) {
       const fallbackRect = meta?.floatRect || (() => {
         try {
           return win.frame();
@@ -3987,11 +3990,20 @@
         anyMovedOrUnparked = true;
       }
       if (isMultiTiled && (opts.focusActive || opts.bringToFront)) {
-        if (!activePidPre || meta.pid !== activePidPre) {
+        const samePid = Boolean(activePidPre && meta.pid === activePidPre);
+        if (!samePid) {
+          focusWindowReliably(meta.win);
+        } else {
+          let usesNativeTabs = false;
           try {
-            meta.win.focus();
-            meta.win.raise();
+            usesNativeTabs = appUsesNativeMacOSTabs(meta.win.app());
           } catch (e) {
+          }
+          if (!usesNativeTabs) {
+            try {
+              meta.win.raise();
+            } catch (e) {
+            }
           }
         }
       }
@@ -4287,12 +4299,18 @@
           );
         }
       }
-      if (!findNodeById(sp.root, sp.activeFrameId) && spFrames.length > 0) {
-        sp.activeFrameId = spFrames[0].id;
+      const armedSpFrameId = STATE.armedEmptyFrame ? STATE.armedEmptyFrame.frameId : null;
+      const curSpActiveFrame = findFrameById(sp.root, sp.activeFrameId);
+      if (!curSpActiveFrame && spFrames.length > 0) {
+        const firstNonEmpty = spFrames.find((f) => f.tabs.some((h) => Boolean(STATE.windows[h]?.win)));
+        sp.activeFrameId = (firstNonEmpty || spFrames[0]).id;
+      } else if (curSpActiveFrame && curSpActiveFrame.tabs.length === 0 && spHasWindow && armedSpFrameId !== curSpActiveFrame.id) {
+        const firstNonEmpty = spFrames.find((f) => f.tabs.some((h) => Boolean(STATE.windows[h]?.win)));
+        if (firstNonEmpty) sp.activeFrameId = firstNonEmpty.id;
       }
       if (sp.visible) {
         const spBounds = boxToRect(svf, sp.box);
-        const bringSpToFront = spFocused && Boolean(opts.focusActive) && spHasWindow;
+        const bringSpToFront = spFocused && spHasWindow && Boolean(opts.focusActive || opts.raiseActive || opts.raiseAll);
         const spZoomHandled = Boolean(sp.zoomed) && layoutZoomedContainer(
           sp.root,
           sp.activeFrameId,
@@ -4304,31 +4322,109 @@
         );
         if (!spZoomHandled) {
           if (sp.zoomed) sp.zoomed = false;
-          const spRects = computeFrameRects(sp.root, spBounds, CONFIG.GAP);
-          for (const f of spFrames) {
-            if (f.id === sp.activeFrameId) continue;
-            const effRect = getEffectiveFrameRect(f, spRects[f.id], spBounds, CONFIG.GAP);
-            applyFrameTabsGeometry(f, effRect, {
-              forceResize: opts.forceResize,
-              raiseActive: bringSpToFront,
-              bringToFront: bringSpToFront,
-              focusActive: false
-            });
-          }
-          const activeSpFrame = findFrameById(sp.root, sp.activeFrameId);
-          if (activeSpFrame) {
-            const effRect = getEffectiveFrameRect(activeSpFrame, spRects[activeSpFrame.id], spBounds, CONFIG.GAP);
-            applyFrameTabsGeometry(activeSpFrame, effRect, {
-              forceResize: opts.forceResize,
-              raiseActive: bringSpToFront || spFocused,
-              bringToFront: bringSpToFront,
-              focusActive: Boolean(opts.focusActive) && spFocused
-            });
+          if (sp.floating) {
+            const allSpHashes = [];
+            for (const f of spFrames) {
+              normalizeFrameTabsAndScroll(f);
+              for (const h of f.tabs) {
+                if (!allSpHashes.includes(h)) allSpHashes.push(h);
+              }
+            }
+            const activeSpFrame = findFrameById(sp.root, sp.activeFrameId);
+            const preferredSpHash = activeSpFrame && activeSpFrame.tabs.length > 0 ? activeSpFrame.tabs[activeSpFrame.activeTab] : allSpHashes[0] || null;
+            let fallbackIdx = 0;
+            for (const h of allSpHashes) {
+              if (h === preferredSpHash) continue;
+              const meta = STATE.windows[h];
+              if (!meta || !meta.win) continue;
+              const wasParked = unparkWindow(h);
+              if (!meta.floatRect || meta.floatRect.width < 100 || meta.floatRect.height < 60) {
+                const offset = fallbackIdx++ % 6 * 28;
+                const fw = Math.max(320, Math.round(spBounds.width * 0.72));
+                const fh = Math.max(220, Math.round(spBounds.height * 0.72));
+                meta.floatRect = {
+                  x: Math.round(spBounds.x + Math.min(spBounds.width - fw, 20 + offset)),
+                  y: Math.round(spBounds.y + Math.min(spBounds.height - fh, 20 + offset)),
+                  width: fw,
+                  height: fh
+                };
+              }
+              const targetRect = getWindowTargetRect(h, meta.floatRect);
+              if (wasParked || opts.forceResize || !meta.lastAppliedRect) {
+                applyWindowFrameIfNeeded(meta, targetRect, Boolean(opts.forceResize), wasParked);
+              }
+              if (bringSpToFront) {
+                focusWindowReliably(meta.win);
+              }
+            }
+            if (preferredSpHash !== null) {
+              const meta = STATE.windows[preferredSpHash];
+              if (meta && meta.win) {
+                const wasParked = unparkWindow(preferredSpHash);
+                if (!meta.floatRect || meta.floatRect.width < 100 || meta.floatRect.height < 60) {
+                  const fw = Math.max(320, Math.round(spBounds.width * 0.72));
+                  const fh = Math.max(220, Math.round(spBounds.height * 0.72));
+                  meta.floatRect = {
+                    x: Math.round(spBounds.x + (spBounds.width - fw) / 2),
+                    y: Math.round(spBounds.y + (spBounds.height - fh) / 2),
+                    width: fw,
+                    height: fh
+                  };
+                }
+                const targetRect = getWindowTargetRect(preferredSpHash, meta.floatRect);
+                if (wasParked || opts.forceResize || !meta.lastAppliedRect) {
+                  applyWindowFrameIfNeeded(meta, targetRect, Boolean(opts.forceResize), wasParked);
+                }
+                if (Boolean(opts.focusActive) && spFocused) {
+                  recordWindowFocus(preferredSpHash);
+                  focusWindowReliably(meta.win);
+                } else if (bringSpToFront || spFocused) {
+                  try {
+                    meta.win.raise();
+                  } catch (e) {
+                  }
+                }
+              }
+            }
+          } else {
+            const spRects = computeFrameRects(sp.root, spBounds, CONFIG.GAP);
+            for (const f of spFrames) {
+              if (f.id === sp.activeFrameId) continue;
+              const effRect = getEffectiveFrameRect(f, spRects[f.id], spBounds, CONFIG.GAP);
+              applyFrameTabsGeometry(f, effRect, {
+                forceResize: opts.forceResize,
+                raiseActive: bringSpToFront,
+                bringToFront: bringSpToFront,
+                focusActive: false
+              });
+            }
+            const activeSpFrame = findFrameById(sp.root, sp.activeFrameId);
+            if (activeSpFrame) {
+              const effRect = getEffectiveFrameRect(activeSpFrame, spRects[activeSpFrame.id], spBounds, CONFIG.GAP);
+              applyFrameTabsGeometry(activeSpFrame, effRect, {
+                forceResize: opts.forceResize,
+                raiseActive: bringSpToFront || spFocused,
+                bringToFront: bringSpToFront,
+                focusActive: Boolean(opts.focusActive) && spFocused
+              });
+            }
           }
         }
       } else {
         for (const f of spFrames) {
           for (const h of f.tabs) {
+            if (sp.floating && !STATE.parked.has(h)) {
+              const meta = STATE.windows[h];
+              if (meta && meta.win) {
+                try {
+                  const live = meta.win.frame();
+                  if (live && live.width >= 100 && live.height >= 60) {
+                    meta.floatRect = { ...live };
+                  }
+                } catch (e) {
+                }
+              }
+            }
             parkWindow(h, scr);
           }
         }
@@ -4372,7 +4468,10 @@
       if (opts.focusActive) {
         let finalFocusHash = null;
         if (spFocused) {
-          const spFrame = findFrameById(sp.root, sp.activeFrameId);
+          let spFrame = findFrameById(sp.root, sp.activeFrameId);
+          if (!spFrame || spFrame.tabs.length === 0) {
+            spFrame = spFrames.find((f) => f.tabs.some((h) => Boolean(STATE.windows[h]?.win))) || spFrame;
+          }
           if (spFrame && spFrame.tabs.length > 0) {
             normalizeFrameTabsAndScroll(spFrame);
             finalFocusHash = spFrame.tabs[spFrame.activeTab] || null;
@@ -4914,11 +5013,21 @@
         return;
       }
       if (loc.type === "scratchpad") {
+        const wasSpFocused = loc.screenState.scratchpad.focused;
         loc.screenState.scratchpad.focused = true;
         loc.screenState.scratchpad.activeFrameId = loc.frame.id;
         loc.frame.activeTab = loc.tabIndex;
         normalizeFrameTabsAndScroll(loc.frame);
         recordWindowFocus(h);
+        if (!wasSpFocused && loc.screenState.scratchpad.visible) {
+          const spFrames = getLeafFrames(loc.screenState.scratchpad.root);
+          const hasMultipleSpWindows = spFrames.reduce((sum, f) => sum + f.tabs.length, 0) > 1;
+          if (hasMultipleSpWindows) {
+            const targetScr = Screen.all().find((s) => s.identifier() === loc.screenState.screenId) || currentScreen();
+            applyLayout(targetScr, { forceResize: false, raiseActive: true, focusActive: true });
+            return;
+          }
+        }
       } else if (loc.type === "workspace") {
         const prevVmId = loc.screenState.activeVirtualMonitorId;
         const prevSpFocused = loc.screenState.scratchpad.focused;
@@ -5195,6 +5304,8 @@
         if (ctx.isScratchpad ? !lp.isScratchpad : lp.isScratchpad || lp.wsIndex !== targetWsIndex) {
           continue;
         }
+      } else if (ctx.isScratchpad) {
+        continue;
       }
       out.push(h);
     }
@@ -5202,7 +5313,7 @@
   }
   function cycleFrameFocus(delta) {
     const ctx = getActiveTreeContext();
-    if (!ctx.isScratchpad && ctx.workspace && ctx.workspace.floating) {
+    if (!ctx.isScratchpad && ctx.workspace && ctx.workspace.floating || ctx.isScratchpad && ctx.screenState.scratchpad.floating) {
       switchTabInActiveFrame(delta, true);
       return;
     }
@@ -5270,8 +5381,8 @@
   }
   function switchTabInActiveFrame(indexOrDelta, isRelative) {
     const ctx = getActiveTreeContext();
-    const isFloatingWs = !ctx.isScratchpad && Boolean(ctx.workspace && ctx.workspace.floating);
-    if (isFloatingWs && ctx.workspace) {
+    const isFloatingContainer = ctx.isScratchpad ? Boolean(ctx.screenState.scratchpad.floating) : Boolean(ctx.workspace && ctx.workspace.floating);
+    if (isFloatingContainer) {
       const entries = [];
       const seen = /* @__PURE__ */ new Set();
       for (const f of getLeafFrames(ctx.root)) {
@@ -5337,7 +5448,8 @@
         }
         focusWindowReliably(activeMeta2.win);
       }
-      if (ctx.workspace.zoomed) {
+      const isZoomedContainer = ctx.isScratchpad ? Boolean(ctx.screenState.scratchpad.zoomed) : Boolean(ctx.workspace && ctx.workspace.zoomed);
+      if (isZoomedContainer) {
         applyLayout(ctx.screen, { forceResize: true, raiseActive: true, focusActive: true });
       } else {
         renderPersistentHUD(ctx.screen);
@@ -5414,6 +5526,7 @@
     const activeHash = targetFrame.tabs[targetFrame.activeTab];
     const activeMeta = STATE.windows[activeHash];
     if (activeMeta && activeMeta.win) {
+      cancelPendingFocusAssert();
       recordWindowFocus(activeHash);
       setEventGuard(220);
       if (!STATE.floating.has(activeHash)) {
@@ -5867,6 +5980,45 @@
     const scr = currentScreen();
     const ss = getScreenState(scr);
     if (!scr || !ss) return;
+    if (ss.scratchpad.visible && ss.scratchpad.focused) {
+      const sp = ss.scratchpad;
+      const spFrames = getLeafFrames(sp.root);
+      if (sp.floating) {
+        for (const f of spFrames) {
+          for (const h of f.tabs) {
+            const meta = STATE.windows[h];
+            if (!meta || !meta.win) continue;
+            try {
+              const live = meta.win.frame();
+              if (live && live.width >= 100 && live.height >= 60) {
+                meta.floatRect = { ...live };
+              }
+            } catch (e) {
+            }
+            meta.lastAppliedRect = null;
+          }
+        }
+        sp.floating = false;
+        applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+        notifyToast("Scratchpad: Tiling mode", 1.2);
+      } else {
+        sp.floating = true;
+        for (const f of spFrames) {
+          for (const h of f.tabs) {
+            const meta = STATE.windows[h];
+            if (!meta) continue;
+            const ruleRect = resolveRuleFloatRectForHash(h, scr, meta.floatRect);
+            if (ruleRect) {
+              meta.floatRect = ruleRect;
+            }
+            meta.lastAppliedRect = null;
+          }
+        }
+        applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+        notifyToast("Scratchpad: Floating mode (☁ FLOAT-SP)", 1.2);
+      }
+      return;
+    }
     const ws = getActiveWorkspace(ss);
     const frames = getLeafFrames(ws.root);
     if (ws.floating) {
@@ -5912,8 +6064,23 @@
       if (!h) return null;
       const scr = fw.screen() || currentScreen();
       if (!scr) return null;
+      const ss = getScreenState(scr);
+      const spFocused = Boolean(ss && ss.scratchpad.visible && ss.scratchpad.focused);
       if (STATE.floating.has(h)) {
+        if (spFocused) {
+          const lp = STATE.windows[h]?.lastPlacement;
+          if (!lp || !lp.isScratchpad) return null;
+        }
         return { win: fw, hash: h, screen: scr };
+      }
+      if (spFocused) {
+        if (ss && ss.scratchpad.floating) {
+          const loc2 = findWindowLocation(h);
+          if (loc2 && loc2.type === "scratchpad") {
+            return { win: fw, hash: h, screen: scr };
+          }
+        }
+        return null;
       }
       const loc = findWindowLocation(h);
       if (loc && loc.type === "workspace" && loc.workspace.floating) {
@@ -5934,6 +6101,15 @@
     const ss = getScreenState(scr);
     if (ss) {
       const ws = getActiveWorkspace(ss);
+      if (ss.scratchpad.visible && ss.scratchpad.floating) {
+        for (const f of getLeafFrames(ss.scratchpad.root)) {
+          for (const h of f.tabs) {
+            if (STATE.windows[h] && STATE.windows[h].win) {
+              out.add(h);
+            }
+          }
+        }
+      }
       if (ws && ws.floating) {
         for (const f of getLeafFrames(ws.root)) {
           for (const h of f.tabs) {
@@ -6568,7 +6744,7 @@
     const wsIndex = loc && loc.type === "workspace" ? loc.workspace.index : ctx.workspace ? ctx.workspace.index : ctx.screenState.activeWsIndex;
     const frameId = loc && loc.type !== "floating" ? loc.frame.id : ctx.activeFrameId;
     const meta = STATE.windows[h];
-    if (meta && (wasFloating || ctx.workspace && ctx.workspace.floating)) {
+    if (meta && (wasFloating || ctx.isScratchpad && ctx.screenState.scratchpad.floating || ctx.workspace && ctx.workspace.floating)) {
       try {
         const live = win.frame();
         if (live && live.width >= 100 && live.height >= 60) {
@@ -6696,7 +6872,7 @@
       notifyToast("No active window to zoom", 1.1);
       return;
     }
-    if (!ctx.isScratchpad && ctx.workspace?.floating) {
+    if (!ctx.isScratchpad && ctx.workspace?.floating || ctx.isScratchpad && ctx.screenState.scratchpad.floating) {
       const meta = STATE.windows[activeHash];
       if (meta && meta.win && !STATE.parked.has(activeHash)) {
         try {
@@ -8962,6 +9138,7 @@
     }
     if (savedScreen.scratchpad) {
       const ssp = savedScreen.scratchpad;
+      ss.scratchpad.floating = Boolean(ssp.floating);
       if (ssp.box && typeof ssp.box === "object") {
         const w = Math.min(0.96, Math.max(0.3, Number(ssp.box.w) || 0.72));
         const h = Math.min(0.96, Math.max(0.3, Number(ssp.box.h) || 0.72));
@@ -9041,6 +9218,7 @@
         scratchpad: {
           box: { ...ss2.scratchpad.box },
           activeFrameId: ss2.scratchpad.activeFrameId,
+          floating: Boolean(ss2.scratchpad.floating),
           root: serializeLayoutNode(ss2.scratchpad.root)
         },
         virtualMonitors: savedVms,

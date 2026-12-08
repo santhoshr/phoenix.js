@@ -249,6 +249,46 @@ export function hlwmToggleWorkspaceFloating(): void {
   const ss = getScreenState(scr);
   if (!scr || !ss) return;
 
+  // If Scratchpad is open and focused, toggle Scratchpad's own floating layer!
+  if (ss.scratchpad.visible && ss.scratchpad.focused) {
+    const sp = ss.scratchpad;
+    const spFrames = getLeafFrames(sp.root);
+    if (sp.floating) {
+      for (const f of spFrames) {
+        for (const h of f.tabs) {
+          const meta = STATE.windows[h];
+          if (!meta || !meta.win) continue;
+          try {
+            const live = meta.win.frame();
+            if (live && live.width >= 100 && live.height >= 60) {
+              meta.floatRect = { ...live };
+            }
+          } catch (e) {}
+          meta.lastAppliedRect = null;
+        }
+      }
+      sp.floating = false;
+      applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+      notifyToast('Scratchpad: Tiling mode', 1.2);
+    } else {
+      sp.floating = true;
+      for (const f of spFrames) {
+        for (const h of f.tabs) {
+          const meta = STATE.windows[h];
+          if (!meta) continue;
+          const ruleRect = resolveRuleFloatRectForHash(h, scr, meta.floatRect);
+          if (ruleRect) {
+            meta.floatRect = ruleRect;
+          }
+          meta.lastAppliedRect = null;
+        }
+      }
+      applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+      notifyToast('Scratchpad: Floating mode (☁ FLOAT-SP)', 1.2);
+    }
+    return;
+  }
+
   const ws = getActiveWorkspace(ss);
   const frames = getLeafFrames(ws.root);
 
@@ -296,8 +336,24 @@ export function getFocusedFloatingWindow(): { win: Window; hash: number; screen:
     if (!h) return null;
     const scr = fw.screen() || currentScreen();
     if (!scr) return null;
+    const ss = getScreenState(scr);
+    const spFocused = Boolean(ss && ss.scratchpad.visible && ss.scratchpad.focused);
+
     if (STATE.floating.has(h)) {
+      if (spFocused) {
+        const lp = STATE.windows[h]?.lastPlacement;
+        if (!lp || !lp.isScratchpad) return null;
+      }
       return { win: fw, hash: h, screen: scr };
+    }
+    if (spFocused) {
+      if (ss && ss.scratchpad.floating) {
+        const loc = findWindowLocation(h);
+        if (loc && loc.type === 'scratchpad') {
+          return { win: fw, hash: h, screen: scr };
+        }
+      }
+      return null;
     }
     const loc = findWindowLocation(h);
     if (loc && loc.type === 'workspace' && loc.workspace.floating) {
@@ -319,6 +375,15 @@ function getAllFloatingHashesOnScreen(scr: Screen): number[] {
   const ss = getScreenState(scr);
   if (ss) {
     const ws = getActiveWorkspace(ss);
+    if (ss.scratchpad.visible && ss.scratchpad.floating) {
+      for (const f of getLeafFrames(ss.scratchpad.root)) {
+        for (const h of f.tabs) {
+          if (STATE.windows[h] && STATE.windows[h].win) {
+            out.add(h);
+          }
+        }
+      }
+    }
     if (ws && ws.floating) {
       for (const f of getLeafFrames(ws.root)) {
         for (const h of f.tabs) {
@@ -1091,7 +1156,12 @@ export function hlwmMinimizeFocusedWindow(): void {
 
   // Snapshot live floatRect before parking if floating or in a floating workspace
   const meta = STATE.windows[h];
-  if (meta && (wasFloating || (ctx.workspace && ctx.workspace.floating))) {
+  if (
+    meta &&
+    (wasFloating ||
+      (ctx.isScratchpad && ctx.screenState.scratchpad.floating) ||
+      (ctx.workspace && ctx.workspace.floating))
+  ) {
     try {
       const live = win.frame();
       if (live && live.width >= 100 && live.height >= 60) {
@@ -1262,8 +1332,11 @@ export function hlwmToggleWorkspaceZoom(): void {
     return;
   }
 
-  // If zooming in a floating workspace, snapshot live floatRect before zooming so unzoom restores it
-  if (!ctx.isScratchpad && ctx.workspace?.floating) {
+  // If zooming in a floating workspace or floating Scratchpad, snapshot live floatRect before zooming
+  if (
+    (!ctx.isScratchpad && ctx.workspace?.floating) ||
+    (ctx.isScratchpad && ctx.screenState.scratchpad.floating)
+  ) {
     const meta = STATE.windows[activeHash];
     if (meta && meta.win && !STATE.parked.has(activeHash)) {
       try {

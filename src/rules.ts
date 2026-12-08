@@ -1245,10 +1245,13 @@ function applyCombinedActionsToWindow(
     if (meta) meta.lastAppliedRect = null;
   }
 
-  // Also apply reactive float size/pos if window is already floating (e.g. via toggle or WS-float)
+  // Also apply reactive float size/pos if window is already floating (e.g. via toggle, WS-float, or SP-float)
   const curLoc = findWindowLocation(hash);
-  const isInFloatingWs = Boolean(curLoc && curLoc.type === 'workspace' && curLoc.workspace.floating);
-  if (!wantFloating && (STATE.floating.has(hash) || isInFloatingWs)) {
+  const isInFloatingContainer = Boolean(
+    (curLoc && curLoc.type === 'workspace' && curLoc.workspace.floating) ||
+      (curLoc && curLoc.type === 'scratchpad' && curLoc.screenState.scratchpad.floating)
+  );
+  if (!wantFloating && (STATE.floating.has(hash) || isInFloatingContainer)) {
     const fallbackRect = meta?.floatRect || (() => {
       try {
         return win.frame();

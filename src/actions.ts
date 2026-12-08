@@ -338,6 +338,8 @@ function getContextFloatingHashes(ctx: TreeContext): number[] {
       if (ctx.isScratchpad ? !lp.isScratchpad : lp.isScratchpad || lp.wsIndex !== targetWsIndex) {
         continue;
       }
+    } else if (ctx.isScratchpad) {
+      continue;
     }
     out.push(h);
   }
@@ -346,7 +348,10 @@ function getContextFloatingHashes(ctx: TreeContext): number[] {
 
 export function cycleFrameFocus(delta: number): void {
   const ctx = getActiveTreeContext();
-  if (!ctx.isScratchpad && ctx.workspace && ctx.workspace.floating) {
+  if (
+    (!ctx.isScratchpad && ctx.workspace && ctx.workspace.floating) ||
+    (ctx.isScratchpad && ctx.screenState.scratchpad.floating)
+  ) {
     switchTabInActiveFrame(delta, true);
     return;
   }
@@ -431,9 +436,11 @@ export function cycleFrameFocus(delta: number): void {
  */
 export function switchTabInActiveFrame(indexOrDelta: number, isRelative: boolean): void {
   const ctx = getActiveTreeContext();
-  const isFloatingWs = !ctx.isScratchpad && Boolean(ctx.workspace && ctx.workspace.floating);
+  const isFloatingContainer = ctx.isScratchpad
+    ? Boolean(ctx.screenState.scratchpad.floating)
+    : Boolean(ctx.workspace && ctx.workspace.floating);
 
-  if (isFloatingWs && ctx.workspace) {
+  if (isFloatingContainer) {
     // In a floating workspace (☁ FLOAT-WS / no tiling frames), cycle across all windows
     // in the workspace (both ws.root tabs and any STATE.floating windows) without resizing.
     type FloatWsEntry = { frame: FrameNode | null; tabIndex: number; hash: number };
@@ -505,7 +512,10 @@ export function switchTabInActiveFrame(indexOrDelta: number, isRelative: boolean
       focusWindowReliably(activeMeta.win);
     }
 
-    if (ctx.workspace.zoomed) {
+    const isZoomedContainer = ctx.isScratchpad
+      ? Boolean(ctx.screenState.scratchpad.zoomed)
+      : Boolean(ctx.workspace && ctx.workspace.zoomed);
+    if (isZoomedContainer) {
       applyLayout(ctx.screen, { forceResize: true, raiseActive: true, focusActive: true });
     } else {
       renderPersistentHUD(ctx.screen);
@@ -607,6 +617,7 @@ export function switchTabInActiveFrame(indexOrDelta: number, isRelative: boolean
   const activeHash = targetFrame.tabs[targetFrame.activeTab];
   const activeMeta = STATE.windows[activeHash];
   if (activeMeta && activeMeta.win) {
+    cancelPendingFocusAssert();
     recordWindowFocus(activeHash);
     setEventGuard(220);
     if (!STATE.floating.has(activeHash)) {

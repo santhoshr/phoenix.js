@@ -48,6 +48,7 @@ export interface ScratchpadState {
   root: LayoutNode;
   activeFrameId: string;
   box: ScratchpadBox;
+  floating?: boolean;
   zoomed?: boolean;
 }
 
@@ -325,6 +326,7 @@ export interface SavedWorkspace {
 export interface SavedScratchpad {
   activeFrameId: string;
   box: ScratchpadBox;
+  floating?: boolean;
   root: SavedLayoutNode | null;
 }
 

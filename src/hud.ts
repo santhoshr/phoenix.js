@@ -284,7 +284,8 @@ export function renderPersistentHUD(screen?: Screen): void {
   }
 
   if (sp.visible) {
-    lines.push('─── Scratchpad Splits ───');
+    const spFloatBadge = sp.floating ? ' ☁ FLOAT' : '';
+    lines.push(`─── Scratchpad Splits${spFloatBadge} ───`);
     lines.push(formatTreeDiagram(sp.root, sp.focused ? sp.activeFrameId : null, ''));
   }
 
@@ -478,8 +479,8 @@ export function renderFrameTabBars(screen?: Screen): void {
     );
   }
 
-  // 3. Scratchpad (if visible)
-  if (sp.visible) {
+  // 3. Scratchpad (if visible and not in floating mode)
+  if (sp.visible && !sp.floating) {
     renderTreeBars(sp.root, sp.activeFrameId, boxToRect(svf, sp.box), spFocused, sp.zoomed);
   }
 

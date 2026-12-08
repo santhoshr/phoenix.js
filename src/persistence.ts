@@ -320,6 +320,7 @@ export function applySavedLayoutToScreen(scr: Screen, savedScreen: SavedScreen):
   // 2. Rebuild scratchpad split tree and bounding box (preserving existing scratchpad windows in first split)
   if (savedScreen.scratchpad) {
     const ssp = savedScreen.scratchpad;
+    ss.scratchpad.floating = Boolean(ssp.floating);
     if (ssp.box && typeof ssp.box === 'object') {
       const w = Math.min(0.96, Math.max(0.3, Number(ssp.box.w) || 0.72));
       const h = Math.min(0.96, Math.max(0.3, Number(ssp.box.h) || 0.72));
@@ -415,6 +416,7 @@ export function saveCurrentLayout(): boolean {
       scratchpad: {
         box: { ...ss.scratchpad.box },
         activeFrameId: ss.scratchpad.activeFrameId,
+        floating: Boolean(ss.scratchpad.floating),
         root: serializeLayoutNode(ss.scratchpad.root),
       },
       virtualMonitors: savedVms,

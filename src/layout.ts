@@ -413,13 +413,22 @@ export function applyFrameTabsGeometry(
     }
     if (isMultiTiled && (opts.focusActive || opts.bringToFront)) {
       // On macOS, AXRaise alone does not bring another app's window above the active desktop window,
-      // while AXRaise/focus on a same-PID sibling tab in an NSWindowTabGroup flips the native tab!
-      // Only focus+raise windows from OTHER apps here, and ONLY when explicitly focusing/restacking this layer.
-      if (!activePidPre || meta.pid !== activePidPre) {
+      // so activate+focus+raise windows from other PIDs via focusWindowReliably.
+      // For same-PID windows, only skip focus() if the app uses native macOS tab groups (NSWindowTabGroup),
+      // and still raise() non-tab-group windows so multi-tiled same-app windows rise above lower layers.
+      const samePid = Boolean(activePidPre && meta.pid === activePidPre);
+      if (!samePid) {
+        focusWindowReliably(meta.win);
+      } else {
+        let usesNativeTabs = false;
         try {
-          meta.win.focus();
-          meta.win.raise();
+          usesNativeTabs = appUsesNativeMacOSTabs(meta.win.app());
         } catch (e) {}
+        if (!usesNativeTabs) {
+          try {
+            meta.win.raise();
+          } catch (e) {}
+        }
       }
     }
   }
@@ -794,13 +803,25 @@ export function applyLayout(screen?: Screen, options?: ApplyLayoutOptions): void
     }
 
     // 3. Layout or park Scratchpad splits
-    if (!findNodeById(sp.root, sp.activeFrameId) && spFrames.length > 0) {
-      sp.activeFrameId = spFrames[0].id;
+    const armedSpFrameId = STATE.armedEmptyFrame ? STATE.armedEmptyFrame.frameId : null;
+    const curSpActiveFrame = findFrameById(sp.root, sp.activeFrameId);
+    if (!curSpActiveFrame && spFrames.length > 0) {
+      const firstNonEmpty = spFrames.find((f) => f.tabs.some((h) => Boolean(STATE.windows[h]?.win)));
+      sp.activeFrameId = (firstNonEmpty || spFrames[0]).id;
+    } else if (
+      curSpActiveFrame &&
+      curSpActiveFrame.tabs.length === 0 &&
+      spHasWindow &&
+      armedSpFrameId !== curSpActiveFrame.id
+    ) {
+      const firstNonEmpty = spFrames.find((f) => f.tabs.some((h) => Boolean(STATE.windows[h]?.win)));
+      if (firstNonEmpty) sp.activeFrameId = firstNonEmpty.id;
     }
 
     if (sp.visible) {
       const spBounds = boxToRect(svf, sp.box);
-      const bringSpToFront = spFocused && Boolean(opts.focusActive) && spHasWindow;
+      const bringSpToFront =
+        spFocused && spHasWindow && Boolean(opts.focusActive || opts.raiseActive || opts.raiseAll);
       const spZoomHandled =
         Boolean(sp.zoomed) &&
         layoutZoomedContainer(
@@ -814,31 +835,111 @@ export function applyLayout(screen?: Screen, options?: ApplyLayoutOptions): void
         );
       if (!spZoomHandled) {
         if (sp.zoomed) sp.zoomed = false;
-        const spRects = computeFrameRects(sp.root, spBounds, CONFIG.GAP);
-        for (const f of spFrames) {
-          if (f.id === sp.activeFrameId) continue;
-          const effRect = getEffectiveFrameRect(f, spRects[f.id], spBounds, CONFIG.GAP);
-          applyFrameTabsGeometry(f, effRect, {
-            forceResize: opts.forceResize,
-            raiseActive: bringSpToFront,
-            bringToFront: bringSpToFront,
-            focusActive: false,
-          });
-        }
-        const activeSpFrame = findFrameById(sp.root, sp.activeFrameId);
-        if (activeSpFrame) {
-          const effRect = getEffectiveFrameRect(activeSpFrame, spRects[activeSpFrame.id], spBounds, CONFIG.GAP);
-          applyFrameTabsGeometry(activeSpFrame, effRect, {
-            forceResize: opts.forceResize,
-            raiseActive: bringSpToFront || spFocused,
-            bringToFront: bringSpToFront,
-            focusActive: Boolean(opts.focusActive) && spFocused,
-          });
+        if (sp.floating) {
+          // Floating Scratchpad (☁ FLOAT-SP): unpark & restore each window's independent floatRect
+          const allSpHashes: number[] = [];
+          for (const f of spFrames) {
+            normalizeFrameTabsAndScroll(f);
+            for (const h of f.tabs) {
+              if (!allSpHashes.includes(h)) allSpHashes.push(h);
+            }
+          }
+          const activeSpFrame = findFrameById(sp.root, sp.activeFrameId);
+          const preferredSpHash =
+            activeSpFrame && activeSpFrame.tabs.length > 0
+              ? activeSpFrame.tabs[activeSpFrame.activeTab]
+              : allSpHashes[0] || null;
+          let fallbackIdx = 0;
+          for (const h of allSpHashes) {
+            if (h === preferredSpHash) continue;
+            const meta = STATE.windows[h];
+            if (!meta || !meta.win) continue;
+            const wasParked = unparkWindow(h);
+            if (!meta.floatRect || meta.floatRect.width < 100 || meta.floatRect.height < 60) {
+              const offset = (fallbackIdx++ % 6) * 28;
+              const fw = Math.max(320, Math.round(spBounds.width * 0.72));
+              const fh = Math.max(220, Math.round(spBounds.height * 0.72));
+              meta.floatRect = {
+                x: Math.round(spBounds.x + Math.min(spBounds.width - fw, 20 + offset)),
+                y: Math.round(spBounds.y + Math.min(spBounds.height - fh, 20 + offset)),
+                width: fw,
+                height: fh,
+              };
+            }
+            const targetRect = getWindowTargetRect(h, meta.floatRect);
+            if (wasParked || opts.forceResize || !meta.lastAppliedRect) {
+              applyWindowFrameIfNeeded(meta, targetRect, Boolean(opts.forceResize), wasParked);
+            }
+            if (bringSpToFront) {
+              focusWindowReliably(meta.win);
+            }
+          }
+          if (preferredSpHash !== null) {
+            const meta = STATE.windows[preferredSpHash];
+            if (meta && meta.win) {
+              const wasParked = unparkWindow(preferredSpHash);
+              if (!meta.floatRect || meta.floatRect.width < 100 || meta.floatRect.height < 60) {
+                const fw = Math.max(320, Math.round(spBounds.width * 0.72));
+                const fh = Math.max(220, Math.round(spBounds.height * 0.72));
+                meta.floatRect = {
+                  x: Math.round(spBounds.x + (spBounds.width - fw) / 2),
+                  y: Math.round(spBounds.y + (spBounds.height - fh) / 2),
+                  width: fw,
+                  height: fh,
+                };
+              }
+              const targetRect = getWindowTargetRect(preferredSpHash, meta.floatRect);
+              if (wasParked || opts.forceResize || !meta.lastAppliedRect) {
+                applyWindowFrameIfNeeded(meta, targetRect, Boolean(opts.forceResize), wasParked);
+              }
+              if (Boolean(opts.focusActive) && spFocused) {
+                recordWindowFocus(preferredSpHash);
+                focusWindowReliably(meta.win);
+              } else if (bringSpToFront || spFocused) {
+                try {
+                  meta.win.raise();
+                } catch (e) {}
+              }
+            }
+          }
+        } else {
+          const spRects = computeFrameRects(sp.root, spBounds, CONFIG.GAP);
+          for (const f of spFrames) {
+            if (f.id === sp.activeFrameId) continue;
+            const effRect = getEffectiveFrameRect(f, spRects[f.id], spBounds, CONFIG.GAP);
+            applyFrameTabsGeometry(f, effRect, {
+              forceResize: opts.forceResize,
+              raiseActive: bringSpToFront,
+              bringToFront: bringSpToFront,
+              focusActive: false,
+            });
+          }
+          const activeSpFrame = findFrameById(sp.root, sp.activeFrameId);
+          if (activeSpFrame) {
+            const effRect = getEffectiveFrameRect(activeSpFrame, spRects[activeSpFrame.id], spBounds, CONFIG.GAP);
+            applyFrameTabsGeometry(activeSpFrame, effRect, {
+              forceResize: opts.forceResize,
+              raiseActive: bringSpToFront || spFocused,
+              bringToFront: bringSpToFront,
+              focusActive: Boolean(opts.focusActive) && spFocused,
+            });
+          }
         }
       }
     } else {
       for (const f of spFrames) {
         for (const h of f.tabs) {
+          if (sp.floating && !STATE.parked.has(h)) {
+            const meta = STATE.windows[h];
+            if (meta && meta.win) {
+              try {
+                const live = meta.win.frame();
+                if (live && live.width >= 100 && live.height >= 60) {
+                  meta.floatRect = { ...live };
+                }
+              } catch (e) {}
+            }
+          }
           parkWindow(h, scr);
         }
       }
@@ -892,7 +993,10 @@ export function applyLayout(screen?: Screen, options?: ApplyLayoutOptions): void
     if (opts.focusActive) {
       let finalFocusHash: number | null = null;
       if (spFocused) {
-        const spFrame = findFrameById(sp.root, sp.activeFrameId);
+        let spFrame = findFrameById(sp.root, sp.activeFrameId);
+        if (!spFrame || spFrame.tabs.length === 0) {
+          spFrame = spFrames.find((f) => f.tabs.some((h) => Boolean(STATE.windows[h]?.win))) || spFrame;
+        }
         if (spFrame && spFrame.tabs.length > 0) {
           normalizeFrameTabsAndScroll(spFrame);
           finalFocusHash = spFrame.tabs[spFrame.activeTab] || null;
