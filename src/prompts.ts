@@ -11,6 +11,7 @@ import {
   applyKeyOverrideCommand,
   applyMetaCommand,
   getActionDefaultKeys,
+  getActiveKeysForAction,
   getAdditionalKeysForAction,
   recordLastExecutedAction,
   registerAllKeybindings,
@@ -221,6 +222,16 @@ export function openInputPrompt(
   STATE.promptModal = m;
   activePromptKind = opts.kind || null;
   syncManagedHotkeysRegistration();
+
+  if (opts.doubleTapKeys && opts.onDoubleTap) {
+    const onDoubleTap = opts.onDoubleTap;
+    for (const dt of opts.doubleTapKeys) {
+      bindPromptTemp(dt.key, dt.mods, () => {
+        finish(false, '', 'cancel');
+        onDoubleTap();
+      });
+    }
+  }
 }
 
 function focusWindowByHash(h: number): boolean {
@@ -451,7 +462,12 @@ export function queryGoToWindow(): void {
       }
       notifyToast(`No window matching "${query}"`, 1.5);
     },
-    { allowEmptyCommit: true, kind: 'goto' }
+    {
+      allowEmptyCommit: true,
+      kind: 'goto',
+      doubleTapKeys: getActiveKeysForAction('goto', 'g', CONFIG.MOD),
+      onDoubleTap: () => switchToAnyLastWindow(),
+    }
   );
 }
 
@@ -1331,7 +1347,13 @@ export function queryWorkspace(): void {
 
     notifyToast(`No workspace or full-screen app matching "${val}"`, 1.5);
     },
-    { allowEmptyCommit: true, kind: 'workspace', renderSubPanel: buildWorkspaceMenuPanel }
+    {
+      allowEmptyCommit: true,
+      kind: 'workspace',
+      renderSubPanel: buildWorkspaceMenuPanel,
+      doubleTapKeys: getActiveKeysForAction('ws_menu', 'f9', CONFIG.MOD),
+      onDoubleTap: () => switchToPreviousWorkspaceOrFullScreen(),
+    }
   );
 }
 
@@ -1719,7 +1741,13 @@ export function queryVirtualMonitor(): void {
 
       notifyToast(`No Virtual Monitor or command matching "${val}"`, 1.5);
     },
-    { allowEmptyCommit: true, kind: 'vm', renderSubPanel: buildVirtualMonitorMenuPanel }
+    {
+      allowEmptyCommit: true,
+      kind: 'vm',
+      renderSubPanel: buildVirtualMonitorMenuPanel,
+      doubleTapKeys: getActiveKeysForAction('vm_menu', 'f8', CONFIG.MOD),
+      onDoubleTap: () => toggleFocusBetweenPhysicalAndLastVM(),
+    }
   );
 }
 

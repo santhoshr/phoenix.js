@@ -233,6 +233,8 @@ export interface InputPromptOptions {
   allowEmptyCommit?: boolean;
   kind?: string;
   renderSubPanel?: (query: string) => string;
+  doubleTapKeys?: Array<{ key: string; mods: ModifierKey[] }>;
+  onDoubleTap?: () => void;
 }
 
 export interface CycleTargetWorkspace {

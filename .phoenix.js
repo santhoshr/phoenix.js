@@ -7629,6 +7629,15 @@
     STATE.promptModal = m;
     activePromptKind = opts.kind || null;
     syncManagedHotkeysRegistration();
+    if (opts.doubleTapKeys && opts.onDoubleTap) {
+      const onDoubleTap = opts.onDoubleTap;
+      for (const dt of opts.doubleTapKeys) {
+        bindPromptTemp(dt.key, dt.mods, () => {
+          finish(false, "", "cancel");
+          onDoubleTap();
+        });
+      }
+    }
   }
   function focusWindowByHash(h) {
     const meta = STATE.windows[h];
@@ -7819,7 +7828,12 @@
         }
         notifyToast(`No window matching "${query}"`, 1.5);
       },
-      { allowEmptyCommit: true, kind: "goto" }
+      {
+        allowEmptyCommit: true,
+        kind: "goto",
+        doubleTapKeys: getActiveKeysForAction("goto", "g", CONFIG.MOD),
+        onDoubleTap: () => switchToAnyLastWindow()
+      }
     );
   }
   function queryPullWindowToActiveFrame() {
@@ -8511,7 +8525,13 @@
         }
         notifyToast(`No workspace or full-screen app matching "${val}"`, 1.5);
       },
-      { allowEmptyCommit: true, kind: "workspace", renderSubPanel: buildWorkspaceMenuPanel }
+      {
+        allowEmptyCommit: true,
+        kind: "workspace",
+        renderSubPanel: buildWorkspaceMenuPanel,
+        doubleTapKeys: getActiveKeysForAction("ws_menu", "f9", CONFIG.MOD),
+        onDoubleTap: () => switchToPreviousWorkspaceOrFullScreen()
+      }
     );
   }
   var VM_MENU_COMMANDS = [
@@ -8814,7 +8834,13 @@
         }
         notifyToast(`No Virtual Monitor or command matching "${val}"`, 1.5);
       },
-      { allowEmptyCommit: true, kind: "vm", renderSubPanel: buildVirtualMonitorMenuPanel }
+      {
+        allowEmptyCommit: true,
+        kind: "vm",
+        renderSubPanel: buildVirtualMonitorMenuPanel,
+        doubleTapKeys: getActiveKeysForAction("vm_menu", "f8", CONFIG.MOD),
+        onDoubleTap: () => toggleFocusBetweenPhysicalAndLastVM()
+      }
     );
   }
   function queryShellCommand() {
@@ -10292,6 +10318,35 @@ ${pct}${padLine}`;
   }
   function getActionDefaultKeys(act) {
     return STATE.fakeNotionWM && act.fakeNotionKeys !== void 0 ? act.fakeNotionKeys : act.defaultKeys;
+  }
+  function getActiveKeysForAction(actionName, defaultKey, defaultMods) {
+    const out = [];
+    const seen = /* @__PURE__ */ new Set();
+    const add = (key, mods) => {
+      const spec = canonicalKeySpec(key, mods);
+      if (!seen.has(spec)) {
+        seen.add(spec);
+        out.push({ key, mods: [...mods] });
+      }
+    };
+    const defSpec = canonicalKeySpec(defaultKey, defaultMods);
+    let defaultRemovedOrRebound = false;
+    for (const ov of STATE.keyOverrides) {
+      if (ov.op === "remove" && ov.fromSpec === defSpec) {
+        defaultRemovedOrRebound = true;
+      } else if (ov.op === "rebind" && ov.fromSpec === defSpec && ov.toKey && ov.toMods) {
+        defaultRemovedOrRebound = true;
+        add(ov.toKey, ov.toMods);
+      } else if (ov.op === "add" && ov.fromSpec === defSpec && ov.toKey && ov.toMods) {
+        add(ov.toKey, ov.toMods);
+      } else if (ov.op === "add" && ov.action === actionName && ov.toKey && ov.toMods) {
+        add(ov.toKey, ov.toMods);
+      }
+    }
+    if (!defaultRemovedOrRebound) {
+      add(defaultKey, defaultMods);
+    }
+    return out;
   }
   var CARDINAL_DIRS = /* @__PURE__ */ new Set(["left", "down", "up", "right"]);
   function resolveDirectionArg(arg) {

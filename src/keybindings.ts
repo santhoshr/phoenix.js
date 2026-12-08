@@ -606,6 +606,44 @@ export function getActionDefaultKeys(act: KeybindActionDef): string {
   return STATE.fakeNotionWM && act.fakeNotionKeys !== undefined ? act.fakeNotionKeys : act.defaultKeys;
 }
 
+/**
+ * Returns all keys currently bound to a given action name (default key unless removed/rebound,
+ * plus any additional `<space>kb` override keys pointing to that action).
+ */
+export function getActiveKeysForAction(
+  actionName: string,
+  defaultKey: string,
+  defaultMods: ModifierKey[]
+): Array<{ key: string; mods: ModifierKey[] }> {
+  const out: Array<{ key: string; mods: ModifierKey[] }> = [];
+  const seen = new Set<string>();
+  const add = (key: string, mods: ModifierKey[]) => {
+    const spec = canonicalKeySpec(key, mods);
+    if (!seen.has(spec)) {
+      seen.add(spec);
+      out.push({ key, mods: [...mods] });
+    }
+  };
+  const defSpec = canonicalKeySpec(defaultKey, defaultMods);
+  let defaultRemovedOrRebound = false;
+  for (const ov of STATE.keyOverrides) {
+    if (ov.op === 'remove' && ov.fromSpec === defSpec) {
+      defaultRemovedOrRebound = true;
+    } else if (ov.op === 'rebind' && ov.fromSpec === defSpec && ov.toKey && ov.toMods) {
+      defaultRemovedOrRebound = true;
+      add(ov.toKey, ov.toMods);
+    } else if (ov.op === 'add' && ov.fromSpec === defSpec && ov.toKey && ov.toMods) {
+      add(ov.toKey, ov.toMods);
+    } else if (ov.op === 'add' && ov.action === actionName && ov.toKey && ov.toMods) {
+      add(ov.toKey, ov.toMods);
+    }
+  }
+  if (!defaultRemovedOrRebound) {
+    add(defaultKey, defaultMods);
+  }
+  return out;
+}
+
 const CARDINAL_DIRS = new Set<CardinalDirection>(['left', 'down', 'up', 'right']);
 
 function resolveDirectionArg(arg?: string): CardinalDirection | null {
