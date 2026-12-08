@@ -9,11 +9,13 @@ import {
   getActiveTreeContext,
   getActiveWorkspace,
   getScreenState,
+  isVirtualMonitorActiveForCurrentWs,
   nextNodeId,
   nowMs,
   recordWindowFocus,
   setEventGuard,
 } from './state';
+import { switchToWorkspace } from './workspaces';
 import {
   computeFrameRects,
   findFrameById,
@@ -1652,4 +1654,479 @@ export function hlwmToggleExpose(): void {
 
   applyLayout(ctx.screen, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
   notifyToast(`Exposé ON: ${allHashes.length} windows in grid`, 1.2);
+}
+
+/**
+ * herbstluftwm `mirror <horizontal|vertical|both>`:
+ * Flips the active workspace (or Scratchpad) split tree horizontally (left<->right),
+ * vertically (top<->bottom), or both (180°).
+ */
+function mirrorLayoutTree(node: LayoutNode, flipH: boolean, flipV: boolean): void {
+  if (node.type !== 'split') return;
+  mirrorLayoutTree(node.first, flipH, flipV);
+  mirrorLayoutTree(node.second, flipH, flipV);
+  // In our tree: dir === 'v' is Left | Right (horizontal flip swaps left<->right);
+  //              dir === 'h' is Top / Bottom (vertical flip swaps top<->bottom).
+  if ((flipH && node.dir === 'v') || (flipV && node.dir === 'h')) {
+    const tmp = node.first;
+    node.first = node.second;
+    node.second = tmp;
+    node.ratio = Math.min(0.9, Math.max(0.1, Number((1 - (node.ratio || 0.5)).toFixed(4))));
+  }
+}
+
+export function hlwmMirrorTree(axis: 'h' | 'v' | 'both'): void {
+  const ctx = getActiveTreeContext();
+  if (ctx.root.type !== 'split') {
+    notifyToast('Nothing to mirror (single frame)', 1.1);
+    return;
+  }
+  mirrorLayoutTree(ctx.root, axis === 'h' || axis === 'both', axis === 'v' || axis === 'both');
+  for (const f of getLeafFrames(ctx.root)) {
+    for (const h of f.tabs) {
+      if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+    }
+  }
+  applyLayout(ctx.screen, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+  const label = axis === 'h' ? 'horizontal' : axis === 'v' ? 'vertical' : 'both';
+  notifyToast(`⇄ Mirrored split tree (${label})`, 1.0);
+}
+
+/**
+ * herbstluftwm `set_layout <vertical|horizontal|max|grid>`:
+ * Sets the active frame's layout algorithm directly without cycling.
+ */
+export function hlwmSetLayout(algo: FrameLayoutAlgorithm): void {
+  const ctx = getActiveTreeContext();
+  const frame = findFrameById(ctx.root, ctx.activeFrameId);
+  if (!frame) return;
+  frame.layout = algo;
+  for (const h of frame.tabs) {
+    if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+  }
+  applyLayout(ctx.screen, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+  notifyToast(`Frame ${frame.id} layout: ${algo}`, 1.0);
+}
+
+/**
+ * 4-way split (`left|right|top|bottom`) + immediately focus & arm the newly created empty frame.
+ */
+export function hlwmSplitAndFocus(dir: 'left' | 'right' | 'top' | 'bottom'): void {
+  const ctx = getActiveTreeContext();
+  clearContextZoom(ctx);
+  const target = findFrameById(ctx.root, ctx.activeFrameId);
+  if (!target) return;
+
+  const currentWin = Window.focused() || getActiveContextWindow();
+  const originWinHash = currentWin ? registerWindow(currentWin) : null;
+
+  const existingFrame = createFrameNode(ctx.isScratchpad ? 'SP' : 'F');
+  const newFrame = createFrameNode(ctx.isScratchpad ? 'SP' : 'F');
+  existingFrame.tabs = target.tabs.slice();
+  existingFrame.activeTab = target.activeTab;
+  existingFrame.tabScrollOffset = target.tabScrollOffset || 0;
+  existingFrame.layout = target.layout;
+  newFrame.layout = target.layout;
+  for (const h of existingFrame.tabs) {
+    if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+  }
+
+  const splitDir: 'h' | 'v' = dir === 'left' || dir === 'right' ? 'v' : 'h';
+  const newFirst = dir === 'left' || dir === 'top';
+  const splitNode: SplitNode = {
+    id: nextNodeId('S'),
+    type: 'split',
+    dir: splitDir,
+    ratio: 0.5,
+    first: newFirst ? newFrame : existingFrame,
+    second: newFirst ? existingFrame : newFrame,
+  };
+
+  const parent = findParentOfNode(ctx.root, target.id, null);
+  if (!parent) {
+    ctx.root = splitNode;
+  } else if (parent.first.id === target.id) {
+    parent.first = splitNode;
+  } else {
+    parent.second = splitNode;
+  }
+
+  ctx.activeFrameId = newFrame.id;
+  STATE.armedEmptyFrame = {
+    frameId: newFrame.id,
+    originWinHash,
+    timestamp: nowMs(),
+  };
+  applyLayout(ctx.screen, { forceResize: true, raiseActive: false, focusActive: false });
+  notifyToast(`Split ${dir} → focused empty ${newFrame.id}`, 1.1);
+}
+
+function findEdgeFrame(
+  root: LayoutNode,
+  bounds: Rectangle,
+  dir: CardinalDirection
+): FrameNode | null {
+  const frames = getLeafFrames(root);
+  if (frames.length === 0) return null;
+  const rects = computeFrameRects(root, bounds, CONFIG.GAP);
+  let best: FrameNode | null = null;
+  let bestScore = -Infinity;
+  for (const f of frames) {
+    const r = rects[f.id];
+    if (!r) continue;
+    let score = 0;
+    if (dir === 'left') score = -r.x;
+    else if (dir === 'right') score = r.x + r.width;
+    else if (dir === 'up') score = -r.y;
+    else score = r.y + r.height;
+    if (score > bestScore) {
+      bestScore = score;
+      best = f;
+    }
+  }
+  return best;
+}
+
+/**
+ * herbstluftwm `focus_edge <left|down|up|right>`:
+ * Jumps focus directly to the outermost frame on the specified edge of the workspace.
+ */
+export function hlwmFocusEdge(dir: CardinalDirection): void {
+  const ctx = getActiveTreeContext();
+  const edgeFrame = findEdgeFrame(ctx.root, ctx.bounds, dir);
+  if (!edgeFrame) return;
+
+  const currentWin = Window.focused() || getActiveContextWindow();
+  const originWinHash = currentWin ? registerWindow(currentWin) : null;
+  if (originWinHash) recordWindowFocus(originWinHash);
+
+  ctx.activeFrameId = edgeFrame.id;
+  normalizeFrameTabsAndScroll(edgeFrame);
+  if (edgeFrame.tabs.length === 0) {
+    STATE.armedEmptyFrame = {
+      frameId: edgeFrame.id,
+      originWinHash,
+      timestamp: nowMs(),
+    };
+    applyLayout(ctx.screen, { forceResize: false, raiseActive: false, focusActive: false });
+  } else {
+    STATE.armedEmptyFrame = null;
+    const h = edgeFrame.tabs[edgeFrame.activeTab];
+    if (h) recordWindowFocus(h);
+    applyLayout(ctx.screen, { forceResize: false, raiseActive: true, focusActive: true });
+  }
+}
+
+/**
+ * herbstluftwm `shift_edge <left|down|up|right>`:
+ * Moves the focused window to the outermost frame on the specified edge (or snaps floating window).
+ */
+export function hlwmShiftEdge(dir: CardinalDirection): void {
+  if (getFocusedFloatingWindow()) {
+    hlwmShiftFloatingWindow(dir);
+    return;
+  }
+  const ctx = getActiveTreeContext();
+  const srcFrame = findFrameById(ctx.root, ctx.activeFrameId);
+  const dstFrame = findEdgeFrame(ctx.root, ctx.bounds, dir);
+  if (!srcFrame || !dstFrame || srcFrame.tabs.length === 0) return;
+
+  normalizeFrameTabsAndScroll(srcFrame);
+  const winHash = srcFrame.tabs[srcFrame.activeTab];
+  if (!winHash || !STATE.windows[winHash]?.win) return;
+  if (srcFrame.id === dstFrame.id) return;
+
+  srcFrame.tabs.splice(srcFrame.activeTab, 1);
+  normalizeFrameTabsAndScroll(srcFrame);
+  if (!dstFrame.tabs.includes(winHash)) {
+    dstFrame.tabs.push(winHash);
+  }
+  dstFrame.activeTab = dstFrame.tabs.indexOf(winHash);
+  normalizeFrameTabsAndScroll(dstFrame);
+  ctx.activeFrameId = dstFrame.id;
+  STATE.windows[winHash].lastAppliedRect = null;
+  STATE.armedEmptyFrame = null;
+  applyLayout(ctx.screen, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+}
+
+/**
+ * Moves the focused window to an adjacent workspace (`next`/`prev`, skipping VM-visible workspaces)
+ * or directly to workspace `wsIndex` (0-based), and immediately follows it.
+ */
+export function hlwmMoveWindowToWorkspaceAndFollow(target: 'next' | 'prev' | number): void {
+  const scr = currentScreen();
+  const ss = getScreenState(scr);
+  if (!scr || !ss) return;
+
+  let targetWsIdx: number;
+  if (typeof target === 'number') {
+    if (target < 0 || target >= ss.workspaces.length) return;
+    targetWsIdx = target;
+  } else {
+    const step = target === 'next' ? 1 : -1;
+    const vmVisibleWs = new Set<number>(
+      ss.virtualMonitors
+        .filter((v) => v.pinned || isVirtualMonitorActiveForCurrentWs(v, ss))
+        .map((v) => v.wsIndex)
+    );
+    const total = ss.workspaces.length;
+    let candidate = ss.activeWsIndex;
+    for (let tries = 0; tries < total; tries++) {
+      candidate = (candidate + step + total) % total;
+      if (candidate !== ss.activeWsIndex && !vmVisibleWs.has(candidate)) break;
+    }
+    targetWsIdx = candidate;
+  }
+
+  hlwmMoveFocusedWindowToWorkspace(targetWsIdx);
+  switchToWorkspace(targetWsIdx);
+}
+
+/**
+ * herbstluftwm `merge_tag <srcIdx> [dstIdx]`:
+ * Moves all windows (tiled & client-floating) from workspace `srcIdx` (0-based) into `dstIdx`
+ * (defaults to the active workspace).
+ */
+export function hlwmMergeWorkspace(srcIdx: number, dstIdx?: number): void {
+  const scr = currentScreen();
+  const ss = getScreenState(scr);
+  if (!scr || !ss) return;
+  const targetDstIdx = dstIdx !== undefined ? dstIdx : ss.activeWsIndex;
+  if (
+    srcIdx < 0 ||
+    srcIdx >= ss.workspaces.length ||
+    targetDstIdx < 0 ||
+    targetDstIdx >= ss.workspaces.length
+  ) {
+    notifyToast('Invalid workspace index for merge_tag', 1.4);
+    return;
+  }
+  if (srcIdx === targetDstIdx) {
+    notifyToast('Source and destination workspaces are the same', 1.3);
+    return;
+  }
+
+  const srcWs = ss.workspaces[srcIdx];
+  const dstWs = ss.workspaces[targetDstIdx];
+  const dstFrame = findFrameById(dstWs.root, dstWs.activeFrameId) || getLeafFrames(dstWs.root)[0];
+  if (!dstFrame) return;
+
+  let moved = 0;
+  for (const f of getLeafFrames(srcWs.root)) {
+    const tabsCopy = f.tabs.slice();
+    for (const h of tabsCopy) {
+      if (!STATE.windows[h]?.win) continue;
+      if (!dstFrame.tabs.includes(h)) dstFrame.tabs.push(h);
+      STATE.windows[h].lastAppliedRect = null;
+      moved++;
+    }
+    f.tabs = [];
+    f.activeTab = 0;
+    f.tabScrollOffset = 0;
+  }
+
+  for (const h of STATE.floating) {
+    const meta = STATE.windows[h];
+    if (
+      meta &&
+      meta.lastPlacement &&
+      !meta.lastPlacement.isScratchpad &&
+      meta.lastPlacement.wsIndex === srcWs.index
+    ) {
+      meta.lastPlacement.wsIndex = dstWs.index;
+      moved++;
+    }
+  }
+
+  normalizeFrameTabsAndScroll(dstFrame);
+  applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+  notifyToast(`Merged ${moved} window${moved === 1 ? '' : 's'}: ${srcWs.name} → ${dstWs.name}`, 1.5);
+}
+
+/**
+ * Cycles the workspace root split ratio through 50/50 -> 67/33 -> 33/67, or sets an explicit percentage.
+ */
+export function hlwmSetRootRatio(mode: 'cycle' | number): void {
+  const ctx = getActiveTreeContext();
+  if (ctx.root.type !== 'split') {
+    notifyToast('Root is a single frame (split first)', 1.2);
+    return;
+  }
+
+  let nextRatio: number;
+  if (mode === 'cycle') {
+    const cur = ctx.root.ratio || 0.5;
+    if (cur < 0.58 && cur > 0.42) nextRatio = 0.67;
+    else if (cur >= 0.58) nextRatio = 0.33;
+    else nextRatio = 0.5;
+  } else {
+    nextRatio = Math.min(0.9, Math.max(0.1, mode / 100));
+  }
+
+  ctx.root.ratio = nextRatio;
+  for (const f of getLeafFrames(ctx.root)) {
+    for (const h of f.tabs) {
+      if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+    }
+  }
+  applyLayout(ctx.screen, { forceResize: true, raiseActive: true, focusActive: true });
+  const pct = Math.round(nextRatio * 100);
+  notifyToast(`Root split ratio: ${pct}/${100 - pct}`, 1.1);
+}
+
+/**
+ * Applies a named split layout preset (`full|half|third|middle|3col`) onto the active workspace,
+ * preserving all windows currently in the workspace.
+ */
+export function hlwmApplyLayoutPreset(preset: 'full' | 'half' | 'third' | 'middle' | '3col'): void {
+  const ctx = getActiveTreeContext();
+  if (ctx.isScratchpad || !ctx.workspace) return;
+  const ws = ctx.workspace;
+
+  const allHashes: number[] = [];
+  for (const f of getLeafFrames(ws.root)) {
+    for (const h of f.tabs) {
+      if (STATE.windows[h]?.win && !allHashes.includes(h)) allHashes.push(h);
+    }
+  }
+
+  const makeFrame = (): FrameNode => {
+    const f = createFrameNode('F');
+    f.layout = STATE.fakeNotionWM ? 'max' : 'vertical';
+    return f;
+  };
+
+  let newRoot: LayoutNode;
+  let focusFrame: FrameNode;
+
+  if (preset === 'full') {
+    const f1 = makeFrame();
+    newRoot = f1;
+    focusFrame = f1;
+  } else if (preset === 'half' || preset === 'third') {
+    const f1 = makeFrame();
+    const f2 = makeFrame();
+    newRoot = {
+      id: nextNodeId('S'),
+      type: 'split',
+      dir: 'v',
+      ratio: preset === 'half' ? 0.5 : 0.25,
+      first: f1,
+      second: f2,
+    };
+    focusFrame = f1;
+  } else {
+    // 'middle' (20/60/20) or '3col' (33/34/33)
+    const fLeft = makeFrame();
+    const fCenter = makeFrame();
+    const fRight = makeFrame();
+    const leftRatio = preset === 'middle' ? 0.2 : 0.33;
+    const innerRatio = preset === 'middle' ? 0.75 : 0.5; // 60/80 = 0.75 -> 20/60/20
+    newRoot = {
+      id: nextNodeId('S'),
+      type: 'split',
+      dir: 'v',
+      ratio: leftRatio,
+      first: fLeft,
+      second: {
+        id: nextNodeId('S'),
+        type: 'split',
+        dir: 'v',
+        ratio: innerRatio,
+        first: fCenter,
+        second: fRight,
+      },
+    };
+    focusFrame = preset === 'middle' ? fCenter : fLeft;
+  }
+
+  const leaves = getLeafFrames(newRoot);
+  allHashes.forEach((h, i) => {
+    const dst = leaves[i % leaves.length];
+    dst.tabs.push(h);
+    if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+  });
+  for (const f of leaves) normalizeFrameTabsAndScroll(f);
+
+  ws.root = newRoot;
+  ws.activeFrameId = focusFrame.id;
+  ws.floating = false;
+  ws.zoomed = false;
+  applyLayout(ctx.screen, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+  notifyToast(`${ws.name}: Applied "${preset}" preset`, 1.2);
+}
+
+/**
+ * Fast Full-Width Strip Split (`fastterminal.sh`):
+ * Wraps the entire existing workspace tree under a new root horizontal split,
+ * carving a 20% full-width strip on the `top` or `bottom` and focusing it.
+ */
+export function hlwmFastStrip(side: 'top' | 'bottom'): void {
+  const ctx = getActiveTreeContext();
+  clearContextZoom(ctx);
+
+  const currentWin = Window.focused() || getActiveContextWindow();
+  const originWinHash = currentWin ? registerWindow(currentWin) : null;
+
+  const stripFrame = createFrameNode(ctx.isScratchpad ? 'SP' : 'F');
+  stripFrame.layout = STATE.fakeNotionWM ? 'max' : 'horizontal';
+
+  const oldRoot = ctx.root;
+  const newRoot: SplitNode = {
+    id: nextNodeId('S'),
+    type: 'split',
+    dir: 'h',
+    ratio: side === 'top' ? 0.22 : 0.78,
+    first: side === 'top' ? stripFrame : oldRoot,
+    second: side === 'top' ? oldRoot : stripFrame,
+  };
+
+  ctx.root = newRoot;
+  ctx.activeFrameId = stripFrame.id;
+  for (const f of getLeafFrames(oldRoot)) {
+    for (const h of f.tabs) {
+      if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+    }
+  }
+  STATE.armedEmptyFrame = {
+    frameId: stripFrame.id,
+    originWinHash,
+    timestamp: nowMs(),
+  };
+
+  applyLayout(ctx.screen, { forceResize: true, raiseActive: false, focusActive: false });
+  notifyToast(`Added 22% ${side} strip (${stripFrame.id})`, 1.1);
+}
+
+/**
+ * Instant gap control (`gap <toggle|+|-|0..40>`) without opening MLD.
+ */
+let lastNonZeroGap = 4;
+
+export function hlwmAdjustGap(mode: 'toggle' | '+' | '-' | number): void {
+  if (mode === 'toggle') {
+    if (CONFIG.GAP > 0) {
+      lastNonZeroGap = CONFIG.GAP;
+      CONFIG.GAP = 0;
+    } else {
+      CONFIG.GAP = lastNonZeroGap > 0 ? lastNonZeroGap : 4;
+    }
+  } else if (mode === '+') {
+    CONFIG.GAP = Math.min(40, CONFIG.GAP + 2);
+    if (CONFIG.GAP > 0) lastNonZeroGap = CONFIG.GAP;
+  } else if (mode === '-') {
+    CONFIG.GAP = Math.max(0, CONFIG.GAP - 2);
+    if (CONFIG.GAP > 0) lastNonZeroGap = CONFIG.GAP;
+  } else {
+    CONFIG.GAP = Math.min(40, Math.max(0, Math.round(mode)));
+    if (CONFIG.GAP > 0) lastNonZeroGap = CONFIG.GAP;
+  }
+
+  const scr = currentScreen();
+  if (scr) {
+    applyLayout(scr, { forceResize: true, raiseAll: false, raiseActive: true, focusActive: false });
+    renderPersistentHUD(scr);
+    renderFrameTabBars(scr);
+  }
+  notifyToast(`Gap: ${CONFIG.GAP}px`, 1.0);
 }

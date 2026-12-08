@@ -1,5 +1,7 @@
+import { getActiveContextWindow } from './actions';
 import { notifyToast } from './hud';
 import { applyLayout } from './layout';
+import { attachWindowToFrame, getWindowShortName, registerWindow } from './windows';
 import {
   STATE,
   currentScreen,
@@ -1402,4 +1404,187 @@ export function toggleFloatMon(): void {
   if (ws) ws.floating = true;
   applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
   notifyToast(`FloatMon ON (sticky floating layer on ${ws ? ws.name : 'WS'})`, 1.4);
+}
+
+/**
+ * herbstluftwm `shift_to_monitor <next|prev|0..N>`:
+ * Moves the focused window directly to another visible Virtual Monitor (or Physical monitor)
+ * on the current screen, or across physical displays if no VMs exist.
+ */
+export function shiftWindowToMonitor(target: 'next' | 'prev' | number): void {
+  const scr = currentScreen();
+  const ss = getScreenState(scr);
+  if (!scr || !ss) return;
+
+  const win = getActiveContextWindow();
+  if (!win) return;
+  const h = registerWindow(win);
+  if (!h) return;
+
+  const visibleVms = ss.virtualMonitors.filter((v) => isVirtualMonitorActiveForCurrentWs(v, ss));
+  type MonTarget = {
+    label: string;
+    screen: Screen;
+    screenState: ScreenState;
+    wsIndex: number;
+    vmId: string | null;
+  };
+  const monitors: MonTarget[] = [
+    {
+      label: `Physical (${ss.workspaces[ss.activeWsIndex]?.name || 'WS'})`,
+      screen: scr,
+      screenState: ss,
+      wsIndex: ss.activeWsIndex,
+      vmId: null,
+    },
+    ...visibleVms.map((vm) => ({
+      label: `${vm.name} (${ss.workspaces[vm.wsIndex]?.name || 'WS'})`,
+      screen: scr,
+      screenState: ss,
+      wsIndex: vm.wsIndex,
+      vmId: vm.id,
+    })),
+  ];
+
+  // If no visible VMs on this screen, include other physical displays
+  if (monitors.length === 1) {
+    for (const s of Screen.all()) {
+      if (s.identifier() === scr.identifier()) continue;
+      const oss = getScreenState(s);
+      if (!oss) continue;
+      monitors.push({
+        label: `Display ${monitors.length + 1}`,
+        screen: s,
+        screenState: oss,
+        wsIndex: oss.activeWsIndex,
+        vmId: null,
+      });
+    }
+  }
+
+  if (monitors.length <= 1) {
+    notifyToast('No other monitor available to shift window', 1.3);
+    return;
+  }
+
+  const focusedVm = getFocusedVirtualMonitor(ss);
+  const curIdx = focusedVm
+    ? Math.max(0, monitors.findIndex((m) => m.vmId === focusedVm.id))
+    : 0;
+
+  let dstIdx: number;
+  if (typeof target === 'number') {
+    if (target < 0 || target >= monitors.length) {
+      notifyToast(`Monitor #${target} not found (0..${monitors.length - 1})`, 1.3);
+      return;
+    }
+    dstIdx = target;
+  } else {
+    const step = target === 'next' ? 1 : -1;
+    dstIdx = (curIdx + step + monitors.length) % monitors.length;
+  }
+  if (dstIdx === curIdx) return;
+
+  const dst = monitors[dstIdx];
+  const dstWs = dst.screenState.workspaces[dst.wsIndex];
+  if (!dstWs) return;
+
+  if (STATE.floating.has(h)) {
+    if (STATE.windows[h]) {
+      STATE.windows[h].lastPlacement = {
+        screenId: dst.screenState.screenId,
+        isScratchpad: false,
+        wsIndex: dstWs.index,
+        frameId: dstWs.activeFrameId,
+      };
+    }
+  } else {
+    const dstFrame = findFrameById(dstWs.root, dstWs.activeFrameId) || getLeafFrames(dstWs.root)[0];
+    if (!dstFrame) return;
+    attachWindowToFrame(win, dstFrame);
+  }
+
+  dst.screenState.activeVirtualMonitorId = dst.vmId;
+  if (dst.vmId) dst.screenState.lastVirtualMonitorId = dst.vmId;
+  dst.screenState.scratchpad.focused = false;
+  applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: dst.screen.identifier() === scr.identifier() });
+  if (dst.screen.identifier() !== scr.identifier()) {
+    applyLayout(dst.screen, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+  }
+  notifyToast(`Shifted ${getWindowShortName(h).slice(0, 18)} → ${dst.label}`, 1.2);
+}
+
+/**
+ * Ultrawide Virtual Monitor Preset Cycler (`herbstluftwm_cycle_monitors.sh`):
+ * - `1`: 100% Physical (removes preset VMs)
+ * - `2`: 25% Physical | 75% PresetVM1
+ * - `3`: 24% PresetVM1 | 52% Physical | 24% PresetVM2
+ * - `cycle`: cycles 1 -> 2 -> 3 -> 1
+ */
+export function applyVmLayoutPreset(mode: 'cycle' | 1 | 2 | 3): void {
+  const scr = currentScreen();
+  const ss = getScreenState(scr);
+  if (!scr || !ss) return;
+
+  const p1 = ss.virtualMonitors.find((v) => v.name === 'Preset1') || null;
+  const p2 = ss.virtualMonitors.find((v) => v.name === 'Preset2') || null;
+  const currentPreset = p1 && p1.visible && p2 && p2.visible ? 3 : p1 && p1.visible ? 2 : 1;
+  const target: 1 | 2 | 3 =
+    mode === 'cycle' ? (currentPreset === 1 ? 2 : currentPreset === 2 ? 3 : 1) : mode;
+
+  if (target === 1) {
+    if (p2) removeVirtualMonitor(p2, scr);
+    if (p1) removeVirtualMonitor(p1, scr);
+    ss.monitorTree = createMonitorLeaf(PHYSICAL_MONITOR_NODE_ID);
+    syncMonitorBoxesFromTree(ss);
+    ss.activeVirtualMonitorId = null;
+    applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+    notifyToast('VM Preset 1: 100% Physical', 1.2);
+    return;
+  }
+
+  if (target === 2) {
+    if (p2) removeVirtualMonitor(p2, scr);
+    const vm1 = p1 || createVirtualMonitor(undefined, 'Preset1');
+    if (!vm1) return;
+    vm1.visible = true;
+    ss.monitorTree = {
+      id: nextNodeId('MS'),
+      type: 'split',
+      dir: 'v',
+      ratio: 0.25,
+      first: createMonitorLeaf(PHYSICAL_MONITOR_NODE_ID),
+      second: createMonitorLeaf(vm1.id),
+    };
+    syncMonitorBoxesFromTree(ss);
+    applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+    notifyToast('VM Preset 2: 25% Physical | 75% Preset1', 1.2);
+    return;
+  }
+
+  // target === 3: 24% Preset1 | 52% Physical | 24% Preset2
+  const vm1 = p1 || createVirtualMonitor(undefined, 'Preset1');
+  if (!vm1) return;
+  vm1.visible = true;
+  const vm2 = p2 || createVirtualMonitor(undefined, 'Preset2');
+  if (!vm2) return;
+  vm2.visible = true;
+  ss.monitorTree = {
+    id: nextNodeId('MS'),
+    type: 'split',
+    dir: 'v',
+    ratio: 0.24,
+    first: createMonitorLeaf(vm1.id),
+    second: {
+      id: nextNodeId('MS'),
+      type: 'split',
+      dir: 'v',
+      ratio: 0.684, // 0.52 / 0.76 ≈ 0.684 -> 24% | 52% | 24%
+      first: createMonitorLeaf(PHYSICAL_MONITOR_NODE_ID),
+      second: createMonitorLeaf(vm2.id),
+    },
+  };
+  syncMonitorBoxesFromTree(ss);
+  applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+  notifyToast('VM Preset 3: 24% Preset1 | 52% Physical | 24% Preset2', 1.3);
 }

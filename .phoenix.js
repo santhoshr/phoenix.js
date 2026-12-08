@@ -5527,6 +5527,375 @@
     applyLayout(ctx.screen, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
     notifyToast(`Exposé ON: ${allHashes.length} windows in grid`, 1.2);
   }
+  function mirrorLayoutTree(node, flipH, flipV) {
+    if (node.type !== "split") return;
+    mirrorLayoutTree(node.first, flipH, flipV);
+    mirrorLayoutTree(node.second, flipH, flipV);
+    if (flipH && node.dir === "v" || flipV && node.dir === "h") {
+      const tmp = node.first;
+      node.first = node.second;
+      node.second = tmp;
+      node.ratio = Math.min(0.9, Math.max(0.1, Number((1 - (node.ratio || 0.5)).toFixed(4))));
+    }
+  }
+  function hlwmMirrorTree(axis) {
+    const ctx = getActiveTreeContext();
+    if (ctx.root.type !== "split") {
+      notifyToast("Nothing to mirror (single frame)", 1.1);
+      return;
+    }
+    mirrorLayoutTree(ctx.root, axis === "h" || axis === "both", axis === "v" || axis === "both");
+    for (const f of getLeafFrames(ctx.root)) {
+      for (const h of f.tabs) {
+        if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+      }
+    }
+    applyLayout(ctx.screen, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+    const label = axis === "h" ? "horizontal" : axis === "v" ? "vertical" : "both";
+    notifyToast(`⇄ Mirrored split tree (${label})`, 1);
+  }
+  function hlwmSetLayout(algo) {
+    const ctx = getActiveTreeContext();
+    const frame = findFrameById(ctx.root, ctx.activeFrameId);
+    if (!frame) return;
+    frame.layout = algo;
+    for (const h of frame.tabs) {
+      if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+    }
+    applyLayout(ctx.screen, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+    notifyToast(`Frame ${frame.id} layout: ${algo}`, 1);
+  }
+  function hlwmSplitAndFocus(dir) {
+    const ctx = getActiveTreeContext();
+    clearContextZoom(ctx);
+    const target = findFrameById(ctx.root, ctx.activeFrameId);
+    if (!target) return;
+    const currentWin = Window.focused() || getActiveContextWindow();
+    const originWinHash = currentWin ? registerWindow(currentWin) : null;
+    const existingFrame = createFrameNode(ctx.isScratchpad ? "SP" : "F");
+    const newFrame = createFrameNode(ctx.isScratchpad ? "SP" : "F");
+    existingFrame.tabs = target.tabs.slice();
+    existingFrame.activeTab = target.activeTab;
+    existingFrame.tabScrollOffset = target.tabScrollOffset || 0;
+    existingFrame.layout = target.layout;
+    newFrame.layout = target.layout;
+    for (const h of existingFrame.tabs) {
+      if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+    }
+    const splitDir = dir === "left" || dir === "right" ? "v" : "h";
+    const newFirst = dir === "left" || dir === "top";
+    const splitNode = {
+      id: nextNodeId("S"),
+      type: "split",
+      dir: splitDir,
+      ratio: 0.5,
+      first: newFirst ? newFrame : existingFrame,
+      second: newFirst ? existingFrame : newFrame
+    };
+    const parent = findParentOfNode(ctx.root, target.id, null);
+    if (!parent) {
+      ctx.root = splitNode;
+    } else if (parent.first.id === target.id) {
+      parent.first = splitNode;
+    } else {
+      parent.second = splitNode;
+    }
+    ctx.activeFrameId = newFrame.id;
+    STATE.armedEmptyFrame = {
+      frameId: newFrame.id,
+      originWinHash,
+      timestamp: nowMs()
+    };
+    applyLayout(ctx.screen, { forceResize: true, raiseActive: false, focusActive: false });
+    notifyToast(`Split ${dir} → focused empty ${newFrame.id}`, 1.1);
+  }
+  function findEdgeFrame(root, bounds, dir) {
+    const frames = getLeafFrames(root);
+    if (frames.length === 0) return null;
+    const rects = computeFrameRects(root, bounds, CONFIG.GAP);
+    let best = null;
+    let bestScore = -Infinity;
+    for (const f of frames) {
+      const r = rects[f.id];
+      if (!r) continue;
+      let score = 0;
+      if (dir === "left") score = -r.x;
+      else if (dir === "right") score = r.x + r.width;
+      else if (dir === "up") score = -r.y;
+      else score = r.y + r.height;
+      if (score > bestScore) {
+        bestScore = score;
+        best = f;
+      }
+    }
+    return best;
+  }
+  function hlwmFocusEdge(dir) {
+    const ctx = getActiveTreeContext();
+    const edgeFrame = findEdgeFrame(ctx.root, ctx.bounds, dir);
+    if (!edgeFrame) return;
+    const currentWin = Window.focused() || getActiveContextWindow();
+    const originWinHash = currentWin ? registerWindow(currentWin) : null;
+    if (originWinHash) recordWindowFocus(originWinHash);
+    ctx.activeFrameId = edgeFrame.id;
+    normalizeFrameTabsAndScroll(edgeFrame);
+    if (edgeFrame.tabs.length === 0) {
+      STATE.armedEmptyFrame = {
+        frameId: edgeFrame.id,
+        originWinHash,
+        timestamp: nowMs()
+      };
+      applyLayout(ctx.screen, { forceResize: false, raiseActive: false, focusActive: false });
+    } else {
+      STATE.armedEmptyFrame = null;
+      const h = edgeFrame.tabs[edgeFrame.activeTab];
+      if (h) recordWindowFocus(h);
+      applyLayout(ctx.screen, { forceResize: false, raiseActive: true, focusActive: true });
+    }
+  }
+  function hlwmShiftEdge(dir) {
+    if (getFocusedFloatingWindow()) {
+      hlwmShiftFloatingWindow(dir);
+      return;
+    }
+    const ctx = getActiveTreeContext();
+    const srcFrame = findFrameById(ctx.root, ctx.activeFrameId);
+    const dstFrame = findEdgeFrame(ctx.root, ctx.bounds, dir);
+    if (!srcFrame || !dstFrame || srcFrame.tabs.length === 0) return;
+    normalizeFrameTabsAndScroll(srcFrame);
+    const winHash = srcFrame.tabs[srcFrame.activeTab];
+    if (!winHash || !STATE.windows[winHash]?.win) return;
+    if (srcFrame.id === dstFrame.id) return;
+    srcFrame.tabs.splice(srcFrame.activeTab, 1);
+    normalizeFrameTabsAndScroll(srcFrame);
+    if (!dstFrame.tabs.includes(winHash)) {
+      dstFrame.tabs.push(winHash);
+    }
+    dstFrame.activeTab = dstFrame.tabs.indexOf(winHash);
+    normalizeFrameTabsAndScroll(dstFrame);
+    ctx.activeFrameId = dstFrame.id;
+    STATE.windows[winHash].lastAppliedRect = null;
+    STATE.armedEmptyFrame = null;
+    applyLayout(ctx.screen, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+  }
+  function hlwmMoveWindowToWorkspaceAndFollow(target) {
+    const scr = currentScreen();
+    const ss = getScreenState(scr);
+    if (!scr || !ss) return;
+    let targetWsIdx;
+    if (typeof target === "number") {
+      if (target < 0 || target >= ss.workspaces.length) return;
+      targetWsIdx = target;
+    } else {
+      const step = target === "next" ? 1 : -1;
+      const vmVisibleWs = new Set(
+        ss.virtualMonitors.filter((v) => v.pinned || isVirtualMonitorActiveForCurrentWs(v, ss)).map((v) => v.wsIndex)
+      );
+      const total = ss.workspaces.length;
+      let candidate = ss.activeWsIndex;
+      for (let tries = 0; tries < total; tries++) {
+        candidate = (candidate + step + total) % total;
+        if (candidate !== ss.activeWsIndex && !vmVisibleWs.has(candidate)) break;
+      }
+      targetWsIdx = candidate;
+    }
+    hlwmMoveFocusedWindowToWorkspace(targetWsIdx);
+    switchToWorkspace(targetWsIdx);
+  }
+  function hlwmMergeWorkspace(srcIdx, dstIdx) {
+    const scr = currentScreen();
+    const ss = getScreenState(scr);
+    if (!scr || !ss) return;
+    const targetDstIdx = dstIdx !== void 0 ? dstIdx : ss.activeWsIndex;
+    if (srcIdx < 0 || srcIdx >= ss.workspaces.length || targetDstIdx < 0 || targetDstIdx >= ss.workspaces.length) {
+      notifyToast("Invalid workspace index for merge_tag", 1.4);
+      return;
+    }
+    if (srcIdx === targetDstIdx) {
+      notifyToast("Source and destination workspaces are the same", 1.3);
+      return;
+    }
+    const srcWs = ss.workspaces[srcIdx];
+    const dstWs = ss.workspaces[targetDstIdx];
+    const dstFrame = findFrameById(dstWs.root, dstWs.activeFrameId) || getLeafFrames(dstWs.root)[0];
+    if (!dstFrame) return;
+    let moved = 0;
+    for (const f of getLeafFrames(srcWs.root)) {
+      const tabsCopy = f.tabs.slice();
+      for (const h of tabsCopy) {
+        if (!STATE.windows[h]?.win) continue;
+        if (!dstFrame.tabs.includes(h)) dstFrame.tabs.push(h);
+        STATE.windows[h].lastAppliedRect = null;
+        moved++;
+      }
+      f.tabs = [];
+      f.activeTab = 0;
+      f.tabScrollOffset = 0;
+    }
+    for (const h of STATE.floating) {
+      const meta = STATE.windows[h];
+      if (meta && meta.lastPlacement && !meta.lastPlacement.isScratchpad && meta.lastPlacement.wsIndex === srcWs.index) {
+        meta.lastPlacement.wsIndex = dstWs.index;
+        moved++;
+      }
+    }
+    normalizeFrameTabsAndScroll(dstFrame);
+    applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+    notifyToast(`Merged ${moved} window${moved === 1 ? "" : "s"}: ${srcWs.name} → ${dstWs.name}`, 1.5);
+  }
+  function hlwmSetRootRatio(mode) {
+    const ctx = getActiveTreeContext();
+    if (ctx.root.type !== "split") {
+      notifyToast("Root is a single frame (split first)", 1.2);
+      return;
+    }
+    let nextRatio;
+    if (mode === "cycle") {
+      const cur = ctx.root.ratio || 0.5;
+      if (cur < 0.58 && cur > 0.42) nextRatio = 0.67;
+      else if (cur >= 0.58) nextRatio = 0.33;
+      else nextRatio = 0.5;
+    } else {
+      nextRatio = Math.min(0.9, Math.max(0.1, mode / 100));
+    }
+    ctx.root.ratio = nextRatio;
+    for (const f of getLeafFrames(ctx.root)) {
+      for (const h of f.tabs) {
+        if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+      }
+    }
+    applyLayout(ctx.screen, { forceResize: true, raiseActive: true, focusActive: true });
+    const pct = Math.round(nextRatio * 100);
+    notifyToast(`Root split ratio: ${pct}/${100 - pct}`, 1.1);
+  }
+  function hlwmApplyLayoutPreset(preset) {
+    const ctx = getActiveTreeContext();
+    if (ctx.isScratchpad || !ctx.workspace) return;
+    const ws = ctx.workspace;
+    const allHashes = [];
+    for (const f of getLeafFrames(ws.root)) {
+      for (const h of f.tabs) {
+        if (STATE.windows[h]?.win && !allHashes.includes(h)) allHashes.push(h);
+      }
+    }
+    const makeFrame = () => {
+      const f = createFrameNode("F");
+      f.layout = STATE.fakeNotionWM ? "max" : "vertical";
+      return f;
+    };
+    let newRoot;
+    let focusFrame;
+    if (preset === "full") {
+      const f1 = makeFrame();
+      newRoot = f1;
+      focusFrame = f1;
+    } else if (preset === "half" || preset === "third") {
+      const f1 = makeFrame();
+      const f2 = makeFrame();
+      newRoot = {
+        id: nextNodeId("S"),
+        type: "split",
+        dir: "v",
+        ratio: preset === "half" ? 0.5 : 0.25,
+        first: f1,
+        second: f2
+      };
+      focusFrame = f1;
+    } else {
+      const fLeft = makeFrame();
+      const fCenter = makeFrame();
+      const fRight = makeFrame();
+      const leftRatio = preset === "middle" ? 0.2 : 0.33;
+      const innerRatio = preset === "middle" ? 0.75 : 0.5;
+      newRoot = {
+        id: nextNodeId("S"),
+        type: "split",
+        dir: "v",
+        ratio: leftRatio,
+        first: fLeft,
+        second: {
+          id: nextNodeId("S"),
+          type: "split",
+          dir: "v",
+          ratio: innerRatio,
+          first: fCenter,
+          second: fRight
+        }
+      };
+      focusFrame = preset === "middle" ? fCenter : fLeft;
+    }
+    const leaves = getLeafFrames(newRoot);
+    allHashes.forEach((h, i) => {
+      const dst = leaves[i % leaves.length];
+      dst.tabs.push(h);
+      if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+    });
+    for (const f of leaves) normalizeFrameTabsAndScroll(f);
+    ws.root = newRoot;
+    ws.activeFrameId = focusFrame.id;
+    ws.floating = false;
+    ws.zoomed = false;
+    applyLayout(ctx.screen, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+    notifyToast(`${ws.name}: Applied "${preset}" preset`, 1.2);
+  }
+  function hlwmFastStrip(side) {
+    const ctx = getActiveTreeContext();
+    clearContextZoom(ctx);
+    const currentWin = Window.focused() || getActiveContextWindow();
+    const originWinHash = currentWin ? registerWindow(currentWin) : null;
+    const stripFrame = createFrameNode(ctx.isScratchpad ? "SP" : "F");
+    stripFrame.layout = STATE.fakeNotionWM ? "max" : "horizontal";
+    const oldRoot = ctx.root;
+    const newRoot = {
+      id: nextNodeId("S"),
+      type: "split",
+      dir: "h",
+      ratio: side === "top" ? 0.22 : 0.78,
+      first: side === "top" ? stripFrame : oldRoot,
+      second: side === "top" ? oldRoot : stripFrame
+    };
+    ctx.root = newRoot;
+    ctx.activeFrameId = stripFrame.id;
+    for (const f of getLeafFrames(oldRoot)) {
+      for (const h of f.tabs) {
+        if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+      }
+    }
+    STATE.armedEmptyFrame = {
+      frameId: stripFrame.id,
+      originWinHash,
+      timestamp: nowMs()
+    };
+    applyLayout(ctx.screen, { forceResize: true, raiseActive: false, focusActive: false });
+    notifyToast(`Added 22% ${side} strip (${stripFrame.id})`, 1.1);
+  }
+  var lastNonZeroGap = 4;
+  function hlwmAdjustGap(mode) {
+    if (mode === "toggle") {
+      if (CONFIG.GAP > 0) {
+        lastNonZeroGap = CONFIG.GAP;
+        CONFIG.GAP = 0;
+      } else {
+        CONFIG.GAP = lastNonZeroGap > 0 ? lastNonZeroGap : 4;
+      }
+    } else if (mode === "+") {
+      CONFIG.GAP = Math.min(40, CONFIG.GAP + 2);
+      if (CONFIG.GAP > 0) lastNonZeroGap = CONFIG.GAP;
+    } else if (mode === "-") {
+      CONFIG.GAP = Math.max(0, CONFIG.GAP - 2);
+      if (CONFIG.GAP > 0) lastNonZeroGap = CONFIG.GAP;
+    } else {
+      CONFIG.GAP = Math.min(40, Math.max(0, Math.round(mode)));
+      if (CONFIG.GAP > 0) lastNonZeroGap = CONFIG.GAP;
+    }
+    const scr = currentScreen();
+    if (scr) {
+      applyLayout(scr, { forceResize: true, raiseAll: false, raiseActive: true, focusActive: false });
+      renderPersistentHUD(scr);
+      renderFrameTabBars(scr);
+    }
+    notifyToast(`Gap: ${CONFIG.GAP}px`, 1);
+  }
 
   // src/userPrefs.ts
   var VALID_MODS = /* @__PURE__ */ new Set(["ctrl", "control", "alt", "option", "cmd", "command", "shift"]);
@@ -6748,6 +7117,151 @@
     if (ws) ws.floating = true;
     applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
     notifyToast(`FloatMon ON (sticky floating layer on ${ws ? ws.name : "WS"})`, 1.4);
+  }
+  function shiftWindowToMonitor(target) {
+    const scr = currentScreen();
+    const ss = getScreenState(scr);
+    if (!scr || !ss) return;
+    const win = getActiveContextWindow();
+    if (!win) return;
+    const h = registerWindow(win);
+    if (!h) return;
+    const visibleVms = ss.virtualMonitors.filter((v) => isVirtualMonitorActiveForCurrentWs(v, ss));
+    const monitors = [
+      {
+        label: `Physical (${ss.workspaces[ss.activeWsIndex]?.name || "WS"})`,
+        screen: scr,
+        screenState: ss,
+        wsIndex: ss.activeWsIndex,
+        vmId: null
+      },
+      ...visibleVms.map((vm) => ({
+        label: `${vm.name} (${ss.workspaces[vm.wsIndex]?.name || "WS"})`,
+        screen: scr,
+        screenState: ss,
+        wsIndex: vm.wsIndex,
+        vmId: vm.id
+      }))
+    ];
+    if (monitors.length === 1) {
+      for (const s of Screen.all()) {
+        if (s.identifier() === scr.identifier()) continue;
+        const oss = getScreenState(s);
+        if (!oss) continue;
+        monitors.push({
+          label: `Display ${monitors.length + 1}`,
+          screen: s,
+          screenState: oss,
+          wsIndex: oss.activeWsIndex,
+          vmId: null
+        });
+      }
+    }
+    if (monitors.length <= 1) {
+      notifyToast("No other monitor available to shift window", 1.3);
+      return;
+    }
+    const focusedVm = getFocusedVirtualMonitor(ss);
+    const curIdx = focusedVm ? Math.max(0, monitors.findIndex((m) => m.vmId === focusedVm.id)) : 0;
+    let dstIdx;
+    if (typeof target === "number") {
+      if (target < 0 || target >= monitors.length) {
+        notifyToast(`Monitor #${target} not found (0..${monitors.length - 1})`, 1.3);
+        return;
+      }
+      dstIdx = target;
+    } else {
+      const step = target === "next" ? 1 : -1;
+      dstIdx = (curIdx + step + monitors.length) % monitors.length;
+    }
+    if (dstIdx === curIdx) return;
+    const dst = monitors[dstIdx];
+    const dstWs = dst.screenState.workspaces[dst.wsIndex];
+    if (!dstWs) return;
+    if (STATE.floating.has(h)) {
+      if (STATE.windows[h]) {
+        STATE.windows[h].lastPlacement = {
+          screenId: dst.screenState.screenId,
+          isScratchpad: false,
+          wsIndex: dstWs.index,
+          frameId: dstWs.activeFrameId
+        };
+      }
+    } else {
+      const dstFrame = findFrameById(dstWs.root, dstWs.activeFrameId) || getLeafFrames(dstWs.root)[0];
+      if (!dstFrame) return;
+      attachWindowToFrame(win, dstFrame);
+    }
+    dst.screenState.activeVirtualMonitorId = dst.vmId;
+    if (dst.vmId) dst.screenState.lastVirtualMonitorId = dst.vmId;
+    dst.screenState.scratchpad.focused = false;
+    applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: dst.screen.identifier() === scr.identifier() });
+    if (dst.screen.identifier() !== scr.identifier()) {
+      applyLayout(dst.screen, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+    }
+    notifyToast(`Shifted ${getWindowShortName(h).slice(0, 18)} → ${dst.label}`, 1.2);
+  }
+  function applyVmLayoutPreset(mode) {
+    const scr = currentScreen();
+    const ss = getScreenState(scr);
+    if (!scr || !ss) return;
+    const p1 = ss.virtualMonitors.find((v) => v.name === "Preset1") || null;
+    const p2 = ss.virtualMonitors.find((v) => v.name === "Preset2") || null;
+    const currentPreset = p1 && p1.visible && p2 && p2.visible ? 3 : p1 && p1.visible ? 2 : 1;
+    const target = mode === "cycle" ? currentPreset === 1 ? 2 : currentPreset === 2 ? 3 : 1 : mode;
+    if (target === 1) {
+      if (p2) removeVirtualMonitor(p2, scr);
+      if (p1) removeVirtualMonitor(p1, scr);
+      ss.monitorTree = createMonitorLeaf(PHYSICAL_MONITOR_NODE_ID);
+      syncMonitorBoxesFromTree(ss);
+      ss.activeVirtualMonitorId = null;
+      applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+      notifyToast("VM Preset 1: 100% Physical", 1.2);
+      return;
+    }
+    if (target === 2) {
+      if (p2) removeVirtualMonitor(p2, scr);
+      const vm12 = p1 || createVirtualMonitor(void 0, "Preset1");
+      if (!vm12) return;
+      vm12.visible = true;
+      ss.monitorTree = {
+        id: nextNodeId("MS"),
+        type: "split",
+        dir: "v",
+        ratio: 0.25,
+        first: createMonitorLeaf(PHYSICAL_MONITOR_NODE_ID),
+        second: createMonitorLeaf(vm12.id)
+      };
+      syncMonitorBoxesFromTree(ss);
+      applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+      notifyToast("VM Preset 2: 25% Physical | 75% Preset1", 1.2);
+      return;
+    }
+    const vm1 = p1 || createVirtualMonitor(void 0, "Preset1");
+    if (!vm1) return;
+    vm1.visible = true;
+    const vm2 = p2 || createVirtualMonitor(void 0, "Preset2");
+    if (!vm2) return;
+    vm2.visible = true;
+    ss.monitorTree = {
+      id: nextNodeId("MS"),
+      type: "split",
+      dir: "v",
+      ratio: 0.24,
+      first: createMonitorLeaf(vm1.id),
+      second: {
+        id: nextNodeId("MS"),
+        type: "split",
+        dir: "v",
+        ratio: 0.684,
+        // 0.52 / 0.76 ≈ 0.684 -> 24% | 52% | 24%
+        first: createMonitorLeaf(PHYSICAL_MONITOR_NODE_ID),
+        second: createMonitorLeaf(vm2.id)
+      }
+    };
+    syncMonitorBoxesFromTree(ss);
+    applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+    notifyToast("VM Preset 3: 24% Preset1 | 52% Physical | 24% Preset2", 1.3);
   }
 
   // src/persistence.ts
@@ -10816,6 +11330,118 @@ ${pct}${padLine}`;
       resolve: () => () => hlwmRotateTree()
     },
     {
+      name: "mirror",
+      options: "<h|v|both>",
+      defaultKeys: "none",
+      desc: "Flip workspace split tree horizontally (h), vertically (v), or both (180°)",
+      resolve: (arg) => {
+        const a = (arg || "h").toLowerCase();
+        if (a === "h" || a === "horizontal") return () => hlwmMirrorTree("h");
+        if (a === "v" || a === "vertical") return () => hlwmMirrorTree("v");
+        if (a === "both" || a === "hv" || a === "vh") return () => hlwmMirrorTree("both");
+        return null;
+      }
+    },
+    {
+      name: "set_layout",
+      options: "<vertical|horizontal|max|grid>",
+      defaultKeys: "none",
+      desc: "Set active frame layout algorithm directly without cycling",
+      resolve: (arg) => {
+        const a = (arg || "").toLowerCase();
+        if (a === "v" || a === "vertical") return () => hlwmSetLayout("vertical");
+        if (a === "h" || a === "horizontal") return () => hlwmSetLayout("horizontal");
+        if (a === "m" || a === "max") return () => hlwmSetLayout("max");
+        if (a === "g" || a === "grid") return () => hlwmSetLayout("grid");
+        return null;
+      }
+    },
+    {
+      name: "split_focus",
+      options: "<left|right|top|bottom>",
+      defaultKeys: "none",
+      desc: "4-way split active frame and immediately focus & arm the new empty frame",
+      resolve: (arg) => {
+        const a = (arg || "").toLowerCase();
+        if (a === "left" || a === "l") return () => hlwmSplitAndFocus("left");
+        if (a === "right" || a === "r") return () => hlwmSplitAndFocus("right");
+        if (a === "top" || a === "up" || a === "u") return () => hlwmSplitAndFocus("top");
+        if (a === "bottom" || a === "down" || a === "d") return () => hlwmSplitAndFocus("bottom");
+        return null;
+      }
+    },
+    {
+      name: "focus_edge",
+      options: "<left|down|up|right>",
+      defaultKeys: "none",
+      desc: "Jump focus directly to the outermost frame on that edge of the workspace",
+      resolve: (arg) => {
+        const dir = resolveDirectionArg(arg);
+        return dir ? () => hlwmFocusEdge(dir) : null;
+      }
+    },
+    {
+      name: "shift_edge",
+      options: "<left|down|up|right>",
+      defaultKeys: "none",
+      desc: "Shift focused window directly to the outermost frame on that edge",
+      resolve: (arg) => {
+        const dir = resolveDirectionArg(arg);
+        return dir ? () => hlwmShiftEdge(dir) : null;
+      }
+    },
+    {
+      name: "root_ratio",
+      options: "<cycle|50|67|33|10..90>",
+      defaultKeys: "none",
+      desc: "Cycle workspace root split ratio (50/67/33) or set exact percentage",
+      resolve: (arg) => {
+        const a = (arg || "cycle").toLowerCase();
+        if (a === "cycle" || a === "") return () => hlwmSetRootRatio("cycle");
+        const n = parseInt(a, 10);
+        return !isNaN(n) && n >= 10 && n <= 90 ? () => hlwmSetRootRatio(n) : null;
+      }
+    },
+    {
+      name: "layout_preset",
+      options: "<full|half|third|middle|3col>",
+      defaultKeys: "none",
+      desc: "Apply named split template (full, 50/50, 25/75, 20/60/20, 33/34/33)",
+      resolve: (arg) => {
+        const a = (arg || "").toLowerCase();
+        if (a === "full" || a === "half" || a === "third" || a === "middle" || a === "3col") {
+          return () => hlwmApplyLayoutPreset(a);
+        }
+        return null;
+      }
+    },
+    {
+      name: "fast_strip",
+      options: "<top|bottom>",
+      defaultKeys: "none",
+      desc: "Wrap workspace tree under a new root split with a 22% full-width top/bottom strip",
+      resolve: (arg) => {
+        const a = (arg || "bottom").toLowerCase();
+        if (a === "top" || a === "up") return () => hlwmFastStrip("top");
+        if (a === "bottom" || a === "down") return () => hlwmFastStrip("bottom");
+        return null;
+      }
+    },
+    {
+      name: "gap",
+      options: "<toggle|+|-|0..40>",
+      defaultKeys: "none",
+      desc: "Toggle gap (gap <-> 0), adjust +/-2px, or set exact pixel gap (0..40)",
+      resolve: (arg) => {
+        const a = (arg || "toggle").toLowerCase();
+        if (a === "toggle" || a === "") return () => hlwmAdjustGap("toggle");
+        if (a === "+" || a === "inc") return () => hlwmAdjustGap("+");
+        if (a === "-" || a === "dec") return () => hlwmAdjustGap("-");
+        const n = parseInt(a, 10);
+        return !isNaN(n) && n >= 0 && n <= 40 ? () => hlwmAdjustGap(n) : null;
+      }
+    },
+    {
       name: "create_frame",
       defaultKeys: "none",
       fakeNotionKeys: "ALTMETA+X",
@@ -10893,6 +11519,65 @@ ${pct}${padLine}`;
       defaultKeys: "none",
       desc: "Toggle sticky global floating layer (pinned full-screen FloatMon VM)",
       resolve: () => () => toggleFloatMon()
+    },
+    {
+      name: "vm_preset",
+      options: "<cycle|1|2|3>",
+      defaultKeys: "none",
+      desc: "Cycle ultrawide VM layouts (1: 100%, 2: 25|75, 3: 24|52|24)",
+      resolve: (arg) => {
+        const a = (arg || "cycle").toLowerCase();
+        if (a === "cycle" || a === "") return () => applyVmLayoutPreset("cycle");
+        if (a === "1") return () => applyVmLayoutPreset(1);
+        if (a === "2") return () => applyVmLayoutPreset(2);
+        if (a === "3") return () => applyVmLayoutPreset(3);
+        return null;
+      }
+    },
+    {
+      name: "shift_to_monitor",
+      options: "<next|prev|0..N>",
+      defaultKeys: "none",
+      desc: "Move focused window directly to another Virtual Monitor or display",
+      resolve: (arg) => {
+        const a = (arg || "next").toLowerCase();
+        if (a === "next" || a === "+1") return () => shiftWindowToMonitor("next");
+        if (a === "prev" || a === "-1") return () => shiftWindowToMonitor("prev");
+        if (a === "physical" || a === "phys") return () => shiftWindowToMonitor(0);
+        const n = parseInt(a, 10);
+        return !isNaN(n) && n >= 0 ? () => shiftWindowToMonitor(n) : null;
+      }
+    },
+    {
+      name: "move_ws_follow",
+      options: "<next|prev|1..20>",
+      defaultKeys: "none",
+      desc: "Move focused window to adjacent WS (skipping VM-visible) or WS N and follow it",
+      resolve: (arg) => {
+        const a = (arg || "next").toLowerCase();
+        if (a === "next" || a === "+1") return () => hlwmMoveWindowToWorkspaceAndFollow("next");
+        if (a === "prev" || a === "-1") return () => hlwmMoveWindowToWorkspaceAndFollow("prev");
+        const n = parseInt(a, 10);
+        return !isNaN(n) && n >= 1 && n <= 20 ? () => hlwmMoveWindowToWorkspaceAndFollow(n - 1) : null;
+      }
+    },
+    {
+      name: "merge_tag",
+      options: "<src> [dst]",
+      defaultKeys: "none",
+      desc: "Move all windows from workspace <src> (1..20) into [dst] (default: active WS)",
+      resolve: (arg) => {
+        const parts = (arg || "").trim().split(/\s+/).filter(Boolean);
+        if (parts.length === 0) return null;
+        const src = parseInt(parts[0], 10);
+        if (isNaN(src) || src < 1 || src > 20) return null;
+        if (parts.length >= 2) {
+          const dst = parseInt(parts[1], 10);
+          if (isNaN(dst) || dst < 1 || dst > 20) return null;
+          return () => hlwmMergeWorkspace(src - 1, dst - 1);
+        }
+        return () => hlwmMergeWorkspace(src - 1);
+      }
     },
     {
       name: "pseudotile",

@@ -26,17 +26,28 @@ import {
   setMetaModifiers,
 } from './config';
 import {
+  hlwmAdjustGap,
+  hlwmApplyLayoutPreset,
   hlwmCloseAndRemove,
   hlwmCloseOrKill,
   hlwmCloseOrRemove,
   hlwmCycleAllWindows,
   hlwmCycleLayout,
+  hlwmFastStrip,
   hlwmFocusDirection,
+  hlwmFocusEdge,
+  hlwmMergeWorkspace,
   hlwmMinimizeFocusedWindow,
+  hlwmMirrorTree,
   hlwmMoveFocusedWindowToWorkspace,
+  hlwmMoveWindowToWorkspaceAndFollow,
   hlwmResizeDirection,
   hlwmRotateTree,
+  hlwmSetLayout,
+  hlwmSetRootRatio,
   hlwmShiftDirection,
+  hlwmShiftEdge,
+  hlwmSplitAndFocus,
   hlwmSplitExplode,
   hlwmToggleExpose,
   hlwmToggleFloatingFocused,
@@ -92,9 +103,11 @@ import {
 import { getLeafFrames, normalizeFrameTabsAndScroll } from './tree';
 import { saveUserPrefs } from './userPrefs';
 import {
+  applyVmLayoutPreset,
   canonicalKeySpec,
   cycleVirtualMonitorsOnScreen,
   parseVimKeySpec,
+  shiftWindowToMonitor,
   toggleFloatMon,
   toggleFocusBetweenPhysicalAndLastVM,
   toggleVirtualDualHead,
@@ -756,6 +769,118 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     resolve: () => () => hlwmRotateTree(),
   },
   {
+    name: 'mirror',
+    options: '<h|v|both>',
+    defaultKeys: 'none',
+    desc: 'Flip workspace split tree horizontally (h), vertically (v), or both (180°)',
+    resolve: (arg) => {
+      const a = (arg || 'h').toLowerCase();
+      if (a === 'h' || a === 'horizontal') return () => hlwmMirrorTree('h');
+      if (a === 'v' || a === 'vertical') return () => hlwmMirrorTree('v');
+      if (a === 'both' || a === 'hv' || a === 'vh') return () => hlwmMirrorTree('both');
+      return null;
+    },
+  },
+  {
+    name: 'set_layout',
+    options: '<vertical|horizontal|max|grid>',
+    defaultKeys: 'none',
+    desc: 'Set active frame layout algorithm directly without cycling',
+    resolve: (arg) => {
+      const a = (arg || '').toLowerCase();
+      if (a === 'v' || a === 'vertical') return () => hlwmSetLayout('vertical');
+      if (a === 'h' || a === 'horizontal') return () => hlwmSetLayout('horizontal');
+      if (a === 'm' || a === 'max') return () => hlwmSetLayout('max');
+      if (a === 'g' || a === 'grid') return () => hlwmSetLayout('grid');
+      return null;
+    },
+  },
+  {
+    name: 'split_focus',
+    options: '<left|right|top|bottom>',
+    defaultKeys: 'none',
+    desc: '4-way split active frame and immediately focus & arm the new empty frame',
+    resolve: (arg) => {
+      const a = (arg || '').toLowerCase();
+      if (a === 'left' || a === 'l') return () => hlwmSplitAndFocus('left');
+      if (a === 'right' || a === 'r') return () => hlwmSplitAndFocus('right');
+      if (a === 'top' || a === 'up' || a === 'u') return () => hlwmSplitAndFocus('top');
+      if (a === 'bottom' || a === 'down' || a === 'd') return () => hlwmSplitAndFocus('bottom');
+      return null;
+    },
+  },
+  {
+    name: 'focus_edge',
+    options: '<left|down|up|right>',
+    defaultKeys: 'none',
+    desc: 'Jump focus directly to the outermost frame on that edge of the workspace',
+    resolve: (arg) => {
+      const dir = resolveDirectionArg(arg);
+      return dir ? () => hlwmFocusEdge(dir) : null;
+    },
+  },
+  {
+    name: 'shift_edge',
+    options: '<left|down|up|right>',
+    defaultKeys: 'none',
+    desc: 'Shift focused window directly to the outermost frame on that edge',
+    resolve: (arg) => {
+      const dir = resolveDirectionArg(arg);
+      return dir ? () => hlwmShiftEdge(dir) : null;
+    },
+  },
+  {
+    name: 'root_ratio',
+    options: '<cycle|50|67|33|10..90>',
+    defaultKeys: 'none',
+    desc: 'Cycle workspace root split ratio (50/67/33) or set exact percentage',
+    resolve: (arg) => {
+      const a = (arg || 'cycle').toLowerCase();
+      if (a === 'cycle' || a === '') return () => hlwmSetRootRatio('cycle');
+      const n = parseInt(a, 10);
+      return !isNaN(n) && n >= 10 && n <= 90 ? () => hlwmSetRootRatio(n) : null;
+    },
+  },
+  {
+    name: 'layout_preset',
+    options: '<full|half|third|middle|3col>',
+    defaultKeys: 'none',
+    desc: 'Apply named split template (full, 50/50, 25/75, 20/60/20, 33/34/33)',
+    resolve: (arg) => {
+      const a = (arg || '').toLowerCase();
+      if (a === 'full' || a === 'half' || a === 'third' || a === 'middle' || a === '3col') {
+        return () => hlwmApplyLayoutPreset(a);
+      }
+      return null;
+    },
+  },
+  {
+    name: 'fast_strip',
+    options: '<top|bottom>',
+    defaultKeys: 'none',
+    desc: 'Wrap workspace tree under a new root split with a 22% full-width top/bottom strip',
+    resolve: (arg) => {
+      const a = (arg || 'bottom').toLowerCase();
+      if (a === 'top' || a === 'up') return () => hlwmFastStrip('top');
+      if (a === 'bottom' || a === 'down') return () => hlwmFastStrip('bottom');
+      return null;
+    },
+  },
+  {
+    name: 'gap',
+    options: '<toggle|+|-|0..40>',
+    defaultKeys: 'none',
+    desc: 'Toggle gap (gap <-> 0), adjust +/-2px, or set exact pixel gap (0..40)',
+    resolve: (arg) => {
+      const a = (arg || 'toggle').toLowerCase();
+      if (a === 'toggle' || a === '') return () => hlwmAdjustGap('toggle');
+      if (a === '+' || a === 'inc') return () => hlwmAdjustGap('+');
+      if (a === '-' || a === 'dec') return () => hlwmAdjustGap('-');
+      const n = parseInt(a, 10);
+      return !isNaN(n) && n >= 0 && n <= 40 ? () => hlwmAdjustGap(n) : null;
+    },
+  },
+  {
     name: 'create_frame',
     defaultKeys: 'none',
     fakeNotionKeys: 'ALTMETA+X',
@@ -833,6 +958,65 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     defaultKeys: 'none',
     desc: 'Toggle sticky global floating layer (pinned full-screen FloatMon VM)',
     resolve: () => () => toggleFloatMon(),
+  },
+  {
+    name: 'vm_preset',
+    options: '<cycle|1|2|3>',
+    defaultKeys: 'none',
+    desc: 'Cycle ultrawide VM layouts (1: 100%, 2: 25|75, 3: 24|52|24)',
+    resolve: (arg) => {
+      const a = (arg || 'cycle').toLowerCase();
+      if (a === 'cycle' || a === '') return () => applyVmLayoutPreset('cycle');
+      if (a === '1') return () => applyVmLayoutPreset(1);
+      if (a === '2') return () => applyVmLayoutPreset(2);
+      if (a === '3') return () => applyVmLayoutPreset(3);
+      return null;
+    },
+  },
+  {
+    name: 'shift_to_monitor',
+    options: '<next|prev|0..N>',
+    defaultKeys: 'none',
+    desc: 'Move focused window directly to another Virtual Monitor or display',
+    resolve: (arg) => {
+      const a = (arg || 'next').toLowerCase();
+      if (a === 'next' || a === '+1') return () => shiftWindowToMonitor('next');
+      if (a === 'prev' || a === '-1') return () => shiftWindowToMonitor('prev');
+      if (a === 'physical' || a === 'phys') return () => shiftWindowToMonitor(0);
+      const n = parseInt(a, 10);
+      return !isNaN(n) && n >= 0 ? () => shiftWindowToMonitor(n) : null;
+    },
+  },
+  {
+    name: 'move_ws_follow',
+    options: '<next|prev|1..20>',
+    defaultKeys: 'none',
+    desc: 'Move focused window to adjacent WS (skipping VM-visible) or WS N and follow it',
+    resolve: (arg) => {
+      const a = (arg || 'next').toLowerCase();
+      if (a === 'next' || a === '+1') return () => hlwmMoveWindowToWorkspaceAndFollow('next');
+      if (a === 'prev' || a === '-1') return () => hlwmMoveWindowToWorkspaceAndFollow('prev');
+      const n = parseInt(a, 10);
+      return !isNaN(n) && n >= 1 && n <= 20 ? () => hlwmMoveWindowToWorkspaceAndFollow(n - 1) : null;
+    },
+  },
+  {
+    name: 'merge_tag',
+    options: '<src> [dst]',
+    defaultKeys: 'none',
+    desc: 'Move all windows from workspace <src> (1..20) into [dst] (default: active WS)',
+    resolve: (arg) => {
+      const parts = (arg || '').trim().split(/\s+/).filter(Boolean);
+      if (parts.length === 0) return null;
+      const src = parseInt(parts[0], 10);
+      if (isNaN(src) || src < 1 || src > 20) return null;
+      if (parts.length >= 2) {
+        const dst = parseInt(parts[1], 10);
+        if (isNaN(dst) || dst < 1 || dst > 20) return null;
+        return () => hlwmMergeWorkspace(src - 1, dst - 1);
+      }
+      return () => hlwmMergeWorkspace(src - 1);
+    },
   },
   {
     name: 'pseudotile',
