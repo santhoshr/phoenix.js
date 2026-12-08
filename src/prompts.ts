@@ -8,12 +8,15 @@ import { hlwmMoveFocusedWindowToWorkspace, unminimizeWindowByHash } from './herb
 import { notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
 import {
   KEYBIND_ACTIONS,
+  NAV_ACTION_NAMES,
+  NON_REPEATABLE_ACTION_NAMES,
   applyKeyOverrideCommand,
   applyMetaCommand,
   getActionDefaultKeys,
   getActiveKeysForAction,
   getAdditionalKeysForAction,
   recordLastExecutedAction,
+  recordLastNavAction,
   registerAllKeybindings,
 } from './keybindings';
 import { applyLayout } from './layout';
@@ -1993,6 +1996,242 @@ const HELP_PALETTE_COMMANDS: HelpPaletteCommand[] = [
 ];
 
 let helpCommandMode = false;
+let cmdHistoryIndex = -1;
+let cmdDraftBeforeHistory = '';
+let tabCompMatches: string[] = [];
+let tabCompIndex = -1;
+let tabCompStatus = '';
+let programmaticHelpInputUpdate = false;
+
+function resetCommandInputNavigation(): void {
+  cmdHistoryIndex = -1;
+  cmdDraftBeforeHistory = '';
+  tabCompMatches = [];
+  tabCompIndex = -1;
+  tabCompStatus = '';
+}
+
+function recordCommandHistory(rawCmd: string): void {
+  const cmd = rawCmd.trim();
+  if (!cmd) return;
+  const idx = STATE.commandHistory.indexOf(cmd);
+  if (idx >= 0) STATE.commandHistory.splice(idx, 1);
+  STATE.commandHistory.unshift(cmd);
+  if (STATE.commandHistory.length > 40) {
+    STATE.commandHistory.length = 40;
+  }
+  saveUserPrefs();
+}
+
+function setHelpSearchInputText(newText: string): void {
+  if (!STATE.helpSearchModal) return;
+  programmaticHelpInputUpdate = true;
+  try {
+    STATE.helpSearchModal.text = newText;
+  } catch (e) {}
+  programmaticHelpInputUpdate = false;
+  renderHelpOverlay(newText);
+}
+
+function stepCommandHistory(delta: number): void {
+  if (!helpCommandMode || !STATE.helpSearchModal || STATE.commandHistory.length === 0) return;
+  tabCompMatches = [];
+  tabCompIndex = -1;
+  tabCompStatus = '';
+
+  if (cmdHistoryIndex === -1) {
+    if (delta < 0) return; // Down when already at draft
+    cmdDraftBeforeHistory = STATE.helpFilter;
+    cmdHistoryIndex = 0;
+  } else {
+    const nextIdx = cmdHistoryIndex + delta;
+    if (nextIdx < 0) {
+      cmdHistoryIndex = -1;
+      setHelpSearchInputText(cmdDraftBeforeHistory);
+      return;
+    }
+    if (nextIdx >= STATE.commandHistory.length) {
+      cmdHistoryIndex = STATE.commandHistory.length - 1;
+    } else {
+      cmdHistoryIndex = nextIdx;
+    }
+  }
+  const entry = STATE.commandHistory[cmdHistoryIndex];
+  if (entry !== undefined) {
+    setHelpSearchInputText(entry);
+  }
+}
+
+function extractOptionChoices(optionsStr?: string): string[] {
+  if (!optionsStr) return [];
+  const out: string[] = [];
+  const groups = optionsStr.match(/<[^>]+>/g) || [];
+  if (groups.length === 0) return out;
+  const firstGroup = (groups[0] || '').slice(1, -1);
+  for (const rawTok of firstGroup.split('|')) {
+    const tok = rawTok.trim();
+    if (!tok || tok.includes('..')) continue;
+    if (!out.includes(tok)) out.push(tok);
+  }
+  return out;
+}
+
+function longestCommonPrefix(items: string[]): string {
+  if (items.length === 0) return '';
+  let prefix = items[0];
+  for (let i = 1; i < items.length; i++) {
+    while (prefix.length > 0 && !items[i].toLowerCase().startsWith(prefix.toLowerCase())) {
+      prefix = prefix.slice(0, -1);
+    }
+    if (!prefix) break;
+  }
+  return prefix;
+}
+
+function buildTabCompletionCandidates(rawText: string): string[] {
+  const candidates: string[] = [];
+  const seen = new Set<string>();
+  const push = (val: string) => {
+    const key = val.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      candidates.push(val);
+    }
+  };
+
+  const trimmedStart = rawText.trimStart();
+  if (!trimmedStart) {
+    for (const h of STATE.commandHistory) push(h);
+    return candidates;
+  }
+
+  const hasSpace = /\s/.test(trimmedStart);
+  if (!hasSpace) {
+    const q = trimmedStart.toLowerCase();
+    // 1. Built-in palette commands
+    for (const c of HELP_PALETTE_COMMANDS) {
+      if (c.name.startsWith(q)) {
+        const needsArg = ['keybind', 'unkeybind', 'meta'].includes(c.name);
+        push(needsArg ? `${c.name} ` : c.name);
+      }
+      if (c.aliases) {
+        for (const al of c.aliases) {
+          if (al.startsWith(q)) {
+            const needsArg = ['kb', 'ukb'].includes(al);
+            push(needsArg ? `${al} ` : al);
+          }
+        }
+      }
+    }
+    // 2. Exposed WM actions
+    for (const act of KEYBIND_ACTIONS) {
+      if (act.name.toLowerCase().startsWith(q)) {
+        push(act.options ? `${act.name} ` : act.name);
+      }
+    }
+    // 3. Matching history entries
+    for (const h of STATE.commandHistory) {
+      if (h.toLowerCase().startsWith(q)) push(h);
+    }
+    return candidates;
+  }
+
+  // Multi-token completion: <cmd> <arg...>
+  const trailingSpace = /\s$/.test(trimmedStart);
+  const parts = trimmedStart.trim().split(/\s+/).filter(Boolean);
+  const cmd = (parts[0] || '').toLowerCase();
+  const qFull = trimmedStart.toLowerCase();
+
+  // First include matching history entries
+  for (const h of STATE.commandHistory) {
+    if (h.toLowerCase().startsWith(qFull) && h.toLowerCase() !== qFull) {
+      push(h);
+    }
+  }
+
+  if (cmd === 'kb' || cmd === 'keybind') {
+    if (parts.length === 1 || (parts.length === 2 && !trailingSpace)) {
+      const partial = parts.length === 2 ? parts[1].toLowerCase() : '';
+      const subCmds = ['rebind ', 'add ', 'remove ', 'reset'];
+      for (const sc of subCmds) {
+        if (sc.startsWith(partial)) push(`${parts[0]} ${sc}`);
+      }
+      for (const act of KEYBIND_ACTIONS) {
+        if (act.name.toLowerCase().startsWith(partial)) {
+          push(`${parts[0]} ${act.name} `);
+        }
+      }
+    } else if (parts.length === 2 || (parts.length === 3 && !trailingSpace)) {
+      const targetAct = KEYBIND_ACTIONS.find((a) => a.name.toLowerCase() === parts[1].toLowerCase());
+      if (targetAct && targetAct.options) {
+        const partial = parts.length === 3 ? parts[2].toLowerCase() : '';
+        for (const opt of extractOptionChoices(targetAct.options)) {
+          if (opt.toLowerCase().startsWith(partial)) {
+            push(`${parts[0]} ${parts[1]} ${opt} `);
+          }
+        }
+      }
+    }
+    return candidates;
+  }
+
+  if (cmd === 'meta') {
+    const partial = parts.length >= 2 && !trailingSpace ? parts[1].toLowerCase() : '';
+    for (const opt of ['c-a', 'c-a-m', 'altmeta ', 'reset']) {
+      if (opt.startsWith(partial)) push(`${parts[0]} ${opt}`);
+    }
+    return candidates;
+  }
+
+  const exactAct = KEYBIND_ACTIONS.find((a) => a.name.toLowerCase() === cmd);
+  if (exactAct && exactAct.options) {
+    const partial = parts.length >= 2 && !trailingSpace ? parts[1].toLowerCase() : '';
+    for (const opt of extractOptionChoices(exactAct.options)) {
+      if (opt.toLowerCase().startsWith(partial)) {
+        push(`${parts[0]} ${opt}`);
+      }
+    }
+  }
+
+  return candidates;
+}
+
+function handleCommandTabCompletion(): void {
+  if (!helpCommandMode || !STATE.helpSearchModal) return;
+  const current = STATE.helpFilter || '';
+
+  if (tabCompMatches.length > 0) {
+    tabCompIndex = (tabCompIndex + 1) % tabCompMatches.length;
+    tabCompStatus = `Tab ${tabCompIndex + 1}/${tabCompMatches.length}`;
+    setHelpSearchInputText(tabCompMatches[tabCompIndex]);
+    return;
+  }
+
+  const matches = buildTabCompletionCandidates(current);
+  if (matches.length === 0) return;
+
+  if (matches.length === 1) {
+    tabCompMatches = [];
+    tabCompIndex = -1;
+    tabCompStatus = '';
+    setHelpSearchInputText(matches[0]);
+    return;
+  }
+
+  const lcp = longestCommonPrefix(matches);
+  if (lcp.length > current.length) {
+    tabCompMatches = matches;
+    tabCompIndex = -1;
+    tabCompStatus = `${matches.length} matches`;
+    setHelpSearchInputText(lcp);
+    return;
+  }
+
+  tabCompMatches = matches;
+  tabCompIndex = 0;
+  tabCompStatus = `Tab 1/${matches.length}`;
+  setHelpSearchInputText(matches[0]);
+}
 
 function findHelpPaletteCommand(query: string): HelpPaletteCommand | null {
   const q = query.trim().toLowerCase();
@@ -2020,26 +2259,93 @@ function bindHelpKeys(includeSearchTriggers: boolean): void {
     if (id) STATE.helpKeys.push(id);
   };
   bindTemp('escape', [], () => closeHelpOverlay());
+  if (helpCommandMode && STATE.helpSearching) {
+    bindTemp('tab', [], () => handleCommandTabCompletion());
+    bindTemp('up', [], () => stepCommandHistory(1));
+    bindTemp('down', [], () => stepCommandHistory(-1));
+  }
   if (includeSearchTriggers) {
     bindTemp('/', [], () => openHelpSearchInput(false));
     bindTemp('/', ['shift'], () => openHelpSearchInput(false));
-    bindTemp('space', [], () => openHelpSearchInput(true));
   }
 }
 
-function activeHelpLines(): string[] {
-  return STATE.fakeNotionWM ? HELP_KEYBINDING_LINES : HLWM_HELP_KEYBINDING_LINES;
+function buildDynamicHelpLines(includeUnbound = false): string[] {
+  const lines: string[] = [];
+  const keyColWidth = 28;
+
+  for (const act of KEYBIND_ACTIONS) {
+    const defKeys = getActionDefaultKeys(act);
+    const addl = getAdditionalKeysForAction(act.name);
+    const isBound = defKeys !== 'none' || addl.length > 0;
+    if (!isBound && !includeUnbound) continue;
+
+    let keyText = '';
+    if (defKeys !== 'none' && addl.length > 0) {
+      keyText = `${defKeys} (+${addl.join(', ')})`;
+    } else if (defKeys !== 'none') {
+      keyText = defKeys;
+    } else if (addl.length > 0) {
+      keyText = addl.join(', ');
+    } else {
+      keyText = `(${ALTMETA_LABEL}+/ cmd)`;
+    }
+    const actionTag = act.options ? `${act.name} ${act.options}` : act.name;
+    lines.push(`${keyText.padEnd(keyColWidth, ' ')} : ${act.desc}  [${actionTag}]`);
+  }
+
+  if (STATE.keyOverrides.length > 0) {
+    lines.push(`─── Custom Key Overrides (${STATE.keyOverrides.length}) ───`);
+    STATE.keyOverrides.forEach((ov, idx) => {
+      const fromLabel = ov.fromRaw || ov.fromSpec;
+      if (ov.op === 'remove') {
+        lines.push(`  #${idx + 1} remove  ${fromLabel}`);
+      } else {
+        const toLabel = ov.toRaw || ov.toSpec || '';
+        const arrow = ov.op === 'rebind' ? '→' : '+→';
+        lines.push(`  #${idx + 1} ${ov.op.padEnd(6, ' ')}  ${fromLabel} ${arrow} ${toLabel}`);
+      }
+    });
+  }
+
+  if (STATE.windowKeybinds.length > 0) {
+    lines.push(`─── App / Window Shortcuts (${STATE.windowKeybinds.length} — CTRL+${ALTMETA_LABEL}+K) ───`);
+    for (const kb of STATE.windowKeybinds) {
+      const target = kb.matchClass ? `${kb.appName} [class]` : `${kb.appName}${kb.title ? ' — ' + kb.title.slice(0, 26) : ''}`;
+      lines.push(`  ${kb.spec.padEnd(18, ' ')} : ${target}`);
+    }
+  }
+
+  const vmKeyLines: string[] = [];
+  for (const sid of Object.keys(STATE.screens)) {
+    const ss = STATE.screens[sid];
+    if (!ss) continue;
+    for (const vm of ss.virtualMonitors) {
+      if (!vm.keybinds || vm.keybinds.length === 0) continue;
+      for (const kb of vm.keybinds) {
+        vmKeyLines.push(`  ${kb.spec.padEnd(18, ' ')} : ${kb.action} ${vm.name}`);
+      }
+    }
+  }
+  if (vmKeyLines.length > 0) {
+    lines.push(`─── Virtual Monitor Shortcuts (${vmKeyLines.length} — ${META_LABEL}+F8) ───`);
+    lines.push(...vmKeyLines);
+  }
+
+  return lines;
 }
 
-function filterHelpLines(query: string): string[] {
-  const lines = activeHelpLines();
+function filterHelpLines(query: string): { matched: string[]; total: number } {
   const q = (query || '').trim().toLowerCase();
-  if (!q) return lines;
+  const lines = buildDynamicHelpLines(Boolean(q));
+  if (!q) return { matched: lines, total: lines.length };
   const tokens = q.split(/\s+/).filter(Boolean);
-  return lines.filter((line) => {
+  const matched = lines.filter((line) => {
+    if (line.startsWith('───')) return false;
     const lower = line.toLowerCase();
     return tokens.every((tok) => lower.includes(tok));
   });
+  return { matched, total: lines.length };
 }
 
 function buildKeyOverridesHelpLines(rawRest: string, isUnkeybind = false): string[] {
@@ -2125,9 +2431,9 @@ function buildKeyOverridesHelpLines(rawRest: string, isUnkeybind = false): strin
 
   lines.push(
     '─── Usage (aliases: kb = keybind, ukb = unkeybind) ───',
-    '  <space>kb <action> [opt] <key>       : Bind action (e.g. kb zoom m-z | kb focus left a-left)',
-    '  <space>kb rebind|add <old> <new>     : Move or duplicate a built-in shortcut',
-    '  <space>ukb <key | # # ...>           : Disable shortcut or remove override #  │  kb reset'
+    '  kb <action> [opt] <key>       : Bind action (e.g. kb zoom m-z | kb focus left a-left)',
+    '  kb rebind|add <old> <new>     : Move or duplicate a built-in shortcut',
+    '  ukb <key | # # ...>           : Disable shortcut or remove override #  │  kb reset'
   );
   return lines;
 }
@@ -2137,11 +2443,11 @@ function buildMetaHelpLines(): string[] {
     `  Current META    : ${META_LABEL}`,
     `  Current ALTMETA : ${ALTMETA_LABEL}`,
     '─── Usage (modifiers: c=Ctrl, a=Alt, s=Shift, m=Cmd) ───',
-    '  <space>meta c-a            : Set META=Ctrl+Alt, ALTMETA=Ctrl+Alt+Shift',
-    '  <space>meta c-a-m          : Set META=Ctrl+Alt+Cmd (Hyper), ALTMETA=+Shift',
-    '  <space>meta a c-s          : Set META=Alt and ALTMETA=Ctrl+Shift explicitly',
-    '  <space>meta altmeta m-s    : Change ALTMETA only (keep current META)',
-    '  <space>meta reset          : Restore default META=Alt, ALTMETA=Alt+Shift',
+    '  meta c-a            : Set META=Ctrl+Alt, ALTMETA=Ctrl+Alt+Shift',
+    '  meta c-a-m          : Set META=Ctrl+Alt+Cmd (Hyper), ALTMETA=+Shift',
+    '  meta a c-s          : Set META=Alt and ALTMETA=Ctrl+Shift explicitly',
+    '  meta altmeta m-s    : Change ALTMETA only (keep current META)',
+    '  meta reset          : Restore default META=Alt, ALTMETA=Alt+Shift',
   ];
 }
 
@@ -2150,13 +2456,19 @@ function buildCommandPaletteBodyLines(rawCmdText: string, cmdQuery: string): str
   const matchedCmds = filterHelpPaletteCommands(cmdQuery);
 
   if (!cmdQuery) {
+    if (STATE.commandHistory.length > 0) {
+      const recent = STATE.commandHistory.slice(0, 5);
+      lines.push(`─── Recent History (${STATE.commandHistory.length} saved — ↑/↓ or Tab) ───`);
+      lines.push(`  ${recent.join('  │  ')}`);
+    }
+    lines.push('─── Built-in Commands ───');
     for (const c of matchedCmds) {
-      lines.push(`  <space>${c.name}`.padEnd(18, ' ') + `: ${c.desc}`);
+      lines.push(`  ${c.name}`.padEnd(14, ' ') + `: ${c.desc}`);
     }
     const sortedNames = KEYBIND_ACTIONS.map((a) => a.name).sort();
     const cols = 4;
     const colWidth = 19;
-    lines.push(`─── WM Actions (${KEYBIND_ACTIONS.length} — type <action> [arg] + Enter to run) ───`);
+    lines.push(`─── WM Actions (${KEYBIND_ACTIONS.length} — type <action> [arg] + Enter, Tab to complete) ───`);
     for (let i = 0; i < sortedNames.length; i += cols) {
       const row = sortedNames
         .slice(i, i + cols)
@@ -2172,9 +2484,17 @@ function buildCommandPaletteBodyLines(rawCmdText: string, cmdQuery: string): str
   const firstTok = (parts[0] || '').toLowerCase();
   const argText = parts.slice(1).join(' ');
 
+  const matchedHistory = STATE.commandHistory
+    .filter((h) => h.toLowerCase().includes(cmdQuery))
+    .slice(0, 4);
+  if (matchedHistory.length > 0) {
+    lines.push(`─── Matching History (↑/↓ or Tab) ───`);
+    lines.push(`  ${matchedHistory.join('  │  ')}`);
+  }
+
   if (matchedCmds.length > 0 && parts.length === 1) {
     for (const c of matchedCmds) {
-      lines.push(`  <space>${c.name}`.padEnd(18, ' ') + `: ${c.desc}`);
+      lines.push(`  ${c.name}`.padEnd(14, ' ') + `: ${c.desc}`);
     }
   }
 
@@ -2198,7 +2518,7 @@ function buildCommandPaletteBodyLines(rawCmdText: string, cmdQuery: string): str
             ? '  [✓ ready]'
             : '  [invalid arg]'
           : '';
-      lines.push(`  <space>${act.name}${optsPart}${readyTag}`);
+      lines.push(`  ${act.name}${optsPart}${readyTag}`);
       lines.push(`    ${act.desc}  (${getActionDefaultKeys(act)})`);
     }
     if (matchedActs.length > maxShown) {
@@ -2219,8 +2539,8 @@ function renderHelpOverlay(filterQuery?: string): void {
     STATE.helpFilter = String(filterQuery || '');
   }
 
-  const isCmdMode = helpCommandMode || STATE.helpFilter.startsWith(' ');
-  const rawCmdText = helpCommandMode ? STATE.helpFilter : STATE.helpFilter.slice(1);
+  const isCmdMode = helpCommandMode;
+  const rawCmdText = STATE.helpFilter;
   const cmdQuery = rawCmdText.trim().toLowerCase();
   const trimmedCmd = rawCmdText.trimStart();
   const isDebugCmd = isCmdMode && cmdQuery === 'debug';
@@ -2230,21 +2550,22 @@ function renderHelpOverlay(filterQuery?: string): void {
   const keyRest = isKeyCmd
     ? trimmedCmd.replace(/^(?:keybind|kb|unkeybind|ukb)\s*/i, '')
     : '';
-  const allLines = activeHelpLines();
-  const matched = isCmdMode ? [] : filterHelpLines(STATE.helpFilter);
+  const helpResult = isCmdMode ? { matched: [], total: 0 } : filterHelpLines(STATE.helpFilter);
+  const matched = helpResult.matched;
   const hasFilter = STATE.helpFilter.trim().length > 0;
   const wmTitle = STATE.fakeNotionWM ? 'herbstluftwm (fakeNotion)' : 'herbstluftwm';
+  const tabBadge = tabCompStatus ? ` │ ${tabCompStatus}` : '';
   const header = isDebugCmd
     ? `─── ${wmTitle} Startup Debug (Press Enter to copy to clipboard) ───`
     : isKeyCmd
-    ? `─── ${wmTitle} Key Overrides (<space>keybind|kb | <space>unkeybind|ukb) ───`
+    ? `─── ${wmTitle} Key Overrides (keybind|kb │ unkeybind|ukb)${tabBadge} ───`
     : isMetaCmd
-    ? `─── ${wmTitle} Modifier Remap (<space>meta <mods> [altmetaMods]) ───`
+    ? `─── ${wmTitle} Modifier Remap (meta <mods> [altmetaMods])${tabBadge} ───`
     : isCmdMode
-    ? `─── ${wmTitle} Commands & Actions (<space>cmd [arg]) ───`
+    ? `─── ${wmTitle} Command Panel (${ALTMETA_LABEL}+/)${tabBadge} ───`
     : hasFilter
-    ? `─── ${wmTitle} Keybindings │ Filter: "${STATE.helpFilter.trim()}" (${matched.length}/${allLines.length}) ───`
-    : `─── ${wmTitle} Keybindings (META = ${META_LABEL}, ALTMETA = ${ALTMETA_LABEL}) ───`;
+    ? `─── ${wmTitle} Help │ Filter: "${STATE.helpFilter.trim()}" (${matched.length}/${helpResult.total}) ───`
+    : `─── ${wmTitle} Configured Keys (META = ${META_LABEL}, ALTMETA = ${ALTMETA_LABEL}) ───`;
   const body = isDebugCmd
     ? (STATE.startupDebugLog || '(No startup debug log captured yet)').split('\n')
     : isKeyCmd
@@ -2257,16 +2578,16 @@ function renderHelpOverlay(filterQuery?: string): void {
     ? matched
     : [`  (No matching keybindings for "${STATE.helpFilter.trim()}")`];
   const footer = isDebugCmd
-    ? '─── Press Enter to copy debug log to clipboard  │  Esc: close ───'
+    ? '─── Enter: copy debug log to clipboard  │  Esc: close ───'
     : isKeyCmd
-    ? '─── Press Enter to apply key override (persists automatically)  │  Esc: close ───'
+    ? '─── Tab: complete  │  ↑/↓: history  │  Enter: apply override  │  Esc: close ───'
     : isMetaCmd
-    ? '─── Press Enter to remap META/ALTMETA (persists automatically)  │  Esc: close ───'
+    ? '─── Tab: complete  │  ↑/↓: history  │  Enter: remap modifiers  │  Esc: close ───'
     : isCmdMode
-    ? '─── Type command + Enter to run  │  Esc: close ───'
+    ? '─── Tab: complete  │  ↑/↓: history  │  Enter: run  │  Esc: close ───'
     : STATE.helpSearching
-    ? '─── Type to filter  │  Leading Space for commands  │  Enter: keep  │  Esc: close ───'
-    : '─── Press / or ? to filter  │  Space for commands  │  Esc: close ───';
+    ? `─── Type to filter configured keys  │  ${ALTMETA_LABEL}+/: Command Panel  │  Esc: close ───`
+    : `─── Press / to filter  │  ${ALTMETA_LABEL}+/: Command Panel  │  Esc: close ───`;
 
   const text = [header].concat(body, [footer]).join('\n');
 
@@ -2283,6 +2604,7 @@ function renderHelpOverlay(filterQuery?: string): void {
     STATE.helpShown = false;
   }
 
+  STATE.helpModal.weight = !isCmdMode && body.length > 34 ? 11 : 12;
   STATE.helpModal.text = text;
   const hf = STATE.helpModal.frame();
   const vf = scr.visibleFrame();
@@ -2314,6 +2636,7 @@ function renderHelpOverlay(filterQuery?: string): void {
 function closeHelpSearchInputOnly(): void {
   STATE.helpSearching = false;
   helpCommandMode = false;
+  resetCommandInputNavigation();
   if (STATE.helpSearchModal) {
     try {
       STATE.helpSearchModal.origin = OFFSCREEN_ORIGIN;
@@ -2329,7 +2652,7 @@ function openHelpSearchInput(asCommandMode = false): void {
   closeHelpSearchInputOnly();
   STATE.helpSearching = true;
   helpCommandMode = asCommandMode;
-  bindHelpKeys(false);
+  resetCommandInputNavigation();
 
   if (asCommandMode) {
     STATE.helpFilter = '';
@@ -2347,22 +2670,30 @@ function openHelpSearchInput(asCommandMode = false): void {
   m.hasShadow = true;
   m.isInput = true;
   m.inputPlaceholder = asCommandMode
-    ? 'Command (keybind/kb, unkeybind/ukb, meta, reset, debug, re, quit, rl, rv, rf, r)...'
-    : 'Filter help, or start with Space for commands (keybind/kb, unkeybind/ukb, meta, reset, ...)';
+    ? 'Command or WM action (Tab: complete │ ↑/↓: history │ Enter: run)...'
+    : 'Filter configured keys & actions...';
   if (!asCommandMode && STATE.helpFilter) {
     m.text = STATE.helpFilter;
   }
   m.textDidChange = (value: string) => {
     if (!STATE.helpOpen) return;
+    if (!programmaticHelpInputUpdate) {
+      resetCommandInputNavigation();
+    }
     renderHelpOverlay(value || '');
   };
   m.textDidCommit = (value: string) => {
     if (!STATE.helpOpen) return;
     const rawVal = String(value || '');
-    if (helpCommandMode || rawVal.startsWith(' ')) {
-      const cmdQuery = (helpCommandMode ? rawVal : rawVal.slice(1)).trim();
+    if (helpCommandMode) {
+      const cmdQuery = rawVal.trim();
+      if (!cmdQuery) {
+        closeHelpOverlay();
+        return;
+      }
       if (/^(?:keybind|kb)\s+/i.test(cmdQuery)) {
         const keyArgs = cmdQuery.replace(/^(?:keybind|kb)\s+/i, '');
+        recordCommandHistory(cmdQuery);
         closeHelpOverlay();
         const res = applyKeyOverrideCommand(keyArgs);
         notifyToast(res.ok ? `⌨ ${res.message}` : `⚠ ${res.message}`, 1.8);
@@ -2370,6 +2701,7 @@ function openHelpSearchInput(asCommandMode = false): void {
       }
       if (/^(?:unkeybind|ukb)\s+/i.test(cmdQuery)) {
         const keyArgs = 'remove ' + cmdQuery.replace(/^(?:unkeybind|ukb)\s+/i, '');
+        recordCommandHistory(cmdQuery);
         closeHelpOverlay();
         const res = applyKeyOverrideCommand(keyArgs);
         notifyToast(res.ok ? `⌨ ${res.message}` : `⚠ ${res.message}`, 1.8);
@@ -2377,6 +2709,7 @@ function openHelpSearchInput(asCommandMode = false): void {
       }
       if (/^meta\s+/i.test(cmdQuery)) {
         const metaArgs = cmdQuery.replace(/^meta\s+/i, '');
+        recordCommandHistory(cmdQuery);
         closeHelpOverlay();
         const res = applyMetaCommand(metaArgs);
         notifyToast(res.ok ? `⌨ ${res.message}` : `⚠ ${res.message}`, 1.8);
@@ -2384,15 +2717,16 @@ function openHelpSearchInput(asCommandMode = false): void {
       }
       const exact = findHelpPaletteCommand(cmdQuery);
       if (exact) {
+        recordCommandHistory(cmdQuery);
         closeHelpOverlay();
         if (!['keybind', 'unkeybind', 'meta', 're', 'quit'].includes(exact.name)) {
-          recordLastExecutedAction(`<space>${exact.name}`, exact.run);
+          recordLastExecutedAction(exact.name, exact.run);
         }
         exact.run();
         return;
       }
 
-      // Direct execution of any exposed KEYBIND_ACTIONS function: <space><action> [arg]
+      // Direct execution of any exposed KEYBIND_ACTIONS function: <action> [arg]
       const actParts = cmdQuery.split(/\s+/).filter(Boolean);
       const actToken = (actParts[0] || '').toLowerCase();
       const actArg = actParts.slice(1).join(' ');
@@ -2404,16 +2738,20 @@ function openHelpSearchInput(asCommandMode = false): void {
         const targetAction = exactAction || (prefixActions.length === 1 ? prefixActions[0] : null);
         if (targetAction) {
           const fn = targetAction.resolve(actArg || undefined);
-          closeHelpOverlay();
           if (fn) {
-            recordLastExecutedAction(
-              `<space>${targetAction.name}${actArg ? ' ' + actArg : ''}`,
-              fn
-            );
+            recordCommandHistory(cmdQuery);
+            closeHelpOverlay();
+            const label = `${targetAction.name}${actArg ? ' ' + actArg : ''}`;
+            if (NAV_ACTION_NAMES.has(targetAction.name)) {
+              recordLastNavAction(label, fn);
+            } else if (!NON_REPEATABLE_ACTION_NAMES.has(targetAction.name)) {
+              recordLastExecutedAction(label, fn);
+            }
             fn();
           } else {
+            closeHelpOverlay();
             notifyToast(
-              `Usage: <space>${targetAction.name}${targetAction.options ? ' ' + targetAction.options : ''}`,
+              `Usage: ${targetAction.name}${targetAction.options ? ' ' + targetAction.options : ''}`,
               1.8
             );
           }
@@ -2423,17 +2761,15 @@ function openHelpSearchInput(asCommandMode = false): void {
 
       const filtered = filterHelpPaletteCommands(cmdQuery);
       if (cmdQuery.length > 0 && filtered.length === 1) {
+        recordCommandHistory(cmdQuery);
         closeHelpOverlay();
         if (!['keybind', 'unkeybind', 'meta', 're', 'quit'].includes(filtered[0].name)) {
-          recordLastExecutedAction(`<space>${filtered[0].name}`, filtered[0].run);
+          recordLastExecutedAction(filtered[0].name, filtered[0].run);
         }
         filtered[0].run();
         return;
       }
-      notifyToast(
-        cmdQuery ? `Unknown command "${cmdQuery}"` : 'Type a command or WM action (e.g. zoom, create_frame, kb, re)',
-        1.5
-      );
+      notifyToast(`Unknown command "${cmdQuery}"`, 1.5);
       closeHelpOverlay();
       return;
     }
@@ -2447,6 +2783,7 @@ function openHelpSearchInput(asCommandMode = false): void {
 
   STATE.helpSearchModal = m;
   syncManagedHotkeysRegistration();
+  bindHelpKeys(false);
   const sf = m.frame();
   const searchY = Math.round(vf.y + vf.height * 0.84 - sf.height);
   m.origin = {
@@ -2507,10 +2844,11 @@ export function closeHelpOverlay(): void {
   }
 }
 
-export function showKeybindingsHelp(): void {
+export function showKeybindingsHelp(asCommandPanel = false): void {
   if (STATE.helpOpen) {
+    const alreadySameMode = helpCommandMode === asCommandPanel;
     closeHelpOverlay();
-    return;
+    if (alreadySameMode) return;
   }
 
   const scr = currentScreen();
@@ -2546,5 +2884,9 @@ export function showKeybindingsHelp(): void {
   STATE.helpOpen = true;
   STATE.helpSearching = false;
   STATE.helpFilter = '';
-  openHelpSearchInput(false);
+  openHelpSearchInput(asCommandPanel);
+}
+
+export function showCommandPanel(): void {
+  showKeybindingsHelp(true);
 }

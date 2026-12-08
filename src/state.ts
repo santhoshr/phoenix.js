@@ -102,6 +102,7 @@ export const STATE: WMState = {
   restoreProgress: null,
   windowKeybinds: [],
   keyOverrides: [],
+  commandHistory: [],
   startupDebugLog: '',
 };
 

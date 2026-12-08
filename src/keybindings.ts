@@ -86,6 +86,7 @@ import {
   queryShellCommand,
   queryVirtualMonitor,
   queryWorkspace,
+  showCommandPanel,
   showKeybindingsHelp,
   switchToAnyLastWindow,
   switchToLastWindowInCurrentSpace,
@@ -153,11 +154,54 @@ let pendingDefaultBindings: ManagedBindingDef[] | null = null;
 let lastDefaultBindingsMap = new Map<string, ManagedBindingDef>();
 
 let lastExecutedAction: { label: string; run: () => void } | null = null;
+let lastNavAction: { label: string; run: () => void } | null = null;
 let isRepeatingAction = false;
-const NON_RECORDED_CALLBACKS = new WeakSet<() => void>();
+const NAV_CALLBACKS = new WeakSet<() => void>();
+const NEVER_RECORDED_CALLBACKS = new WeakSet<() => void>();
+
+export const NAV_ACTION_NAMES = new Set<string>([
+  'focus',
+  'focus_edge',
+  'floating_focused',
+  'cycle_all',
+  'cycle_tab',
+  'cycle_frame',
+  'focus_tab',
+  'scroll_tabs',
+  'last_win',
+  'use_ws',
+  'cycle_ws',
+  'prev_ws',
+  'cycle_monitor',
+  'focus_screen',
+  'toggle_vm',
+]);
+
+export const NON_REPEATABLE_ACTION_NAMES = new Set<string>([
+  ...NAV_ACTION_NAMES,
+  'goto',
+  'help',
+  'command_panel',
+  'repeat_last',
+  'repeat_nav',
+  'vm_menu',
+  'ws_menu',
+  'window_keybind',
+  'pause',
+  'passthrough',
+]);
+
+export function recordLastNavAction(label: string, run: () => void): void {
+  if (isRepeatingAction || NEVER_RECORDED_CALLBACKS.has(run)) return;
+  lastNavAction = { label, run };
+}
 
 export function recordLastExecutedAction(label: string, run: () => void): void {
-  if (isRepeatingAction || NON_RECORDED_CALLBACKS.has(run)) return;
+  if (isRepeatingAction || NEVER_RECORDED_CALLBACKS.has(run)) return;
+  if (NAV_CALLBACKS.has(run)) {
+    lastNavAction = { label, run };
+    return;
+  }
   lastExecutedAction = { label, run };
 }
 
@@ -173,10 +217,37 @@ export function repeatLastExecutedAction(): void {
     isRepeatingAction = false;
   }
 }
-NON_RECORDED_CALLBACKS.add(repeatLastExecutedAction);
+NEVER_RECORDED_CALLBACKS.add(repeatLastExecutedAction);
 
-const openHelpHandler = (): void => showKeybindingsHelp();
-NON_RECORDED_CALLBACKS.add(openHelpHandler);
+export function repeatLastNavAction(): void {
+  if (!lastNavAction) {
+    notifyToast('No previous navigation command to repeat', 1.2);
+    return;
+  }
+  isRepeatingAction = true;
+  try {
+    lastNavAction.run();
+  } finally {
+    isRepeatingAction = false;
+  }
+}
+NEVER_RECORDED_CALLBACKS.add(repeatLastNavAction);
+
+const openHelpHandler = (): void => showKeybindingsHelp(false);
+NEVER_RECORDED_CALLBACKS.add(openHelpHandler);
+
+const openCommandPanelHandler = (): void => showCommandPanel();
+NEVER_RECORDED_CALLBACKS.add(openCommandPanelHandler);
+
+function bindNavKey(key: string, modifiers: ModifierKey[], callback: () => void): void {
+  NAV_CALLBACKS.add(callback);
+  bindKey(key, modifiers, callback);
+}
+
+function bindMetaMenuKey(key: string, modifiers: ModifierKey[], callback: () => void): void {
+  NEVER_RECORDED_CALLBACKS.add(callback);
+  bindKey(key, modifiers, callback);
+}
 
 /**
  * Registers a managed hotkey (buffered during registerModeKeybindings so user keyOverrides
@@ -294,13 +365,13 @@ function resetCurrentWorkspaceOrScratchpad(): void {
 }
 
 function registerSharedKeybindings(): void {
-  // --- Screen, Virtual Monitors & Workspaces ---
-  bindKey('escape', MOD, () => {
+  // --- Screen, Virtual Monitors & Workspaces (navigation — ignored by repeat_last) ---
+  bindNavKey('escape', MOD, () => {
     if (cycleVirtualMonitorsOnScreen(1)) return;
     const scr = currentScreen();
     if (scr) focusScreen(scr.next());
   });
-  bindKey('escape', ALTMOD, () => {
+  bindNavKey('escape', ALTMOD, () => {
     if (cycleVirtualMonitorsOnScreen(-1)) return;
     const scr = currentScreen();
     if (scr) focusScreen(scr.previous());
@@ -308,25 +379,25 @@ function registerSharedKeybindings(): void {
 
   for (let i = 1; i <= 9; i++) {
     const wsIdx = i - 1;
-    bindKey(String(i), MOD, () => switchToWorkspace(wsIdx));
+    bindNavKey(String(i), MOD, () => switchToWorkspace(wsIdx));
   }
-  bindKey('0', MOD, () => switchToWorkspace(9));
+  bindNavKey('0', MOD, () => switchToWorkspace(9));
 
-  bindKey('f1', MOD, () => {
+  bindNavKey('f1', MOD, () => {
     const s = Screen.all()[0];
     if (s) focusScreen(s);
   });
-  bindKey('f2', MOD, () => {
+  bindNavKey('f2', MOD, () => {
     const s = Screen.all()[1];
     if (s) focusScreen(s);
   });
-  bindKey('f3', MOD, () => {
+  bindNavKey('f3', MOD, () => {
     const s = Screen.all()[2];
     if (s) focusScreen(s);
   });
 
-  bindKey('`', MOD, () => cycleWorkspace(1));
-  bindKey('`', ALTMOD, () => cycleWorkspace(-1));
+  bindNavKey('`', MOD, () => cycleWorkspace(1));
+  bindNavKey('`', ALTMOD, () => cycleWorkspace(-1));
 
   // Restore layouts / Unified Save ALL (layouts, VMs, floating, & window map)
   bindKey('f5', MOD, () => restoreSavedLayout(false));
@@ -346,23 +417,25 @@ function registerSharedKeybindings(): void {
   bindKey('f7', MOD, () => restoreAndLaunchWindowAssignments(false));
 
   // Virtual Monitors (no mirroring: 1 unique workspace per monitor)
-  bindKey('f8', MOD, () => queryVirtualMonitor());
+  bindMetaMenuKey('f8', MOD, () => queryVirtualMonitor());
   bindKey('f8', ALTMOD, () => virtualizeOrDockCurrentWorkspace());
   bindKey('f8', CTRLMOD, () => enterMonitorLayoutMode());
 
   // Query/rename workspace; Reset workspace (or Scratchpad when open)
-  bindKey('f9', MOD, () => queryWorkspace());
+  bindMetaMenuKey('f9', MOD, () => queryWorkspace());
   bindKey('f9', ALTMOD, () => resetCurrentWorkspaceOrScratchpad());
 
   // Shared utilities
   bindKey('return', MOD, () => launchTerminal());
-  bindKey('g', MOD, () => queryGoToWindow());
+  bindMetaMenuKey('g', MOD, () => queryGoToWindow());
   bindKey('g', ALTMOD, () => queryPullWindowToActiveFrame());
   bindKey('g', CTRLMOD, () => querySendWindowToWorkspace());
-  bindKey('k', CTRLALTMOD, () => queryBindWindowKeybind());
+  bindMetaMenuKey('k', CTRLALTMOD, () => queryBindWindowKeybind());
   bindKey('m', MOD, () => queryShellCommand());
   bindKey('/', MOD, openHelpHandler);
+  bindKey('/', ALTMOD, openCommandPanelHandler);
   bindKey('.', ALTMOD, repeatLastExecutedAction);
+  bindKey('.', CTRLMOD, repeatLastNavAction);
   bindKey('u', ALTMOD, () => {
     STATE.hudVisible = !STATE.hudVisible;
     saveUserPrefs();
@@ -384,15 +457,15 @@ function registerSharedKeybindings(): void {
 function registerNotionWMKeybindings(): void {
   for (let i = 1; i <= 9; i++) {
     const idx = i - 1;
-    bindKey(String(i), ALTMOD, () => {
+    bindNavKey(String(i), ALTMOD, () => {
       const screens = Screen.all();
       if (screens[idx]) focusScreen(screens[idx]);
     });
   }
 
   // Forward / Backward circulate split focus
-  bindKey('tab', MOD, () => cycleFrameFocus(1));
-  bindKey('tab', ALTMOD, () => cycleFrameFocus(-1));
+  bindNavKey('tab', MOD, () => cycleFrameFocus(1));
+  bindNavKey('tab', ALTMOD, () => cycleFrameFocus(-1));
 
   // Raise focused object
   bindKey('r', ALTMOD, () => {
@@ -425,22 +498,22 @@ function registerNotionWMKeybindings(): void {
   bindKey('h', MOD, () => toggleMaximizeFrameDirection('v'));
   bindKey('v', MOD, () => toggleMaximizeFrameDirection('h'));
 
-  bindKey('a', MOD, () => switchTabInActiveFrame(0, false));
-  bindKey('s', MOD, () => switchTabInActiveFrame(1, false));
-  bindKey('d', MOD, () => switchTabInActiveFrame(2, false));
-  bindKey('f', MOD, () => switchTabInActiveFrame(3, false));
+  bindNavKey('a', MOD, () => switchTabInActiveFrame(0, false));
+  bindNavKey('s', MOD, () => switchTabInActiveFrame(1, false));
+  bindNavKey('d', MOD, () => switchTabInActiveFrame(2, false));
+  bindNavKey('f', MOD, () => switchTabInActiveFrame(3, false));
 
-  bindKey('.', MOD, () => switchTabInActiveFrame(1, true));
-  bindKey(',', MOD, () => switchTabInActiveFrame(-1, true));
+  bindNavKey('.', MOD, () => switchTabInActiveFrame(1, true));
+  bindNavKey(',', MOD, () => switchTabInActiveFrame(-1, true));
 
-  bindKey(']', ALTMOD, () => scrollActiveFrameTabs(1));
-  bindKey('[', ALTMOD, () => scrollActiveFrameTabs(-1));
+  bindNavKey(']', ALTMOD, () => scrollActiveFrameTabs(1));
+  bindNavKey('[', ALTMOD, () => scrollActiveFrameTabs(-1));
   bindKey(']', MOD, () => moveTabInActiveFrame(1));
   bindKey('[', MOD, () => moveTabInActiveFrame(-1));
 
   // Tilings
-  bindKey('w', MOD, () => cycleFrameFocus(1));
-  bindKey('w', ALTMOD, () => cycleFrameFocus(-1));
+  bindNavKey('w', MOD, () => cycleFrameFocus(1));
+  bindNavKey('w', ALTMOD, () => cycleFrameFocus(-1));
   bindKey('i', MOD, () => splitActiveFrame('h'));
   bindKey('i', ALTMOD, () => splitActiveFrame('v'));
   bindKey('x', MOD, () => destroyActiveFrame());
@@ -462,15 +535,15 @@ function registerHerbstluftWMKeybindings(): void {
   }
   bindKey('0', ALTMOD, () => hlwmMoveFocusedWindowToWorkspace(9));
 
-  // Directional focus: META + H/J/K/L & META + Arrows
-  bindKey('h', MOD, () => hlwmFocusDirection('left'));
-  bindKey('j', MOD, () => hlwmFocusDirection('down'));
-  bindKey('k', MOD, () => hlwmFocusDirection('up'));
-  bindKey('l', MOD, () => hlwmFocusDirection('right'));
-  bindKey('left', MOD, () => hlwmFocusDirection('left'));
-  bindKey('down', MOD, () => hlwmFocusDirection('down'));
-  bindKey('up', MOD, () => hlwmFocusDirection('up'));
-  bindKey('right', MOD, () => hlwmFocusDirection('right'));
+  // Directional focus: META + H/J/K/L & META + Arrows (navigation — ignored by repeat_last)
+  bindNavKey('h', MOD, () => hlwmFocusDirection('left'));
+  bindNavKey('j', MOD, () => hlwmFocusDirection('down'));
+  bindNavKey('k', MOD, () => hlwmFocusDirection('up'));
+  bindNavKey('l', MOD, () => hlwmFocusDirection('right'));
+  bindNavKey('left', MOD, () => hlwmFocusDirection('left'));
+  bindNavKey('down', MOD, () => hlwmFocusDirection('down'));
+  bindNavKey('up', MOD, () => hlwmFocusDirection('up'));
+  bindNavKey('right', MOD, () => hlwmFocusDirection('right'));
 
   // Directional shift: ALTMETA + H/J/K/L & ALTMETA + Arrows
   bindKey('h', ALTMOD, () => hlwmShiftDirection('left'));
@@ -516,17 +589,17 @@ function registerHerbstluftWMKeybindings(): void {
   bindKey('m', ALTMOD, () => hlwmMinimizeFocusedWindow());
   bindKey('m', CTRLMOD, () => hlwmUnminimizeLastWindow());
 
-  // Cycle windows & workspaces
-  bindKey('tab', MOD, () => hlwmCycleAllWindows(1));
-  bindKey('tab', ALTMOD, () => hlwmCycleAllWindows(-1));
-  bindKey('c', MOD, () => switchTabInActiveFrame(1, true));
+  // Cycle windows & workspaces (navigation — ignored by repeat_last)
+  bindNavKey('tab', MOD, () => hlwmCycleAllWindows(1));
+  bindNavKey('tab', ALTMOD, () => hlwmCycleAllWindows(-1));
+  bindNavKey('c', MOD, () => switchTabInActiveFrame(1, true));
   bindKey('c', ALTMOD, () => {
     const w = getActiveContextWindow();
     if (w) w.close();
   });
-  bindKey('.', MOD, () => cycleWorkspace(1));
-  bindKey(',', MOD, () => cycleWorkspace(-1));
-  bindKey('delete', MOD, () => {
+  bindNavKey('.', MOD, () => cycleWorkspace(1));
+  bindNavKey(',', MOD, () => cycleWorkspace(-1));
+  bindNavKey('delete', MOD, () => {
     if (cycleVirtualMonitorsOnScreen(1)) return;
     const scr = currentScreen();
     if (scr) focusScreen(scr.next());
@@ -544,10 +617,10 @@ function registerFakeNotionWMKeybindings(): void {
   registerNotionWMKeybindings();
 
   // Non-conflicting herbstluftwm extras available alongside NotionWM keybindings
-  bindKey('left', MOD, () => hlwmFocusDirection('left'));
-  bindKey('down', MOD, () => hlwmFocusDirection('down'));
-  bindKey('up', MOD, () => hlwmFocusDirection('up'));
-  bindKey('right', MOD, () => hlwmFocusDirection('right'));
+  bindNavKey('left', MOD, () => hlwmFocusDirection('left'));
+  bindNavKey('down', MOD, () => hlwmFocusDirection('down'));
+  bindNavKey('up', MOD, () => hlwmFocusDirection('up'));
+  bindNavKey('right', MOD, () => hlwmFocusDirection('right'));
 
   bindKey('left', ALTMOD, () => hlwmShiftDirection('left'));
   bindKey('down', ALTMOD, () => hlwmShiftDirection('down'));
@@ -1268,8 +1341,14 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
   {
     name: 'help',
     defaultKeys: 'META+/',
-    desc: 'Open searchable Help Overlay & Space Command Palette',
-    resolve: () => () => showKeybindingsHelp(),
+    desc: 'Open searchable Help Overlay (dynamically lists configured keys)',
+    resolve: () => openHelpHandler,
+  },
+  {
+    name: 'command_panel',
+    defaultKeys: 'ALTMETA+/',
+    desc: 'Open Command Panel (commands, WM actions, history ↑/↓, Tab completion)',
+    resolve: () => openCommandPanelHandler,
   },
   {
     name: 'hud',
@@ -1348,8 +1427,14 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
   {
     name: 'repeat_last',
     defaultKeys: 'ALTMETA+.',
-    desc: 'Repeat the last executed WM action or <space> command',
+    desc: 'Repeat the last executed WM action (ignores navigation commands)',
     resolve: () => repeatLastExecutedAction,
+  },
+  {
+    name: 'repeat_nav',
+    defaultKeys: 'CTRL+META+.',
+    desc: 'Repeat the last navigation / focus / workspace-switch command',
+    resolve: () => repeatLastNavAction,
   },
   {
     name: 'pause',
@@ -1460,14 +1545,14 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
   },
   {
     name: 'restore_vms',
-    defaultKeys: '<space>rv',
-    desc: 'Restore saved Virtual Monitors & monitor layout',
+    defaultKeys: 'none',
+    desc: 'Restore saved Virtual Monitors & monitor layout (Command Panel: rv)',
     resolve: () => () => restoreSavedVirtualMonitors(),
   },
   {
     name: 'restore_all',
-    defaultKeys: '<space>r',
-    desc: 'Restore ALL (layouts + VMs + launch & place apps)',
+    defaultKeys: 'none',
+    desc: 'Restore ALL: layouts + VMs + launch & place apps (Command Panel: r)',
     resolve: () => () => {
       restoreSavedLayout(true);
       restoreAndLaunchWindowAssignments(false);
@@ -1475,8 +1560,8 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
   },
   {
     name: 'reload',
-    defaultKeys: '<space>re',
-    desc: 'Reload Phoenix configuration (Phoenix.reload)',
+    defaultKeys: 'none',
+    desc: 'Reload Phoenix configuration (Command Panel: re)',
     resolve: () => () => {
       notifyToast('⟳ Reloading Phoenix...', 1.5);
       Timer.after(0.1, () => {
@@ -1565,6 +1650,13 @@ export function registerModeKeybindings(): void {
       const actionDef = findKeybindAction(ov.action);
       if (actionDef) {
         callback = actionDef.resolve(ov.actionArg);
+        if (callback) {
+          if (NAV_ACTION_NAMES.has(actionDef.name)) {
+            NAV_CALLBACKS.add(callback);
+          } else if (NON_REPEATABLE_ACTION_NAMES.has(actionDef.name)) {
+            NEVER_RECORDED_CALLBACKS.add(callback);
+          }
+        }
       }
       if (ov.op === 'rebind' && resolvedFromSpec) {
         effectiveMap.delete(resolvedFromSpec);

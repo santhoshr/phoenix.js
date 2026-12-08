@@ -180,6 +180,7 @@
     restoreProgress: null,
     windowKeybinds: [],
     keyOverrides: [],
+    commandHistory: [],
     startupDebugLog: ""
   };
   function nowMs() {
@@ -5965,7 +5966,8 @@
       hudVisible: STATE.hudVisible,
       showFrameTabBars: CONFIG.SHOW_FRAME_TAB_BARS,
       gap: CONFIG.GAP,
-      fakeNotionWM: STATE.fakeNotionWM
+      fakeNotionWM: STATE.fakeNotionWM,
+      commandHistory: STATE.commandHistory.slice(0, 40)
     };
     try {
       Storage.set(STORAGE_USER_PREFS_KEY, payload);
@@ -5996,6 +5998,9 @@
       if (typeof stored.fakeNotionWM === "boolean") {
         STATE.fakeNotionWM = stored.fakeNotionWM;
       }
+      if (Array.isArray(stored.commandHistory)) {
+        STATE.commandHistory = stored.commandHistory.filter((s) => typeof s === "string" && s.trim().length > 0).slice(0, 40);
+      }
     } catch (e) {
     }
   }
@@ -6003,6 +6008,7 @@
     setMetaModifiers(DEFAULT_META, DEFAULT_ALTMETA);
     STATE.windowKeybinds = [];
     STATE.keyOverrides = [];
+    STATE.commandHistory = [];
     STATE.hudVisible = true;
     STATE.fakeNotionWM = false;
     CONFIG.SHOW_FRAME_TAB_BARS = false;
@@ -9744,82 +9750,6 @@
       }
     }
   }
-  var HELP_KEYBINDING_LINES = [
-    "META+F11 / ALTMETA+F11 : Switch to herbstluftwm / Switch to fakeNotionWM",
-    "META+F12 / ALTMETA+F12 : Pause Window Management (keep layout) / Toggle Hotkeys Passthrough",
-    "META+I / ALTMETA+I     : Split current frame Horizontally (Top/Bottom) / Vertically (Left/Right)",
-    "META+X / ALTMETA+X     : Close frame (floats WS on last frame) / Create root frame (exit float)",
-    "META+W / ALTMETA+W     : Focus next / previous split frame",
-    "META+Tab / ALTMETA+Tab : Forward / backward circulate split frame focus",
-    "META+A / S / D / F     : Switch to Tab 1 / 2 / 3 / 4 (repeat alternates to previous tab in WS)",
-    "META+. / META+,        : Next / previous tab inside active frame (vim-scrolls < >)",
-    "ALTMETA+] / [          : Scroll HUD tab bar horizontally right > / left <",
-    "META+] / META+[        : Move current tab right / left within frame",
-    "META+Z (or ALTMETA+S)  : Shade / unshade (roll up) current window",
-    "META+Q                 : Toggle focused window native full-screen",
-    "META+T / ALTMETA+T     : Tag current window / Clear all tags",
-    "META+N                 : Attach all tagged windows to current split or scratchpad frame",
-    "META+Space             : Toggle Scratchpad (supports its own splits, tabs & resize)",
-    "ALTMETA+Space          : Move focused window into / out of Scratchpad",
-    "ALTMETA+D              : Detach (float) window or reattach floating window to active split",
-    "META+R / ALTMETA+R     : Toggle Resize mode (Arrows/HJKL, = reset, Esc exit) / Raise focused window",
-    "META+H / META+V        : Maximize/restore current frame full width / full height",
-    "META+1..0              : Switch to Workspace 1..10 (repeat alternates to previous workspace)",
-    "META+` / ALTMETA+`     : Cycle next / previous non-empty workspace & full-screen apps",
-    "META+Esc / ALTMETA+Esc : Focus next / previous monitor (also ALTMETA+1..9, META+F1..F3)",
-    "META+F5 / ALTMETA+F5   : Restore layouts only / Save ALL (layouts, VMs, floating & window map)",
-    "META+F6 / ALTMETA+F6   : Place open windows into saved frames / Save common user prefs",
-    "META+F7                : Launch closed apps + place into saved frames",
-    "META+F8 / ALTMETA+F8   : VM Menu (cr [name], size, pos, hide/show, rm, 1:Name) / Virtualize WS",
-    "CTRL+META+F8           : Monitor Layout Mode (split/swap/resize/float Physical + VMs like tiles)",
-    "META+F9 / ALTMETA+F9   : WS Menu (1-N, N:Name, cr [name], rm, prev) / Reset WS or Scratchpad",
-    "ALTMETA+U / META+B     : Toggle Desktop Splits HUD / Toggle per-frame top Tab Bars",
-    "META+G / ALTMETA+G     : Go to window (G:any, Enter:WS, Tab:other WS) / Pull window to frame",
-    "CTRL+META+G            : Send focused window to workspace (by #, name, or VM name)",
-    "CTRL+ALTMETA+K         : Bind vim shortcut to focus/goto current window (persists)",
-    "META+J (or META+M)     : Run shell command query",
-    "META+Return            : Launch / focus terminal emulator",
-    "META+L / ALTMETA+L     : Sleep display (pmset) / Force re-apply layout (nudge)",
-    "META+C / ALTMETA+C     : Close current window / Terminate app owning window",
-    "META+/ / ALTMETA+.     : Searchable help & <space> commands / Repeat last executed action"
-  ];
-  var HLWM_HELP_KEYBINDING_LINES = [
-    "META+F11 / ALTMETA+F11 : Switch to herbstluftwm / Switch to fakeNotionWM",
-    "META+F12 / ALTMETA+F12 : Pause Window Management / Toggle Hotkeys Passthrough",
-    "META+H/J/K/L (Arrows)  : Focus left / down / up / right (within frame or across splits)",
-    "ALTMETA+H/J/K/L (Arr)  : Shift focused window left / down / up / right",
-    "CTRL+META+H/J/K/L      : Resize active split left / down / up / right",
-    "META+U / META+O        : Split bottom (horizontal) / Split right (vertical)",
-    "ALTMETA+O / CTRL+Space : Split explode (auto-split & distribute windows)",
-    "META+R / ALTMETA+R     : Remove active frame (merge to sibling) / Interactive Resize mode",
-    "META+Space             : Cycle frame layout (vertical -> horizontal -> max -> grid)",
-    "META+Tab / ALTMETA+Tab : Cycle all windows forward / backward in current workspace",
-    "META+C / ALTMETA+C     : Cycle windows in active frame / Close focused window",
-    "META+F / ALTMETA+F     : Toggle tmux-style Workspace Zoom / Toggle native full-screen",
-    "CTRL+META+F            : Toggle client window floating ↔ tiled",
-    "META+P                 : Toggle pseudotile (keep preferred size centered inside tile)",
-    "META+S / ALTMETA+Space : Toggle Scratchpad / Move focused window into or out of Scratchpad",
-    "ALTMETA+S              : Toggle workspace/tag floating mode (independent floating layout)",
-    "META+Z                 : Shade / unshade (roll up) current window",
-    "META+T / ALTMETA+T / N : Tag window / Clear all tags / Attach tagged windows to frame",
-    "META+1..0 / ALTMETA+1..0: Switch to Workspace 1..10 / Move focused window to Workspace 1..10",
-    "META+. / META+,        : Cycle next / previous non-empty workspace & full-screen apps",
-    "META+` / ALTMETA+`     : Cycle next / previous non-empty workspace & full-screen apps",
-    "META+Backspace / Esc   : Focus next / previous monitor (also META+F1..F3)",
-    "META+F5 / ALTMETA+F5   : Restore layouts only / Save ALL (layouts, VMs, floating & window map)",
-    "META+F6 / ALTMETA+F6   : Place open windows into saved frames / Save common user prefs",
-    "META+F7                : Launch closed apps + place into saved frames",
-    "META+F8 / ALTMETA+F8   : VM Menu (cr [name], size, pos, hide/show, rm, 1:Name) / Virtualize WS",
-    "CTRL+META+F8           : Monitor Layout Mode (split/swap/resize/float Physical + VMs like tiles)",
-    "META+F9 / ALTMETA+F9   : WS Menu (1-N, N:Name, cr [name], rm, prev) / Reset WS",
-    "ALTMETA+U / META+B     : Toggle Desktop Splits HUD / Toggle per-frame top Tab Bars",
-    "META+G / ALTMETA+G     : Go to window (G:any, Enter:WS, Tab:other WS) / Pull window to frame",
-    "CTRL+META+G            : Send focused window to workspace (by #, name, or VM name)",
-    "CTRL+ALTMETA+K         : Bind vim shortcut to focus/goto current window (persists)",
-    "META+Return / META+M   : Launch terminal emulator / Run shell command query",
-    "ALTMETA+M / CTRL+META+M: Minimize window (reclaim tile) / Unminimize last (LIFO)",
-    "META+/ / ALTMETA+.     : Searchable help & <space> commands / Repeat last executed action"
-  ];
   function clearHelpKeys() {
     for (const id of STATE.helpKeys) {
       try {
@@ -9960,6 +9890,216 @@
     }
   ];
   var helpCommandMode = false;
+  var cmdHistoryIndex = -1;
+  var cmdDraftBeforeHistory = "";
+  var tabCompMatches = [];
+  var tabCompIndex = -1;
+  var tabCompStatus = "";
+  var programmaticHelpInputUpdate = false;
+  function resetCommandInputNavigation() {
+    cmdHistoryIndex = -1;
+    cmdDraftBeforeHistory = "";
+    tabCompMatches = [];
+    tabCompIndex = -1;
+    tabCompStatus = "";
+  }
+  function recordCommandHistory(rawCmd) {
+    const cmd = rawCmd.trim();
+    if (!cmd) return;
+    const idx = STATE.commandHistory.indexOf(cmd);
+    if (idx >= 0) STATE.commandHistory.splice(idx, 1);
+    STATE.commandHistory.unshift(cmd);
+    if (STATE.commandHistory.length > 40) {
+      STATE.commandHistory.length = 40;
+    }
+    saveUserPrefs();
+  }
+  function setHelpSearchInputText(newText) {
+    if (!STATE.helpSearchModal) return;
+    programmaticHelpInputUpdate = true;
+    try {
+      STATE.helpSearchModal.text = newText;
+    } catch (e) {
+    }
+    programmaticHelpInputUpdate = false;
+    renderHelpOverlay(newText);
+  }
+  function stepCommandHistory(delta) {
+    if (!helpCommandMode || !STATE.helpSearchModal || STATE.commandHistory.length === 0) return;
+    tabCompMatches = [];
+    tabCompIndex = -1;
+    tabCompStatus = "";
+    if (cmdHistoryIndex === -1) {
+      if (delta < 0) return;
+      cmdDraftBeforeHistory = STATE.helpFilter;
+      cmdHistoryIndex = 0;
+    } else {
+      const nextIdx = cmdHistoryIndex + delta;
+      if (nextIdx < 0) {
+        cmdHistoryIndex = -1;
+        setHelpSearchInputText(cmdDraftBeforeHistory);
+        return;
+      }
+      if (nextIdx >= STATE.commandHistory.length) {
+        cmdHistoryIndex = STATE.commandHistory.length - 1;
+      } else {
+        cmdHistoryIndex = nextIdx;
+      }
+    }
+    const entry = STATE.commandHistory[cmdHistoryIndex];
+    if (entry !== void 0) {
+      setHelpSearchInputText(entry);
+    }
+  }
+  function extractOptionChoices(optionsStr) {
+    if (!optionsStr) return [];
+    const out = [];
+    const groups = optionsStr.match(/<[^>]+>/g) || [];
+    if (groups.length === 0) return out;
+    const firstGroup = (groups[0] || "").slice(1, -1);
+    for (const rawTok of firstGroup.split("|")) {
+      const tok = rawTok.trim();
+      if (!tok || tok.includes("..")) continue;
+      if (!out.includes(tok)) out.push(tok);
+    }
+    return out;
+  }
+  function longestCommonPrefix(items) {
+    if (items.length === 0) return "";
+    let prefix = items[0];
+    for (let i = 1; i < items.length; i++) {
+      while (prefix.length > 0 && !items[i].toLowerCase().startsWith(prefix.toLowerCase())) {
+        prefix = prefix.slice(0, -1);
+      }
+      if (!prefix) break;
+    }
+    return prefix;
+  }
+  function buildTabCompletionCandidates(rawText) {
+    const candidates = [];
+    const seen = /* @__PURE__ */ new Set();
+    const push = (val) => {
+      const key = val.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        candidates.push(val);
+      }
+    };
+    const trimmedStart = rawText.trimStart();
+    if (!trimmedStart) {
+      for (const h of STATE.commandHistory) push(h);
+      return candidates;
+    }
+    const hasSpace = /\s/.test(trimmedStart);
+    if (!hasSpace) {
+      const q = trimmedStart.toLowerCase();
+      for (const c of HELP_PALETTE_COMMANDS) {
+        if (c.name.startsWith(q)) {
+          const needsArg = ["keybind", "unkeybind", "meta"].includes(c.name);
+          push(needsArg ? `${c.name} ` : c.name);
+        }
+        if (c.aliases) {
+          for (const al of c.aliases) {
+            if (al.startsWith(q)) {
+              const needsArg = ["kb", "ukb"].includes(al);
+              push(needsArg ? `${al} ` : al);
+            }
+          }
+        }
+      }
+      for (const act of KEYBIND_ACTIONS) {
+        if (act.name.toLowerCase().startsWith(q)) {
+          push(act.options ? `${act.name} ` : act.name);
+        }
+      }
+      for (const h of STATE.commandHistory) {
+        if (h.toLowerCase().startsWith(q)) push(h);
+      }
+      return candidates;
+    }
+    const trailingSpace = /\s$/.test(trimmedStart);
+    const parts = trimmedStart.trim().split(/\s+/).filter(Boolean);
+    const cmd = (parts[0] || "").toLowerCase();
+    const qFull = trimmedStart.toLowerCase();
+    for (const h of STATE.commandHistory) {
+      if (h.toLowerCase().startsWith(qFull) && h.toLowerCase() !== qFull) {
+        push(h);
+      }
+    }
+    if (cmd === "kb" || cmd === "keybind") {
+      if (parts.length === 1 || parts.length === 2 && !trailingSpace) {
+        const partial = parts.length === 2 ? parts[1].toLowerCase() : "";
+        const subCmds = ["rebind ", "add ", "remove ", "reset"];
+        for (const sc of subCmds) {
+          if (sc.startsWith(partial)) push(`${parts[0]} ${sc}`);
+        }
+        for (const act of KEYBIND_ACTIONS) {
+          if (act.name.toLowerCase().startsWith(partial)) {
+            push(`${parts[0]} ${act.name} `);
+          }
+        }
+      } else if (parts.length === 2 || parts.length === 3 && !trailingSpace) {
+        const targetAct = KEYBIND_ACTIONS.find((a) => a.name.toLowerCase() === parts[1].toLowerCase());
+        if (targetAct && targetAct.options) {
+          const partial = parts.length === 3 ? parts[2].toLowerCase() : "";
+          for (const opt of extractOptionChoices(targetAct.options)) {
+            if (opt.toLowerCase().startsWith(partial)) {
+              push(`${parts[0]} ${parts[1]} ${opt} `);
+            }
+          }
+        }
+      }
+      return candidates;
+    }
+    if (cmd === "meta") {
+      const partial = parts.length >= 2 && !trailingSpace ? parts[1].toLowerCase() : "";
+      for (const opt of ["c-a", "c-a-m", "altmeta ", "reset"]) {
+        if (opt.startsWith(partial)) push(`${parts[0]} ${opt}`);
+      }
+      return candidates;
+    }
+    const exactAct = KEYBIND_ACTIONS.find((a) => a.name.toLowerCase() === cmd);
+    if (exactAct && exactAct.options) {
+      const partial = parts.length >= 2 && !trailingSpace ? parts[1].toLowerCase() : "";
+      for (const opt of extractOptionChoices(exactAct.options)) {
+        if (opt.toLowerCase().startsWith(partial)) {
+          push(`${parts[0]} ${opt}`);
+        }
+      }
+    }
+    return candidates;
+  }
+  function handleCommandTabCompletion() {
+    if (!helpCommandMode || !STATE.helpSearchModal) return;
+    const current = STATE.helpFilter || "";
+    if (tabCompMatches.length > 0) {
+      tabCompIndex = (tabCompIndex + 1) % tabCompMatches.length;
+      tabCompStatus = `Tab ${tabCompIndex + 1}/${tabCompMatches.length}`;
+      setHelpSearchInputText(tabCompMatches[tabCompIndex]);
+      return;
+    }
+    const matches = buildTabCompletionCandidates(current);
+    if (matches.length === 0) return;
+    if (matches.length === 1) {
+      tabCompMatches = [];
+      tabCompIndex = -1;
+      tabCompStatus = "";
+      setHelpSearchInputText(matches[0]);
+      return;
+    }
+    const lcp = longestCommonPrefix(matches);
+    if (lcp.length > current.length) {
+      tabCompMatches = matches;
+      tabCompIndex = -1;
+      tabCompStatus = `${matches.length} matches`;
+      setHelpSearchInputText(lcp);
+      return;
+    }
+    tabCompMatches = matches;
+    tabCompIndex = 0;
+    tabCompStatus = `Tab 1/${matches.length}`;
+    setHelpSearchInputText(matches[0]);
+  }
   function findHelpPaletteCommand(query) {
     const q = query.trim().toLowerCase();
     if (!q) return null;
@@ -9982,24 +10122,85 @@
       if (id) STATE.helpKeys.push(id);
     };
     bindTemp("escape", [], () => closeHelpOverlay());
+    if (helpCommandMode && STATE.helpSearching) {
+      bindTemp("tab", [], () => handleCommandTabCompletion());
+      bindTemp("up", [], () => stepCommandHistory(1));
+      bindTemp("down", [], () => stepCommandHistory(-1));
+    }
     if (includeSearchTriggers) {
       bindTemp("/", [], () => openHelpSearchInput(false));
       bindTemp("/", ["shift"], () => openHelpSearchInput(false));
-      bindTemp("space", [], () => openHelpSearchInput(true));
     }
   }
-  function activeHelpLines() {
-    return STATE.fakeNotionWM ? HELP_KEYBINDING_LINES : HLWM_HELP_KEYBINDING_LINES;
+  function buildDynamicHelpLines(includeUnbound = false) {
+    const lines = [];
+    const keyColWidth = 28;
+    for (const act of KEYBIND_ACTIONS) {
+      const defKeys = getActionDefaultKeys(act);
+      const addl = getAdditionalKeysForAction(act.name);
+      const isBound = defKeys !== "none" || addl.length > 0;
+      if (!isBound && !includeUnbound) continue;
+      let keyText = "";
+      if (defKeys !== "none" && addl.length > 0) {
+        keyText = `${defKeys} (+${addl.join(", ")})`;
+      } else if (defKeys !== "none") {
+        keyText = defKeys;
+      } else if (addl.length > 0) {
+        keyText = addl.join(", ");
+      } else {
+        keyText = `(${ALTMETA_LABEL}+/ cmd)`;
+      }
+      const actionTag = act.options ? `${act.name} ${act.options}` : act.name;
+      lines.push(`${keyText.padEnd(keyColWidth, " ")} : ${act.desc}  [${actionTag}]`);
+    }
+    if (STATE.keyOverrides.length > 0) {
+      lines.push(`─── Custom Key Overrides (${STATE.keyOverrides.length}) ───`);
+      STATE.keyOverrides.forEach((ov, idx) => {
+        const fromLabel = ov.fromRaw || ov.fromSpec;
+        if (ov.op === "remove") {
+          lines.push(`  #${idx + 1} remove  ${fromLabel}`);
+        } else {
+          const toLabel = ov.toRaw || ov.toSpec || "";
+          const arrow = ov.op === "rebind" ? "→" : "+→";
+          lines.push(`  #${idx + 1} ${ov.op.padEnd(6, " ")}  ${fromLabel} ${arrow} ${toLabel}`);
+        }
+      });
+    }
+    if (STATE.windowKeybinds.length > 0) {
+      lines.push(`─── App / Window Shortcuts (${STATE.windowKeybinds.length} — CTRL+${ALTMETA_LABEL}+K) ───`);
+      for (const kb of STATE.windowKeybinds) {
+        const target = kb.matchClass ? `${kb.appName} [class]` : `${kb.appName}${kb.title ? " — " + kb.title.slice(0, 26) : ""}`;
+        lines.push(`  ${kb.spec.padEnd(18, " ")} : ${target}`);
+      }
+    }
+    const vmKeyLines = [];
+    for (const sid of Object.keys(STATE.screens)) {
+      const ss = STATE.screens[sid];
+      if (!ss) continue;
+      for (const vm of ss.virtualMonitors) {
+        if (!vm.keybinds || vm.keybinds.length === 0) continue;
+        for (const kb of vm.keybinds) {
+          vmKeyLines.push(`  ${kb.spec.padEnd(18, " ")} : ${kb.action} ${vm.name}`);
+        }
+      }
+    }
+    if (vmKeyLines.length > 0) {
+      lines.push(`─── Virtual Monitor Shortcuts (${vmKeyLines.length} — ${META_LABEL}+F8) ───`);
+      lines.push(...vmKeyLines);
+    }
+    return lines;
   }
   function filterHelpLines(query) {
-    const lines = activeHelpLines();
     const q = (query || "").trim().toLowerCase();
-    if (!q) return lines;
+    const lines = buildDynamicHelpLines(Boolean(q));
+    if (!q) return { matched: lines, total: lines.length };
     const tokens = q.split(/\s+/).filter(Boolean);
-    return lines.filter((line) => {
+    const matched = lines.filter((line) => {
+      if (line.startsWith("───")) return false;
       const lower = line.toLowerCase();
       return tokens.every((tok) => lower.includes(tok));
     });
+    return { matched, total: lines.length };
   }
   function buildKeyOverridesHelpLines(rawRest, isUnkeybind = false) {
     const lines = [];
@@ -10062,9 +10263,9 @@
     }
     lines.push(
       "─── Usage (aliases: kb = keybind, ukb = unkeybind) ───",
-      "  <space>kb <action> [opt] <key>       : Bind action (e.g. kb zoom m-z | kb focus left a-left)",
-      "  <space>kb rebind|add <old> <new>     : Move or duplicate a built-in shortcut",
-      "  <space>ukb <key | # # ...>           : Disable shortcut or remove override #  │  kb reset"
+      "  kb <action> [opt] <key>       : Bind action (e.g. kb zoom m-z | kb focus left a-left)",
+      "  kb rebind|add <old> <new>     : Move or duplicate a built-in shortcut",
+      "  ukb <key | # # ...>           : Disable shortcut or remove override #  │  kb reset"
     );
     return lines;
   }
@@ -10073,24 +10274,30 @@
       `  Current META    : ${META_LABEL}`,
       `  Current ALTMETA : ${ALTMETA_LABEL}`,
       "─── Usage (modifiers: c=Ctrl, a=Alt, s=Shift, m=Cmd) ───",
-      "  <space>meta c-a            : Set META=Ctrl+Alt, ALTMETA=Ctrl+Alt+Shift",
-      "  <space>meta c-a-m          : Set META=Ctrl+Alt+Cmd (Hyper), ALTMETA=+Shift",
-      "  <space>meta a c-s          : Set META=Alt and ALTMETA=Ctrl+Shift explicitly",
-      "  <space>meta altmeta m-s    : Change ALTMETA only (keep current META)",
-      "  <space>meta reset          : Restore default META=Alt, ALTMETA=Alt+Shift"
+      "  meta c-a            : Set META=Ctrl+Alt, ALTMETA=Ctrl+Alt+Shift",
+      "  meta c-a-m          : Set META=Ctrl+Alt+Cmd (Hyper), ALTMETA=+Shift",
+      "  meta a c-s          : Set META=Alt and ALTMETA=Ctrl+Shift explicitly",
+      "  meta altmeta m-s    : Change ALTMETA only (keep current META)",
+      "  meta reset          : Restore default META=Alt, ALTMETA=Alt+Shift"
     ];
   }
   function buildCommandPaletteBodyLines(rawCmdText, cmdQuery) {
     const lines = [];
     const matchedCmds = filterHelpPaletteCommands(cmdQuery);
     if (!cmdQuery) {
+      if (STATE.commandHistory.length > 0) {
+        const recent = STATE.commandHistory.slice(0, 5);
+        lines.push(`─── Recent History (${STATE.commandHistory.length} saved — ↑/↓ or Tab) ───`);
+        lines.push(`  ${recent.join("  │  ")}`);
+      }
+      lines.push("─── Built-in Commands ───");
       for (const c of matchedCmds) {
-        lines.push(`  <space>${c.name}`.padEnd(18, " ") + `: ${c.desc}`);
+        lines.push(`  ${c.name}`.padEnd(14, " ") + `: ${c.desc}`);
       }
       const sortedNames = KEYBIND_ACTIONS.map((a) => a.name).sort();
       const cols = 4;
       const colWidth = 19;
-      lines.push(`─── WM Actions (${KEYBIND_ACTIONS.length} — type <action> [arg] + Enter to run) ───`);
+      lines.push(`─── WM Actions (${KEYBIND_ACTIONS.length} — type <action> [arg] + Enter, Tab to complete) ───`);
       for (let i = 0; i < sortedNames.length; i += cols) {
         const row = sortedNames.slice(i, i + cols).map((n) => n.padEnd(colWidth, " ")).join("").trimEnd();
         lines.push(`  ${row}`);
@@ -10100,9 +10307,14 @@
     const parts = rawCmdText.trim().split(/\s+/).filter(Boolean);
     const firstTok = (parts[0] || "").toLowerCase();
     const argText = parts.slice(1).join(" ");
+    const matchedHistory = STATE.commandHistory.filter((h) => h.toLowerCase().includes(cmdQuery)).slice(0, 4);
+    if (matchedHistory.length > 0) {
+      lines.push(`─── Matching History (↑/↓ or Tab) ───`);
+      lines.push(`  ${matchedHistory.join("  │  ")}`);
+    }
     if (matchedCmds.length > 0 && parts.length === 1) {
       for (const c of matchedCmds) {
-        lines.push(`  <space>${c.name}`.padEnd(18, " ") + `: ${c.desc}`);
+        lines.push(`  ${c.name}`.padEnd(14, " ") + `: ${c.desc}`);
       }
     }
     const exactAct = KEYBIND_ACTIONS.find((a) => a.name.toLowerCase() === firstTok);
@@ -10117,7 +10329,7 @@
       for (const act of matchedActs.slice(0, maxShown)) {
         const optsPart = act.options ? ` ${act.options}` : "";
         const readyTag = exactAct && argText ? act.resolve(argText) ? "  [✓ ready]" : "  [invalid arg]" : "";
-        lines.push(`  <space>${act.name}${optsPart}${readyTag}`);
+        lines.push(`  ${act.name}${optsPart}${readyTag}`);
         lines.push(`    ${act.desc}  (${getActionDefaultKeys(act)})`);
       }
       if (matchedActs.length > maxShown) {
@@ -10135,8 +10347,8 @@
     if (filterQuery !== void 0) {
       STATE.helpFilter = String(filterQuery || "");
     }
-    const isCmdMode = helpCommandMode || STATE.helpFilter.startsWith(" ");
-    const rawCmdText = helpCommandMode ? STATE.helpFilter : STATE.helpFilter.slice(1);
+    const isCmdMode = helpCommandMode;
+    const rawCmdText = STATE.helpFilter;
     const cmdQuery = rawCmdText.trim().toLowerCase();
     const trimmedCmd = rawCmdText.trimStart();
     const isDebugCmd = isCmdMode && cmdQuery === "debug";
@@ -10144,13 +10356,14 @@
     const isKeyCmd = isCmdMode && (isUnkeybindCmd || /^(?:keybind|kb)\s/i.test(trimmedCmd));
     const isMetaCmd = isCmdMode && (cmdQuery === "meta" || /^meta\s/i.test(trimmedCmd));
     const keyRest = isKeyCmd ? trimmedCmd.replace(/^(?:keybind|kb|unkeybind|ukb)\s*/i, "") : "";
-    const allLines = activeHelpLines();
-    const matched = isCmdMode ? [] : filterHelpLines(STATE.helpFilter);
+    const helpResult = isCmdMode ? { matched: [], total: 0 } : filterHelpLines(STATE.helpFilter);
+    const matched = helpResult.matched;
     const hasFilter = STATE.helpFilter.trim().length > 0;
     const wmTitle = STATE.fakeNotionWM ? "herbstluftwm (fakeNotion)" : "herbstluftwm";
-    const header = isDebugCmd ? `─── ${wmTitle} Startup Debug (Press Enter to copy to clipboard) ───` : isKeyCmd ? `─── ${wmTitle} Key Overrides (<space>keybind|kb | <space>unkeybind|ukb) ───` : isMetaCmd ? `─── ${wmTitle} Modifier Remap (<space>meta <mods> [altmetaMods]) ───` : isCmdMode ? `─── ${wmTitle} Commands & Actions (<space>cmd [arg]) ───` : hasFilter ? `─── ${wmTitle} Keybindings │ Filter: "${STATE.helpFilter.trim()}" (${matched.length}/${allLines.length}) ───` : `─── ${wmTitle} Keybindings (META = ${META_LABEL}, ALTMETA = ${ALTMETA_LABEL}) ───`;
+    const tabBadge = tabCompStatus ? ` │ ${tabCompStatus}` : "";
+    const header = isDebugCmd ? `─── ${wmTitle} Startup Debug (Press Enter to copy to clipboard) ───` : isKeyCmd ? `─── ${wmTitle} Key Overrides (keybind|kb │ unkeybind|ukb)${tabBadge} ───` : isMetaCmd ? `─── ${wmTitle} Modifier Remap (meta <mods> [altmetaMods])${tabBadge} ───` : isCmdMode ? `─── ${wmTitle} Command Panel (${ALTMETA_LABEL}+/)${tabBadge} ───` : hasFilter ? `─── ${wmTitle} Help │ Filter: "${STATE.helpFilter.trim()}" (${matched.length}/${helpResult.total}) ───` : `─── ${wmTitle} Configured Keys (META = ${META_LABEL}, ALTMETA = ${ALTMETA_LABEL}) ───`;
     const body = isDebugCmd ? (STATE.startupDebugLog || "(No startup debug log captured yet)").split("\n") : isKeyCmd ? buildKeyOverridesHelpLines(keyRest, isUnkeybindCmd) : isMetaCmd ? buildMetaHelpLines() : isCmdMode ? buildCommandPaletteBodyLines(rawCmdText, cmdQuery) : matched.length > 0 ? matched : [`  (No matching keybindings for "${STATE.helpFilter.trim()}")`];
-    const footer = isDebugCmd ? "─── Press Enter to copy debug log to clipboard  │  Esc: close ───" : isKeyCmd ? "─── Press Enter to apply key override (persists automatically)  │  Esc: close ───" : isMetaCmd ? "─── Press Enter to remap META/ALTMETA (persists automatically)  │  Esc: close ───" : isCmdMode ? "─── Type command + Enter to run  │  Esc: close ───" : STATE.helpSearching ? "─── Type to filter  │  Leading Space for commands  │  Enter: keep  │  Esc: close ───" : "─── Press / or ? to filter  │  Space for commands  │  Esc: close ───";
+    const footer = isDebugCmd ? "─── Enter: copy debug log to clipboard  │  Esc: close ───" : isKeyCmd ? "─── Tab: complete  │  ↑/↓: history  │  Enter: apply override  │  Esc: close ───" : isMetaCmd ? "─── Tab: complete  │  ↑/↓: history  │  Enter: remap modifiers  │  Esc: close ───" : isCmdMode ? "─── Tab: complete  │  ↑/↓: history  │  Enter: run  │  Esc: close ───" : STATE.helpSearching ? `─── Type to filter configured keys  │  ${ALTMETA_LABEL}+/: Command Panel  │  Esc: close ───` : `─── Press / to filter  │  ${ALTMETA_LABEL}+/: Command Panel  │  Esc: close ───`;
     const text = [header].concat(body, [footer]).join("\n");
     if (!STATE.helpModal) {
       const m = new Modal();
@@ -10164,6 +10377,7 @@
       STATE.helpModal = m;
       STATE.helpShown = false;
     }
+    STATE.helpModal.weight = !isCmdMode && body.length > 34 ? 11 : 12;
     STATE.helpModal.text = text;
     const hf = STATE.helpModal.frame();
     const vf = scr.visibleFrame();
@@ -10192,6 +10406,7 @@
   function closeHelpSearchInputOnly() {
     STATE.helpSearching = false;
     helpCommandMode = false;
+    resetCommandInputNavigation();
     if (STATE.helpSearchModal) {
       try {
         STATE.helpSearchModal.origin = OFFSCREEN_ORIGIN;
@@ -10207,7 +10422,7 @@
     closeHelpSearchInputOnly();
     STATE.helpSearching = true;
     helpCommandMode = asCommandMode;
-    bindHelpKeys(false);
+    resetCommandInputNavigation();
     if (asCommandMode) {
       STATE.helpFilter = "";
     }
@@ -10222,21 +10437,29 @@
     m.animationDuration = 0;
     m.hasShadow = true;
     m.isInput = true;
-    m.inputPlaceholder = asCommandMode ? "Command (keybind/kb, unkeybind/ukb, meta, reset, debug, re, quit, rl, rv, rf, r)..." : "Filter help, or start with Space for commands (keybind/kb, unkeybind/ukb, meta, reset, ...)";
+    m.inputPlaceholder = asCommandMode ? "Command or WM action (Tab: complete │ ↑/↓: history │ Enter: run)..." : "Filter configured keys & actions...";
     if (!asCommandMode && STATE.helpFilter) {
       m.text = STATE.helpFilter;
     }
     m.textDidChange = (value) => {
       if (!STATE.helpOpen) return;
+      if (!programmaticHelpInputUpdate) {
+        resetCommandInputNavigation();
+      }
       renderHelpOverlay(value || "");
     };
     m.textDidCommit = (value) => {
       if (!STATE.helpOpen) return;
       const rawVal = String(value || "");
-      if (helpCommandMode || rawVal.startsWith(" ")) {
-        const cmdQuery = (helpCommandMode ? rawVal : rawVal.slice(1)).trim();
+      if (helpCommandMode) {
+        const cmdQuery = rawVal.trim();
+        if (!cmdQuery) {
+          closeHelpOverlay();
+          return;
+        }
         if (/^(?:keybind|kb)\s+/i.test(cmdQuery)) {
           const keyArgs = cmdQuery.replace(/^(?:keybind|kb)\s+/i, "");
+          recordCommandHistory(cmdQuery);
           closeHelpOverlay();
           const res = applyKeyOverrideCommand(keyArgs);
           notifyToast(res.ok ? `⌨ ${res.message}` : `⚠ ${res.message}`, 1.8);
@@ -10244,6 +10467,7 @@
         }
         if (/^(?:unkeybind|ukb)\s+/i.test(cmdQuery)) {
           const keyArgs = "remove " + cmdQuery.replace(/^(?:unkeybind|ukb)\s+/i, "");
+          recordCommandHistory(cmdQuery);
           closeHelpOverlay();
           const res = applyKeyOverrideCommand(keyArgs);
           notifyToast(res.ok ? `⌨ ${res.message}` : `⚠ ${res.message}`, 1.8);
@@ -10251,6 +10475,7 @@
         }
         if (/^meta\s+/i.test(cmdQuery)) {
           const metaArgs = cmdQuery.replace(/^meta\s+/i, "");
+          recordCommandHistory(cmdQuery);
           closeHelpOverlay();
           const res = applyMetaCommand(metaArgs);
           notifyToast(res.ok ? `⌨ ${res.message}` : `⚠ ${res.message}`, 1.8);
@@ -10258,9 +10483,10 @@
         }
         const exact = findHelpPaletteCommand(cmdQuery);
         if (exact) {
+          recordCommandHistory(cmdQuery);
           closeHelpOverlay();
           if (!["keybind", "unkeybind", "meta", "re", "quit"].includes(exact.name)) {
-            recordLastExecutedAction(`<space>${exact.name}`, exact.run);
+            recordLastExecutedAction(exact.name, exact.run);
           }
           exact.run();
           return;
@@ -10274,16 +10500,20 @@
           const targetAction = exactAction || (prefixActions.length === 1 ? prefixActions[0] : null);
           if (targetAction) {
             const fn = targetAction.resolve(actArg || void 0);
-            closeHelpOverlay();
             if (fn) {
-              recordLastExecutedAction(
-                `<space>${targetAction.name}${actArg ? " " + actArg : ""}`,
-                fn
-              );
+              recordCommandHistory(cmdQuery);
+              closeHelpOverlay();
+              const label = `${targetAction.name}${actArg ? " " + actArg : ""}`;
+              if (NAV_ACTION_NAMES.has(targetAction.name)) {
+                recordLastNavAction(label, fn);
+              } else if (!NON_REPEATABLE_ACTION_NAMES.has(targetAction.name)) {
+                recordLastExecutedAction(label, fn);
+              }
               fn();
             } else {
+              closeHelpOverlay();
               notifyToast(
-                `Usage: <space>${targetAction.name}${targetAction.options ? " " + targetAction.options : ""}`,
+                `Usage: ${targetAction.name}${targetAction.options ? " " + targetAction.options : ""}`,
                 1.8
               );
             }
@@ -10292,17 +10522,15 @@
         }
         const filtered = filterHelpPaletteCommands(cmdQuery);
         if (cmdQuery.length > 0 && filtered.length === 1) {
+          recordCommandHistory(cmdQuery);
           closeHelpOverlay();
           if (!["keybind", "unkeybind", "meta", "re", "quit"].includes(filtered[0].name)) {
-            recordLastExecutedAction(`<space>${filtered[0].name}`, filtered[0].run);
+            recordLastExecutedAction(filtered[0].name, filtered[0].run);
           }
           filtered[0].run();
           return;
         }
-        notifyToast(
-          cmdQuery ? `Unknown command "${cmdQuery}"` : "Type a command or WM action (e.g. zoom, create_frame, kb, re)",
-          1.5
-        );
+        notifyToast(`Unknown command "${cmdQuery}"`, 1.5);
         closeHelpOverlay();
         return;
       }
@@ -10315,6 +10543,7 @@
     };
     STATE.helpSearchModal = m;
     syncManagedHotkeysRegistration();
+    bindHelpKeys(false);
     const sf = m.frame();
     const searchY = Math.round(vf.y + vf.height * 0.84 - sf.height);
     m.origin = {
@@ -10370,10 +10599,11 @@
       }
     }
   }
-  function showKeybindingsHelp() {
+  function showKeybindingsHelp(asCommandPanel = false) {
     if (STATE.helpOpen) {
+      const alreadySameMode = helpCommandMode === asCommandPanel;
       closeHelpOverlay();
-      return;
+      if (alreadySameMode) return;
     }
     const scr = currentScreen();
     let openedFromFs = null;
@@ -10407,7 +10637,10 @@
     STATE.helpOpen = true;
     STATE.helpSearching = false;
     STATE.helpFilter = "";
-    openHelpSearchInput(false);
+    openHelpSearchInput(asCommandPanel);
+  }
+  function showCommandPanel() {
+    showKeybindingsHelp(true);
   }
 
   // src/modes.ts
@@ -10828,10 +11061,50 @@ ${pct}${padLine}`;
   var pendingDefaultBindings = null;
   var lastDefaultBindingsMap = /* @__PURE__ */ new Map();
   var lastExecutedAction = null;
+  var lastNavAction = null;
   var isRepeatingAction = false;
-  var NON_RECORDED_CALLBACKS = /* @__PURE__ */ new WeakSet();
+  var NAV_CALLBACKS = /* @__PURE__ */ new WeakSet();
+  var NEVER_RECORDED_CALLBACKS = /* @__PURE__ */ new WeakSet();
+  var NAV_ACTION_NAMES = /* @__PURE__ */ new Set([
+    "focus",
+    "focus_edge",
+    "floating_focused",
+    "cycle_all",
+    "cycle_tab",
+    "cycle_frame",
+    "focus_tab",
+    "scroll_tabs",
+    "last_win",
+    "use_ws",
+    "cycle_ws",
+    "prev_ws",
+    "cycle_monitor",
+    "focus_screen",
+    "toggle_vm"
+  ]);
+  var NON_REPEATABLE_ACTION_NAMES = /* @__PURE__ */ new Set([
+    ...NAV_ACTION_NAMES,
+    "goto",
+    "help",
+    "command_panel",
+    "repeat_last",
+    "repeat_nav",
+    "vm_menu",
+    "ws_menu",
+    "window_keybind",
+    "pause",
+    "passthrough"
+  ]);
+  function recordLastNavAction(label, run) {
+    if (isRepeatingAction || NEVER_RECORDED_CALLBACKS.has(run)) return;
+    lastNavAction = { label, run };
+  }
   function recordLastExecutedAction(label, run) {
-    if (isRepeatingAction || NON_RECORDED_CALLBACKS.has(run)) return;
+    if (isRepeatingAction || NEVER_RECORDED_CALLBACKS.has(run)) return;
+    if (NAV_CALLBACKS.has(run)) {
+      lastNavAction = { label, run };
+      return;
+    }
     lastExecutedAction = { label, run };
   }
   function repeatLastExecutedAction() {
@@ -10846,9 +11119,32 @@ ${pct}${padLine}`;
       isRepeatingAction = false;
     }
   }
-  NON_RECORDED_CALLBACKS.add(repeatLastExecutedAction);
-  var openHelpHandler = () => showKeybindingsHelp();
-  NON_RECORDED_CALLBACKS.add(openHelpHandler);
+  NEVER_RECORDED_CALLBACKS.add(repeatLastExecutedAction);
+  function repeatLastNavAction() {
+    if (!lastNavAction) {
+      notifyToast("No previous navigation command to repeat", 1.2);
+      return;
+    }
+    isRepeatingAction = true;
+    try {
+      lastNavAction.run();
+    } finally {
+      isRepeatingAction = false;
+    }
+  }
+  NEVER_RECORDED_CALLBACKS.add(repeatLastNavAction);
+  var openHelpHandler = () => showKeybindingsHelp(false);
+  NEVER_RECORDED_CALLBACKS.add(openHelpHandler);
+  var openCommandPanelHandler = () => showCommandPanel();
+  NEVER_RECORDED_CALLBACKS.add(openCommandPanelHandler);
+  function bindNavKey(key, modifiers, callback) {
+    NAV_CALLBACKS.add(callback);
+    bindKey(key, modifiers, callback);
+  }
+  function bindMetaMenuKey(key, modifiers, callback) {
+    NEVER_RECORDED_CALLBACKS.add(callback);
+    bindKey(key, modifiers, callback);
+  }
   function bindKey(key, modifiers, callback) {
     const spec = canonicalKeySpec(key, modifiers);
     if (pendingDefaultBindings) {
@@ -10951,35 +11247,35 @@ ${pct}${padLine}`;
     notifyToast(`Reset ${ws.name} to default 1/2 split`, 1.2);
   }
   function registerSharedKeybindings() {
-    bindKey("escape", MOD, () => {
+    bindNavKey("escape", MOD, () => {
       if (cycleVirtualMonitorsOnScreen(1)) return;
       const scr = currentScreen();
       if (scr) focusScreen(scr.next());
     });
-    bindKey("escape", ALTMOD, () => {
+    bindNavKey("escape", ALTMOD, () => {
       if (cycleVirtualMonitorsOnScreen(-1)) return;
       const scr = currentScreen();
       if (scr) focusScreen(scr.previous());
     });
     for (let i = 1; i <= 9; i++) {
       const wsIdx = i - 1;
-      bindKey(String(i), MOD, () => switchToWorkspace(wsIdx));
+      bindNavKey(String(i), MOD, () => switchToWorkspace(wsIdx));
     }
-    bindKey("0", MOD, () => switchToWorkspace(9));
-    bindKey("f1", MOD, () => {
+    bindNavKey("0", MOD, () => switchToWorkspace(9));
+    bindNavKey("f1", MOD, () => {
       const s = Screen.all()[0];
       if (s) focusScreen(s);
     });
-    bindKey("f2", MOD, () => {
+    bindNavKey("f2", MOD, () => {
       const s = Screen.all()[1];
       if (s) focusScreen(s);
     });
-    bindKey("f3", MOD, () => {
+    bindNavKey("f3", MOD, () => {
       const s = Screen.all()[2];
       if (s) focusScreen(s);
     });
-    bindKey("`", MOD, () => cycleWorkspace(1));
-    bindKey("`", ALTMOD, () => cycleWorkspace(-1));
+    bindNavKey("`", MOD, () => cycleWorkspace(1));
+    bindNavKey("`", ALTMOD, () => cycleWorkspace(-1));
     bindKey("f5", MOD, () => restoreSavedLayout(false));
     bindKey("f5", ALTMOD, () => saveCurrentLayout());
     bindKey("f6", MOD, () => restoreWindowAssignments(false));
@@ -10991,19 +11287,21 @@ ${pct}${padLine}`;
       );
     });
     bindKey("f7", MOD, () => restoreAndLaunchWindowAssignments(false));
-    bindKey("f8", MOD, () => queryVirtualMonitor());
+    bindMetaMenuKey("f8", MOD, () => queryVirtualMonitor());
     bindKey("f8", ALTMOD, () => virtualizeOrDockCurrentWorkspace());
     bindKey("f8", CTRLMOD, () => enterMonitorLayoutMode());
-    bindKey("f9", MOD, () => queryWorkspace());
+    bindMetaMenuKey("f9", MOD, () => queryWorkspace());
     bindKey("f9", ALTMOD, () => resetCurrentWorkspaceOrScratchpad());
     bindKey("return", MOD, () => launchTerminal());
-    bindKey("g", MOD, () => queryGoToWindow());
+    bindMetaMenuKey("g", MOD, () => queryGoToWindow());
     bindKey("g", ALTMOD, () => queryPullWindowToActiveFrame());
     bindKey("g", CTRLMOD, () => querySendWindowToWorkspace());
-    bindKey("k", CTRLALTMOD, () => queryBindWindowKeybind());
+    bindMetaMenuKey("k", CTRLALTMOD, () => queryBindWindowKeybind());
     bindKey("m", MOD, () => queryShellCommand());
     bindKey("/", MOD, openHelpHandler);
+    bindKey("/", ALTMOD, openCommandPanelHandler);
     bindKey(".", ALTMOD, repeatLastExecutedAction);
+    bindKey(".", CTRLMOD, repeatLastNavAction);
     bindKey("u", ALTMOD, () => {
       STATE.hudVisible = !STATE.hudVisible;
       saveUserPrefs();
@@ -11022,13 +11320,13 @@ ${pct}${padLine}`;
   function registerNotionWMKeybindings() {
     for (let i = 1; i <= 9; i++) {
       const idx = i - 1;
-      bindKey(String(i), ALTMOD, () => {
+      bindNavKey(String(i), ALTMOD, () => {
         const screens = Screen.all();
         if (screens[idx]) focusScreen(screens[idx]);
       });
     }
-    bindKey("tab", MOD, () => cycleFrameFocus(1));
-    bindKey("tab", ALTMOD, () => cycleFrameFocus(-1));
+    bindNavKey("tab", MOD, () => cycleFrameFocus(1));
+    bindNavKey("tab", ALTMOD, () => cycleFrameFocus(-1));
     bindKey("r", ALTMOD, () => {
       const w = getActiveContextWindow();
       if (w) w.raise();
@@ -11054,18 +11352,18 @@ ${pct}${padLine}`;
     bindKey("r", MOD, () => enterResizeMode());
     bindKey("h", MOD, () => toggleMaximizeFrameDirection("v"));
     bindKey("v", MOD, () => toggleMaximizeFrameDirection("h"));
-    bindKey("a", MOD, () => switchTabInActiveFrame(0, false));
-    bindKey("s", MOD, () => switchTabInActiveFrame(1, false));
-    bindKey("d", MOD, () => switchTabInActiveFrame(2, false));
-    bindKey("f", MOD, () => switchTabInActiveFrame(3, false));
-    bindKey(".", MOD, () => switchTabInActiveFrame(1, true));
-    bindKey(",", MOD, () => switchTabInActiveFrame(-1, true));
-    bindKey("]", ALTMOD, () => scrollActiveFrameTabs(1));
-    bindKey("[", ALTMOD, () => scrollActiveFrameTabs(-1));
+    bindNavKey("a", MOD, () => switchTabInActiveFrame(0, false));
+    bindNavKey("s", MOD, () => switchTabInActiveFrame(1, false));
+    bindNavKey("d", MOD, () => switchTabInActiveFrame(2, false));
+    bindNavKey("f", MOD, () => switchTabInActiveFrame(3, false));
+    bindNavKey(".", MOD, () => switchTabInActiveFrame(1, true));
+    bindNavKey(",", MOD, () => switchTabInActiveFrame(-1, true));
+    bindNavKey("]", ALTMOD, () => scrollActiveFrameTabs(1));
+    bindNavKey("[", ALTMOD, () => scrollActiveFrameTabs(-1));
     bindKey("]", MOD, () => moveTabInActiveFrame(1));
     bindKey("[", MOD, () => moveTabInActiveFrame(-1));
-    bindKey("w", MOD, () => cycleFrameFocus(1));
-    bindKey("w", ALTMOD, () => cycleFrameFocus(-1));
+    bindNavKey("w", MOD, () => cycleFrameFocus(1));
+    bindNavKey("w", ALTMOD, () => cycleFrameFocus(-1));
     bindKey("i", MOD, () => splitActiveFrame("h"));
     bindKey("i", ALTMOD, () => splitActiveFrame("v"));
     bindKey("x", MOD, () => destroyActiveFrame());
@@ -11082,14 +11380,14 @@ ${pct}${padLine}`;
       bindKey(String(i), ALTMOD, () => hlwmMoveFocusedWindowToWorkspace(wsIdx));
     }
     bindKey("0", ALTMOD, () => hlwmMoveFocusedWindowToWorkspace(9));
-    bindKey("h", MOD, () => hlwmFocusDirection("left"));
-    bindKey("j", MOD, () => hlwmFocusDirection("down"));
-    bindKey("k", MOD, () => hlwmFocusDirection("up"));
-    bindKey("l", MOD, () => hlwmFocusDirection("right"));
-    bindKey("left", MOD, () => hlwmFocusDirection("left"));
-    bindKey("down", MOD, () => hlwmFocusDirection("down"));
-    bindKey("up", MOD, () => hlwmFocusDirection("up"));
-    bindKey("right", MOD, () => hlwmFocusDirection("right"));
+    bindNavKey("h", MOD, () => hlwmFocusDirection("left"));
+    bindNavKey("j", MOD, () => hlwmFocusDirection("down"));
+    bindNavKey("k", MOD, () => hlwmFocusDirection("up"));
+    bindNavKey("l", MOD, () => hlwmFocusDirection("right"));
+    bindNavKey("left", MOD, () => hlwmFocusDirection("left"));
+    bindNavKey("down", MOD, () => hlwmFocusDirection("down"));
+    bindNavKey("up", MOD, () => hlwmFocusDirection("up"));
+    bindNavKey("right", MOD, () => hlwmFocusDirection("right"));
     bindKey("h", ALTMOD, () => hlwmShiftDirection("left"));
     bindKey("j", ALTMOD, () => hlwmShiftDirection("down"));
     bindKey("k", ALTMOD, () => hlwmShiftDirection("up"));
@@ -11122,16 +11420,16 @@ ${pct}${padLine}`;
     bindKey("p", MOD, () => hlwmTogglePseudotile());
     bindKey("m", ALTMOD, () => hlwmMinimizeFocusedWindow());
     bindKey("m", CTRLMOD, () => hlwmUnminimizeLastWindow());
-    bindKey("tab", MOD, () => hlwmCycleAllWindows(1));
-    bindKey("tab", ALTMOD, () => hlwmCycleAllWindows(-1));
-    bindKey("c", MOD, () => switchTabInActiveFrame(1, true));
+    bindNavKey("tab", MOD, () => hlwmCycleAllWindows(1));
+    bindNavKey("tab", ALTMOD, () => hlwmCycleAllWindows(-1));
+    bindNavKey("c", MOD, () => switchTabInActiveFrame(1, true));
     bindKey("c", ALTMOD, () => {
       const w = getActiveContextWindow();
       if (w) w.close();
     });
-    bindKey(".", MOD, () => cycleWorkspace(1));
-    bindKey(",", MOD, () => cycleWorkspace(-1));
-    bindKey("delete", MOD, () => {
+    bindNavKey(".", MOD, () => cycleWorkspace(1));
+    bindNavKey(",", MOD, () => cycleWorkspace(-1));
+    bindNavKey("delete", MOD, () => {
       if (cycleVirtualMonitorsOnScreen(1)) return;
       const scr = currentScreen();
       if (scr) focusScreen(scr.next());
@@ -11140,10 +11438,10 @@ ${pct}${padLine}`;
   }
   function registerFakeNotionWMKeybindings() {
     registerNotionWMKeybindings();
-    bindKey("left", MOD, () => hlwmFocusDirection("left"));
-    bindKey("down", MOD, () => hlwmFocusDirection("down"));
-    bindKey("up", MOD, () => hlwmFocusDirection("up"));
-    bindKey("right", MOD, () => hlwmFocusDirection("right"));
+    bindNavKey("left", MOD, () => hlwmFocusDirection("left"));
+    bindNavKey("down", MOD, () => hlwmFocusDirection("down"));
+    bindNavKey("up", MOD, () => hlwmFocusDirection("up"));
+    bindNavKey("right", MOD, () => hlwmFocusDirection("right"));
     bindKey("left", ALTMOD, () => hlwmShiftDirection("left"));
     bindKey("down", ALTMOD, () => hlwmShiftDirection("down"));
     bindKey("up", ALTMOD, () => hlwmShiftDirection("up"));
@@ -11825,8 +12123,14 @@ ${pct}${padLine}`;
     {
       name: "help",
       defaultKeys: "META+/",
-      desc: "Open searchable Help Overlay & Space Command Palette",
-      resolve: () => () => showKeybindingsHelp()
+      desc: "Open searchable Help Overlay (dynamically lists configured keys)",
+      resolve: () => openHelpHandler
+    },
+    {
+      name: "command_panel",
+      defaultKeys: "ALTMETA+/",
+      desc: "Open Command Panel (commands, WM actions, history ↑/↓, Tab completion)",
+      resolve: () => openCommandPanelHandler
     },
     {
       name: "hud",
@@ -11904,8 +12208,14 @@ ${pct}${padLine}`;
     {
       name: "repeat_last",
       defaultKeys: "ALTMETA+.",
-      desc: "Repeat the last executed WM action or <space> command",
+      desc: "Repeat the last executed WM action (ignores navigation commands)",
       resolve: () => repeatLastExecutedAction
+    },
+    {
+      name: "repeat_nav",
+      defaultKeys: "CTRL+META+.",
+      desc: "Repeat the last navigation / focus / workspace-switch command",
+      resolve: () => repeatLastNavAction
     },
     {
       name: "pause",
@@ -12016,14 +12326,14 @@ ${pct}${padLine}`;
     },
     {
       name: "restore_vms",
-      defaultKeys: "<space>rv",
-      desc: "Restore saved Virtual Monitors & monitor layout",
+      defaultKeys: "none",
+      desc: "Restore saved Virtual Monitors & monitor layout (Command Panel: rv)",
       resolve: () => () => restoreSavedVirtualMonitors()
     },
     {
       name: "restore_all",
-      defaultKeys: "<space>r",
-      desc: "Restore ALL (layouts + VMs + launch & place apps)",
+      defaultKeys: "none",
+      desc: "Restore ALL: layouts + VMs + launch & place apps (Command Panel: r)",
       resolve: () => () => {
         restoreSavedLayout(true);
         restoreAndLaunchWindowAssignments(false);
@@ -12031,8 +12341,8 @@ ${pct}${padLine}`;
     },
     {
       name: "reload",
-      defaultKeys: "<space>re",
-      desc: "Reload Phoenix configuration (Phoenix.reload)",
+      defaultKeys: "none",
+      desc: "Reload Phoenix configuration (Command Panel: re)",
       resolve: () => () => {
         notifyToast("⟳ Reloading Phoenix...", 1.5);
         Timer.after(0.1, () => {
@@ -12113,6 +12423,13 @@ ${pct}${padLine}`;
         const actionDef = findKeybindAction(ov.action);
         if (actionDef) {
           callback = actionDef.resolve(ov.actionArg);
+          if (callback) {
+            if (NAV_ACTION_NAMES.has(actionDef.name)) {
+              NAV_CALLBACKS.add(callback);
+            } else if (NON_REPEATABLE_ACTION_NAMES.has(actionDef.name)) {
+              NEVER_RECORDED_CALLBACKS.add(callback);
+            }
+          }
         }
         if (ov.op === "rebind" && resolvedFromSpec) {
           effectiveMap.delete(resolvedFromSpec);

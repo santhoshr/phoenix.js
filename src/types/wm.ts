@@ -415,5 +415,6 @@ export interface WMState {
   restoreProgress: RestoreProgressState | null;
   windowKeybinds: WindowKeybind[];
   keyOverrides: KeyOverrideEntry[];
+  commandHistory: string[];
   startupDebugLog: string;
 }

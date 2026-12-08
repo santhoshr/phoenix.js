@@ -19,6 +19,7 @@ interface StoredUserPrefs {
   showFrameTabBars?: boolean;
   gap?: number;
   fakeNotionWM?: boolean;
+  commandHistory?: string[];
 }
 
 const VALID_MODS = new Set<ModifierKey>(['ctrl', 'control', 'alt', 'option', 'cmd', 'command', 'shift']);
@@ -112,6 +113,7 @@ export function saveUserPrefs(): void {
     showFrameTabBars: CONFIG.SHOW_FRAME_TAB_BARS,
     gap: CONFIG.GAP,
     fakeNotionWM: STATE.fakeNotionWM,
+    commandHistory: STATE.commandHistory.slice(0, 40),
   };
   try {
     Storage.set(STORAGE_USER_PREFS_KEY, payload);
@@ -147,6 +149,11 @@ export function loadUserPrefs(): void {
     if (typeof stored.fakeNotionWM === 'boolean') {
       STATE.fakeNotionWM = stored.fakeNotionWM;
     }
+    if (Array.isArray(stored.commandHistory)) {
+      STATE.commandHistory = stored.commandHistory
+        .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+        .slice(0, 40);
+    }
   } catch (e) {}
 }
 
@@ -157,6 +164,7 @@ export function resetUserPrefs(): void {
   setMetaModifiers(DEFAULT_META, DEFAULT_ALTMETA);
   STATE.windowKeybinds = [];
   STATE.keyOverrides = [];
+  STATE.commandHistory = [];
   STATE.hudVisible = true;
   STATE.fakeNotionWM = false;
   CONFIG.SHOW_FRAME_TAB_BARS = false;
