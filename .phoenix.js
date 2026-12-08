@@ -5905,6 +5905,101 @@
     }
     notifyToast(`Gap: ${CONFIG.GAP}px`, 1);
   }
+  function focusSiblingOfSplit(ctx, split) {
+    const firstLeaves = getLeafFrames(split.first);
+    const inFirst = firstLeaves.some((f) => f.id === ctx.activeFrameId);
+    const siblingBranch = inFirst ? split.second : split.first;
+    const siblingLeaves = getLeafFrames(siblingBranch);
+    const targetFrame = siblingLeaves.find((f) => f.tabs.length > 0) || siblingLeaves[0];
+    if (!targetFrame) return;
+    ctx.activeFrameId = targetFrame.id;
+    normalizeFrameTabsAndScroll(targetFrame);
+    if (targetFrame.tabs.length > 0) {
+      const h = targetFrame.tabs[targetFrame.activeTab];
+      if (h) recordWindowFocus(h);
+    }
+  }
+  function hlwmFlipRatio(jumpFocus = false) {
+    const ctx = getActiveTreeContext();
+    const match = findNearestAncestorSplit(ctx.root, ctx.activeFrameId, null);
+    const split = match ? match.split : ctx.root.type === "split" ? ctx.root : null;
+    if (!split) {
+      notifyToast("No split to flip ratio (single frame)", 1.2);
+      return;
+    }
+    const cur = split.ratio || 0.5;
+    const next = Math.min(0.9, Math.max(0.1, Number((1 - cur).toFixed(4))));
+    if (Math.abs(next - cur) < 5e-3 && !jumpFocus) {
+      notifyToast("Split ratio is already 50/50", 1.1);
+      return;
+    }
+    split.ratio = next;
+    if (jumpFocus) {
+      focusSiblingOfSplit(ctx, split);
+    }
+    for (const f of getLeafFrames(ctx.root)) {
+      for (const h of f.tabs) {
+        if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+      }
+    }
+    applyLayout(ctx.screen, { forceResize: true, raiseActive: true, focusActive: true });
+    const pct = Math.round(next * 100);
+    notifyToast(`Flipped ratio: ${pct}/${100 - pct}${jumpFocus ? " → sibling" : ""}`, 1.1);
+  }
+  function hlwmSwapSides(jumpFocus = false) {
+    const ctx = getActiveTreeContext();
+    const match = findNearestAncestorSplit(ctx.root, ctx.activeFrameId, null);
+    const split = match ? match.split : ctx.root.type === "split" ? ctx.root : null;
+    if (!split) {
+      notifyToast("No split to swap sides (single frame)", 1.2);
+      return;
+    }
+    const tmp = split.first;
+    split.first = split.second;
+    split.second = tmp;
+    if (jumpFocus) {
+      focusSiblingOfSplit(ctx, split);
+    }
+    for (const f of getLeafFrames(ctx.root)) {
+      for (const h of f.tabs) {
+        if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+      }
+    }
+    applyLayout(ctx.screen, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+    notifyToast(`⇄ Swapped split sides${jumpFocus ? " → sibling" : ""}`, 1);
+  }
+  function transposeLayoutTree(node) {
+    if (node.type === "frame") {
+      if (node.layout === "vertical") {
+        node.layout = "horizontal";
+        return true;
+      }
+      if (node.layout === "horizontal") {
+        node.layout = "vertical";
+        return true;
+      }
+      return false;
+    }
+    node.dir = node.dir === "v" ? "h" : "v";
+    transposeLayoutTree(node.first);
+    transposeLayoutTree(node.second);
+    return true;
+  }
+  function hlwmTransposeTree() {
+    const ctx = getActiveTreeContext();
+    const changed = transposeLayoutTree(ctx.root);
+    if (!changed) {
+      notifyToast("Nothing to transpose (single max/grid frame)", 1.1);
+      return;
+    }
+    for (const f of getLeafFrames(ctx.root)) {
+      for (const h of f.tabs) {
+        if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+      }
+    }
+    applyLayout(ctx.screen, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+    notifyToast("⤢ Transposed layout (H ↔ V)", 1);
+  }
 
   // src/userPrefs.ts
   var VALID_MODS = /* @__PURE__ */ new Set(["ctrl", "control", "alt", "option", "cmd", "command", "shift"]);
@@ -11729,6 +11824,36 @@ ${pct}${padLine}`;
       defaultKeys: "none",
       desc: "Rotate workspace (or Scratchpad) split tree 90° clockwise",
       resolve: () => () => hlwmRotateTree()
+    },
+    {
+      name: "transpose",
+      defaultKeys: "none",
+      desc: "Transpose split axes (Left|Right <-> Top/Bottom) & vertical <-> horizontal frames",
+      resolve: () => () => hlwmTransposeTree()
+    },
+    {
+      name: "flip_ratio",
+      options: "<stay|jump>",
+      defaultKeys: "none",
+      desc: 'Invert active split ratio (67/33 <-> 33/67); pass "jump" to also focus sibling pane',
+      resolve: (arg) => {
+        const a = (arg || "stay").toLowerCase();
+        if (a === "stay" || a === "") return () => hlwmFlipRatio(false);
+        if (a === "jump" || a === "focus" || a === "sibling") return () => hlwmFlipRatio(true);
+        return null;
+      }
+    },
+    {
+      name: "swap_sides",
+      options: "<stay|jump>",
+      defaultKeys: "none",
+      desc: 'Swap sides of active split keeping ratio; pass "jump" to also focus sibling pane',
+      resolve: (arg) => {
+        const a = (arg || "stay").toLowerCase();
+        if (a === "stay" || a === "") return () => hlwmSwapSides(false);
+        if (a === "jump" || a === "focus" || a === "sibling") return () => hlwmSwapSides(true);
+        return null;
+      }
     },
     {
       name: "mirror",

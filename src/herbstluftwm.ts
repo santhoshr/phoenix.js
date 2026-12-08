@@ -2130,3 +2130,117 @@ export function hlwmAdjustGap(mode: 'toggle' | '+' | '-' | number): void {
   }
   notifyToast(`Gap: ${CONFIG.GAP}px`, 1.0);
 }
+
+function focusSiblingOfSplit(ctx: ReturnType<typeof getActiveTreeContext>, split: SplitNode): void {
+  const firstLeaves = getLeafFrames(split.first);
+  const inFirst = firstLeaves.some((f) => f.id === ctx.activeFrameId);
+  const siblingBranch = inFirst ? split.second : split.first;
+  const siblingLeaves = getLeafFrames(siblingBranch);
+  const targetFrame = siblingLeaves.find((f) => f.tabs.length > 0) || siblingLeaves[0];
+  if (!targetFrame) return;
+  ctx.activeFrameId = targetFrame.id;
+  normalizeFrameTabsAndScroll(targetFrame);
+  if (targetFrame.tabs.length > 0) {
+    const h = targetFrame.tabs[targetFrame.activeTab];
+    if (h) recordWindowFocus(h);
+  }
+}
+
+/**
+ * `flip_ratio [stay|jump]`: inverts the active (nearest ancestor) split's ratio (`ratio = 1 - ratio`),
+ * keeping windows on their current sides while swapping their sizes (e.g. 67/33 <-> 33/67).
+ * With `jump`, also shifts focus to the sibling pane.
+ */
+export function hlwmFlipRatio(jumpFocus = false): void {
+  const ctx = getActiveTreeContext();
+  const match = findNearestAncestorSplit(ctx.root, ctx.activeFrameId, null);
+  const split = match ? match.split : ctx.root.type === 'split' ? ctx.root : null;
+  if (!split) {
+    notifyToast('No split to flip ratio (single frame)', 1.2);
+    return;
+  }
+  const cur = split.ratio || 0.5;
+  const next = Math.min(0.9, Math.max(0.1, Number((1 - cur).toFixed(4))));
+  if (Math.abs(next - cur) < 0.005 && !jumpFocus) {
+    notifyToast('Split ratio is already 50/50', 1.1);
+    return;
+  }
+  split.ratio = next;
+  if (jumpFocus) {
+    focusSiblingOfSplit(ctx, split);
+  }
+  for (const f of getLeafFrames(ctx.root)) {
+    for (const h of f.tabs) {
+      if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+    }
+  }
+  applyLayout(ctx.screen, { forceResize: true, raiseActive: true, focusActive: true });
+  const pct = Math.round(next * 100);
+  notifyToast(`Flipped ratio: ${pct}/${100 - pct}${jumpFocus ? ' → sibling' : ''}`, 1.1);
+}
+
+/**
+ * `swap_sides [stay|jump]`: swaps `first <-> second` on the active (nearest ancestor) split while keeping
+ * its split ratio in place (e.g. Browser 67% | Term 33% -> Term 67% | Browser 33%).
+ * With `jump`, also shifts focus to the sibling pane.
+ */
+export function hlwmSwapSides(jumpFocus = false): void {
+  const ctx = getActiveTreeContext();
+  const match = findNearestAncestorSplit(ctx.root, ctx.activeFrameId, null);
+  const split = match ? match.split : ctx.root.type === 'split' ? ctx.root : null;
+  if (!split) {
+    notifyToast('No split to swap sides (single frame)', 1.2);
+    return;
+  }
+  const tmp = split.first;
+  split.first = split.second;
+  split.second = tmp;
+  if (jumpFocus) {
+    focusSiblingOfSplit(ctx, split);
+  }
+  for (const f of getLeafFrames(ctx.root)) {
+    for (const h of f.tabs) {
+      if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+    }
+  }
+  applyLayout(ctx.screen, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+  notifyToast(`⇄ Swapped split sides${jumpFocus ? ' → sibling' : ''}`, 1.0);
+}
+
+/**
+ * `transpose`: flips every split axis (`Left|Right <-> Top/Bottom`) keeping child order
+ * and ratios intact, and also flips leaf frames between `vertical <-> horizontal` layout.
+ */
+function transposeLayoutTree(node: LayoutNode): boolean {
+  if (node.type === 'frame') {
+    if (node.layout === 'vertical') {
+      node.layout = 'horizontal';
+      return true;
+    }
+    if (node.layout === 'horizontal') {
+      node.layout = 'vertical';
+      return true;
+    }
+    return false;
+  }
+  node.dir = node.dir === 'v' ? 'h' : 'v';
+  transposeLayoutTree(node.first);
+  transposeLayoutTree(node.second);
+  return true;
+}
+
+export function hlwmTransposeTree(): void {
+  const ctx = getActiveTreeContext();
+  const changed = transposeLayoutTree(ctx.root);
+  if (!changed) {
+    notifyToast('Nothing to transpose (single max/grid frame)', 1.1);
+    return;
+  }
+  for (const f of getLeafFrames(ctx.root)) {
+    for (const h of f.tabs) {
+      if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+    }
+  }
+  applyLayout(ctx.screen, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+  notifyToast('⤢ Transposed layout (H ↔ V)', 1.0);
+}

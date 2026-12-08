@@ -34,6 +34,7 @@ import {
   hlwmCycleAllWindows,
   hlwmCycleLayout,
   hlwmFastStrip,
+  hlwmFlipRatio,
   hlwmFocusDirection,
   hlwmFocusEdge,
   hlwmMergeWorkspace,
@@ -49,12 +50,14 @@ import {
   hlwmShiftEdge,
   hlwmSplitAndFocus,
   hlwmSplitExplode,
+  hlwmSwapSides,
   hlwmToggleExpose,
   hlwmToggleFloatingFocused,
   hlwmTogglePseudotile,
   hlwmToggleWorkspaceFloating,
   hlwmToggleWorkspaceZoom,
   hlwmToggleZenMode,
+  hlwmTransposeTree,
   hlwmUnminimizeFifo,
   hlwmUnminimizeLastWindow,
 } from './herbstluftwm';
@@ -928,6 +931,36 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     defaultKeys: 'none',
     desc: 'Rotate workspace (or Scratchpad) split tree 90° clockwise',
     resolve: () => () => hlwmRotateTree(),
+  },
+  {
+    name: 'transpose',
+    defaultKeys: 'none',
+    desc: 'Transpose split axes (Left|Right <-> Top/Bottom) & vertical <-> horizontal frames',
+    resolve: () => () => hlwmTransposeTree(),
+  },
+  {
+    name: 'flip_ratio',
+    options: '<stay|jump>',
+    defaultKeys: 'none',
+    desc: 'Invert active split ratio (67/33 <-> 33/67); pass "jump" to also focus sibling pane',
+    resolve: (arg) => {
+      const a = (arg || 'stay').toLowerCase();
+      if (a === 'stay' || a === '') return () => hlwmFlipRatio(false);
+      if (a === 'jump' || a === 'focus' || a === 'sibling') return () => hlwmFlipRatio(true);
+      return null;
+    },
+  },
+  {
+    name: 'swap_sides',
+    options: '<stay|jump>',
+    defaultKeys: 'none',
+    desc: 'Swap sides of active split keeping ratio; pass "jump" to also focus sibling pane',
+    resolve: (arg) => {
+      const a = (arg || 'stay').toLowerCase();
+      if (a === 'stay' || a === '') return () => hlwmSwapSides(false);
+      if (a === 'jump' || a === 'focus' || a === 'sibling') return () => hlwmSwapSides(true);
+      return null;
+    },
   },
   {
     name: 'mirror',
