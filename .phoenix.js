@@ -639,10 +639,43 @@
     }
     return null;
   }
+  var NON_NATIVE_TAB_BUNDLE_PREFIXES = [
+    "org.mozilla.",
+    "app.zen-browser.",
+    "com.google.chrome",
+    "org.chromium.",
+    "com.brave.",
+    "com.microsoft.edgemac",
+    "company.thebrowser.",
+    "com.vivaldi.",
+    "com.operasoftware.",
+    "com.microsoft.vscode",
+    "com.todesktop.",
+    "com.tinyspeck.slackmacgap",
+    "com.hnc.discord",
+    "md.obsidian",
+    "com.electron."
+  ];
+  function appUsesNativeMacOSTabs(app) {
+    if (!app) return false;
+    try {
+      const bid = (app.bundleIdentifier() || "").toLowerCase();
+      if (bid && NON_NATIVE_TAB_BUNDLE_PREFIXES.some((p) => bid.startsWith(p))) {
+        return false;
+      }
+      const name = (app.name() || "").toLowerCase();
+      if (name.includes("firefox") || name.includes("chrome") || name.includes("chromium") || name.includes("brave") || name.includes("vivaldi") || name.includes("electron") || name.includes("cursor")) {
+        return false;
+      }
+    } catch (e) {
+    }
+    return true;
+  }
   function findNativeTabGroupOwnerHash(win) {
     if (!win) return null;
     try {
       const app = win.app();
+      if (!appUsesNativeMacOSTabs(app)) return null;
       const pid = app ? app.processIdentifier() : null;
       const newRect = win.frame();
       if (!pid || !newRect || newRect.width < 80 || newRect.height < 40) return null;
@@ -872,7 +905,7 @@
         checkedPids.add(meta.pid);
         try {
           const app = meta.win.app();
-          if (!app) continue;
+          if (!app || !appUsesNativeMacOSTabs(app)) continue;
           const mw = app.mainWindow();
           if (!mw) continue;
           const curRect = meta.win.frame();
@@ -887,7 +920,7 @@
                 normalizeFrameTabsAndScroll(frame);
               }
             }
-          } else if (!mw.isEqual(meta.win)) {
+          } else if ((!mwHash || mwHash === h) && !mw.isEqual(meta.win)) {
             meta.win = mw;
             meta.rawTitle = (mw.title() || "").trim();
             meta.title = safeWindowTitle(mw);
@@ -1387,13 +1420,17 @@
     let win = meta.win;
     try {
       const app = win.app();
+      if (!appUsesNativeMacOSTabs(app)) return win;
       const mainWin = app ? app.mainWindow() : null;
       if (mainWin && Number(mainWin.hash()) !== Number(win.hash())) {
-        const wf = win.frame();
-        const mf = mainWin.frame();
-        if (wf && mf && rectAlmostEqual(wf, mf, 12)) {
-          meta.win = mainWin;
-          win = mainWin;
+        const mwHash = findExistingRegisteredHash(mainWin);
+        if (!mwHash || mwHash === meta.hash) {
+          const wf = win.frame();
+          const mf = mainWin.frame();
+          if (wf && mf && rectAlmostEqual(wf, mf, 12)) {
+            meta.win = mainWin;
+            win = mainWin;
+          }
         }
       }
     } catch (e) {
@@ -1424,11 +1461,15 @@
     } catch (e) {
     }
   }
-  function scheduleFinalFocusAssert(winHash) {
+  function cancelPendingFocusAssert() {
     if (pendingFocusAssertTimer !== null) {
       Timer.off(pendingFocusAssertTimer);
       pendingFocusAssertTimer = null;
     }
+    pendingFocusAssertHash = null;
+  }
+  function scheduleFinalFocusAssert(winHash) {
+    cancelPendingFocusAssert();
     pendingFocusAssertHash = winHash;
     if (!winHash) return;
     pendingFocusAssertTimer = Timer.after(0.065, () => {
@@ -1496,13 +1537,18 @@
     let win = meta.win;
     try {
       const app = win.app();
-      const mw = app ? app.mainWindow() : null;
-      if (mw && !mw.isEqual(win)) {
-        const curRect = meta.lastAppliedRect || win.frame();
-        const mwRect = mw.frame();
-        if (curRect && mwRect && rectAlmostEqual(curRect, mwRect, 12)) {
-          meta.win = mw;
-          win = mw;
+      if (appUsesNativeMacOSTabs(app)) {
+        const mw = app ? app.mainWindow() : null;
+        if (mw && !mw.isEqual(win)) {
+          const mwHash = findExistingRegisteredHash(mw);
+          if (!mwHash || mwHash === h) {
+            const curRect = meta.lastAppliedRect || win.frame();
+            const mwRect = mw.frame();
+            if (curRect && mwRect && rectAlmostEqual(curRect, mwRect, 12)) {
+              meta.win = mw;
+              win = mw;
+            }
+          }
         }
       }
       if (CONFIG.HIDE_STRATEGY === "minimize") {
@@ -1656,6 +1702,10 @@
       const h = frame.tabs[i];
       const meta = STATE.windows[h];
       if (!meta || !meta.win) continue;
+      if (effectiveAlgo === "max") {
+        parkWindow(h);
+        continue;
+      }
       const targetRect = getWindowTargetRect(h, clientRects[i] || rect);
       const wasParked = unparkWindow(h);
       if (applyWindowFrameIfNeeded(meta, targetRect, Boolean(opts.forceResize), wasParked)) {
@@ -3461,6 +3511,22 @@
     const targetId = ctx.activeFrameId;
     const parent = findParentOfNode(ctx.root, targetId, null);
     if (!parent) {
+      if (STATE.fakeNotionWM && !ctx.isScratchpad && ctx.workspace) {
+        if (ctx.workspace.floating) {
+          notifyToast(`${ctx.workspace.name}: Already floating (no tiling frames)`, 1.2);
+          return;
+        }
+        ctx.workspace.floating = true;
+        const targetNode2 = findFrameById(ctx.root, targetId);
+        if (targetNode2) {
+          for (const h of targetNode2.tabs) {
+            if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+          }
+        }
+        applyLayout(ctx.screen, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+        notifyToast(`${ctx.workspace.name}: Last frame closed → Floating mode (☁ FLOAT-WS)`, 1.4);
+        return;
+      }
       notifyToast("Cannot close the last remaining frame");
       return;
     }
@@ -3495,6 +3561,78 @@
     ctx.activeFrameId = recipientFrame ? recipientFrame.id : getLeafFrames(ctx.root)[0].id;
     applyLayout(ctx.screen, { forceResize: true, raiseActive: true, focusActive: true });
   }
+  function createRootFrame() {
+    const scr = currentScreen();
+    const ss = getScreenState(scr);
+    if (!scr || !ss) return;
+    const ws = getActiveWorkspace(ss);
+    if (!ws.floating) {
+      notifyToast(`${ws.name}: Tiling already active`, 1.1);
+      return;
+    }
+    const frames = getLeafFrames(ws.root);
+    const allHashes = [];
+    let focusedHash = null;
+    try {
+      const fw = Window.focused();
+      if (fw) focusedHash = registerWindow(fw);
+    } catch (e) {
+    }
+    for (const f of frames) {
+      for (const h of f.tabs) {
+        if (!allHashes.includes(h)) allHashes.push(h);
+        const meta = STATE.windows[h];
+        if (!meta || !meta.win) continue;
+        try {
+          const live = meta.win.frame();
+          if (live && live.width >= 100 && live.height >= 60) {
+            meta.floatRect = { ...live };
+          }
+        } catch (e) {
+        }
+        meta.lastAppliedRect = null;
+      }
+    }
+    const rootFrame = createFrameNode("F");
+    rootFrame.layout = STATE.fakeNotionWM ? "max" : "vertical";
+    if (STATE.fakeNotionWM) {
+      for (const h of allHashes) {
+        STATE.floating.add(h);
+        const meta = STATE.windows[h];
+        if (meta) {
+          meta.lastPlacement = {
+            screenId: ss.screenId,
+            isScratchpad: false,
+            wsIndex: ws.index,
+            frameId: rootFrame.id
+          };
+        }
+      }
+      rootFrame.tabs = [];
+      ws.root = rootFrame;
+      ws.activeFrameId = rootFrame.id;
+      ws.zoomed = false;
+      ws.floating = false;
+      applyLayout(scr, { forceResize: false, raiseAll: false, raiseActive: true, focusActive: true });
+      notifyToast(
+        allHashes.length > 0 ? `${ws.name}: Created root frame (${allHashes.length} kept floating)` : `${ws.name}: Created root frame (Tiling mode)`,
+        1.3
+      );
+      return;
+    }
+    rootFrame.tabs = allHashes;
+    if (focusedHash !== null) {
+      const idx = rootFrame.tabs.indexOf(focusedHash);
+      if (idx >= 0) rootFrame.activeTab = idx;
+    }
+    normalizeFrameTabsAndScroll(rootFrame);
+    ws.root = rootFrame;
+    ws.activeFrameId = rootFrame.id;
+    ws.zoomed = false;
+    ws.floating = false;
+    applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+    notifyToast(`${ws.name}: Created root frame (Tiling mode)`, 1.2);
+  }
   function getCurrentActiveTabHash(ctx) {
     if (!ctx) return null;
     const frame = findFrameById(ctx.root, ctx.activeFrameId);
@@ -3505,7 +3643,7 @@
   function findPreviousTabInCurrentContext(ctx, excludeHash) {
     if (!ctx) return null;
     const targetScreenId = ctx.screenState.screenId;
-    const targetWsIndex = ctx.screenState.activeWsIndex;
+    const targetWsIndex = ctx.workspace ? ctx.workspace.index : ctx.screenState.activeWsIndex;
     for (const h of STATE.focusHistory) {
       if (excludeHash !== null && excludeHash !== void 0 && h === excludeHash) continue;
       if (!STATE.windows[h] || !STATE.windows[h].win) continue;
@@ -3545,16 +3683,68 @@
     }
     return Window.focused();
   }
+  function getContextFloatingHashes(ctx) {
+    const out = [];
+    const targetScreenId = ctx.screenState.screenId;
+    const targetWsIndex = ctx.workspace ? ctx.workspace.index : ctx.screenState.activeWsIndex;
+    for (const h of STATE.floating) {
+      const meta = STATE.windows[h];
+      if (!meta || !meta.win || STATE.parked.has(h)) continue;
+      const lp = meta.lastPlacement;
+      if (lp) {
+        if (lp.screenId && lp.screenId !== targetScreenId) continue;
+        if (ctx.isScratchpad ? !lp.isScratchpad : lp.isScratchpad || lp.wsIndex !== targetWsIndex) {
+          continue;
+        }
+      }
+      out.push(h);
+    }
+    return out;
+  }
   function cycleFrameFocus(delta) {
     const ctx = getActiveTreeContext();
+    if (!ctx.isScratchpad && ctx.workspace && ctx.workspace.floating) {
+      switchTabInActiveFrame(delta, true);
+      return;
+    }
     const frames = getLeafFrames(ctx.root);
-    if (frames.length === 0) return;
+    const floatingHashes = getContextFloatingHashes(ctx);
+    if (frames.length === 0 && floatingHashes.length === 0) return;
     const currentWin = Window.focused() || getActiveContextWindow();
     const originWinHash = currentWin ? registerWindow(currentWin) : null;
     if (originWinHash) recordWindowFocus(originWinHash);
-    const idx = frames.findIndex((f) => f.id === ctx.activeFrameId);
-    const nextIdx = (idx + delta + frames.length) % frames.length;
-    const nextFrame = frames[nextIdx];
+    const targets = [];
+    for (const f of frames) {
+      if (frames.length === 1 && f.tabs.length === 0 && floatingHashes.length > 0) continue;
+      targets.push({ type: "frame", frame: f });
+    }
+    for (const h of floatingHashes) {
+      targets.push({ type: "float", hash: h });
+    }
+    if (targets.length === 0) return;
+    let curIdx = -1;
+    if (originWinHash !== null && floatingHashes.includes(originWinHash)) {
+      curIdx = targets.findIndex((t) => t.type === "float" && t.hash === originWinHash);
+    }
+    if (curIdx < 0) {
+      curIdx = targets.findIndex((t) => t.type === "frame" && t.frame.id === ctx.activeFrameId);
+    }
+    if (curIdx < 0) curIdx = 0;
+    const nextTarget = targets[(curIdx + delta + targets.length) % targets.length];
+    if (nextTarget.type === "float") {
+      const meta = STATE.windows[nextTarget.hash];
+      if (meta && meta.win) {
+        STATE.armedEmptyFrame = null;
+        cancelPendingFocusAssert();
+        recordWindowFocus(nextTarget.hash);
+        setEventGuard(220);
+        focusWindowReliably(meta.win);
+        renderPersistentHUD(ctx.screen);
+        renderFrameTabBars(ctx.screen);
+      }
+      return;
+    }
+    const nextFrame = nextTarget.frame;
     ctx.activeFrameId = nextFrame.id;
     normalizeFrameTabsAndScroll(nextFrame);
     if (nextFrame.tabs.length === 0) {
@@ -3570,6 +3760,8 @@
       });
     } else {
       STATE.armedEmptyFrame = null;
+      const nextTabHash = nextFrame.tabs[nextFrame.activeTab];
+      if (nextTabHash) recordWindowFocus(nextTabHash);
       applyLayout(ctx.screen, {
         forceResize: false,
         raiseActive: true,
@@ -3579,9 +3771,117 @@
   }
   function switchTabInActiveFrame(indexOrDelta, isRelative) {
     const ctx = getActiveTreeContext();
+    const isFloatingWs = !ctx.isScratchpad && Boolean(ctx.workspace && ctx.workspace.floating);
+    if (isFloatingWs && ctx.workspace) {
+      const entries = [];
+      const seen = /* @__PURE__ */ new Set();
+      for (const f of getLeafFrames(ctx.root)) {
+        f.tabs = f.tabs.filter((h) => Boolean(STATE.windows[h] && STATE.windows[h].win));
+        for (let i = 0; i < f.tabs.length; i++) {
+          if (!seen.has(f.tabs[i])) {
+            seen.add(f.tabs[i]);
+            entries.push({ frame: f, tabIndex: i, hash: f.tabs[i] });
+          }
+        }
+      }
+      for (const fh of getContextFloatingHashes(ctx)) {
+        if (!seen.has(fh)) {
+          seen.add(fh);
+          entries.push({ frame: null, tabIndex: -1, hash: fh });
+        }
+      }
+      if (entries.length === 0) return;
+      let currentHash2 = null;
+      try {
+        const fw = Window.focused();
+        if (fw) {
+          const fh = registerWindow(fw);
+          if (fh !== null && entries.some((e) => e.hash === fh)) currentHash2 = fh;
+        }
+      } catch (e) {
+      }
+      if (currentHash2 === null) {
+        const af = findFrameById(ctx.root, ctx.activeFrameId);
+        if (af && af.tabs.length > 0) {
+          normalizeFrameTabsAndScroll(af);
+          currentHash2 = af.tabs[af.activeTab];
+        }
+      }
+      if (currentHash2 !== null) recordWindowFocus(currentHash2);
+      const curIdx = Math.max(0, entries.findIndex((e) => e.hash === currentHash2));
+      let nextIdx = curIdx;
+      if (isRelative) {
+        nextIdx = (curIdx + indexOrDelta + entries.length) % entries.length;
+      } else {
+        if (indexOrDelta < 0 || indexOrDelta >= entries.length) return;
+        nextIdx = indexOrDelta;
+      }
+      const target = entries[nextIdx];
+      STATE.armedEmptyFrame = null;
+      if (target.frame) {
+        ctx.activeFrameId = target.frame.id;
+        target.frame.activeTab = target.tabIndex;
+        normalizeFrameTabsAndScroll(target.frame);
+      }
+      const activeMeta2 = STATE.windows[target.hash];
+      if (activeMeta2 && activeMeta2.win) {
+        cancelPendingFocusAssert();
+        recordWindowFocus(target.hash);
+        setEventGuard(220);
+        const wasParked = unparkWindow(target.hash);
+        if (wasParked && activeMeta2.floatRect) {
+          try {
+            activeMeta2.win.setFrame(getWindowTargetRect(target.hash, activeMeta2.floatRect));
+            activeMeta2.lastAppliedRect = { ...activeMeta2.floatRect };
+          } catch (e) {
+          }
+        }
+        focusWindowReliably(activeMeta2.win);
+      }
+      if (ctx.workspace.zoomed) {
+        applyLayout(ctx.screen, { forceResize: true, raiseActive: true, focusActive: true });
+      } else {
+        renderPersistentHUD(ctx.screen);
+        renderFrameTabBars(ctx.screen);
+      }
+      return;
+    }
     const frame = findFrameById(ctx.root, ctx.activeFrameId);
     if (!frame) return;
     frame.tabs = frame.tabs.filter((h) => Boolean(STATE.windows[h] && STATE.windows[h].win));
+    const floatingHashes = getContextFloatingHashes(ctx);
+    let focusedFloatHash = null;
+    try {
+      const fw = Window.focused();
+      if (fw) {
+        const fh = registerWindow(fw);
+        if (fh !== null && floatingHashes.includes(fh)) focusedFloatHash = fh;
+      }
+    } catch (e) {
+    }
+    if ((focusedFloatHash !== null || frame.tabs.length === 0) && floatingHashes.length > 0) {
+      if (focusedFloatHash !== null) recordWindowFocus(focusedFloatHash);
+      const curIdx = focusedFloatHash !== null ? floatingHashes.indexOf(focusedFloatHash) : -1;
+      let nextIdx = 0;
+      if (isRelative) {
+        nextIdx = curIdx >= 0 ? (curIdx + indexOrDelta + floatingHashes.length) % floatingHashes.length : indexOrDelta < 0 ? floatingHashes.length - 1 : 0;
+      } else {
+        if (indexOrDelta < 0 || indexOrDelta >= floatingHashes.length) return;
+        nextIdx = indexOrDelta;
+      }
+      const targetHash = floatingHashes[nextIdx];
+      const targetMeta = STATE.windows[targetHash];
+      if (targetMeta && targetMeta.win) {
+        STATE.armedEmptyFrame = null;
+        cancelPendingFocusAssert();
+        recordWindowFocus(targetHash);
+        setEventGuard(220);
+        focusWindowReliably(targetMeta.win);
+        renderPersistentHUD(ctx.screen);
+        renderFrameTabBars(ctx.screen);
+      }
+      return;
+    }
     if (frame.tabs.length === 0) return;
     const currentHash = frame.tabs[frame.activeTab];
     if (currentHash) recordWindowFocus(currentHash);
@@ -3604,30 +3904,41 @@
     STATE.armedEmptyFrame = null;
     targetFrame.activeTab = targetTabIdx;
     normalizeFrameTabsAndScroll(targetFrame);
+    const isZoomed = ctx.isScratchpad ? Boolean(ctx.screenState.scratchpad.zoomed) : Boolean(ctx.workspace && ctx.workspace.zoomed);
+    if (isZoomed) {
+      applyLayout(ctx.screen, { forceResize: true, raiseActive: true, focusActive: true });
+      return;
+    }
     const activeHash = targetFrame.tabs[targetFrame.activeTab];
     const activeMeta = STATE.windows[activeHash];
     if (activeMeta && activeMeta.win) {
       recordWindowFocus(activeHash);
       setEventGuard(220);
-      const rects = computeFrameRects(ctx.root, ctx.bounds, CONFIG.GAP);
-      const baseRect = rects[targetFrame.id];
-      if (baseRect) {
-        const effRect = getEffectiveFrameRect(targetFrame, baseRect, ctx.bounds, CONFIG.GAP);
-        const clientRects = computeFrameClientRects(targetFrame, effRect);
-        const targetRect = getWindowTargetRect(activeHash, clientRects[targetFrame.activeTab] || effRect);
-        unparkWindow(activeHash);
-        if (!activeMeta.lastAppliedRect || !rectAlmostEqual(activeMeta.lastAppliedRect, targetRect, 3)) {
-          try {
-            activeMeta.win.setFrame(targetRect);
-            activeMeta.lastAppliedRect = { ...targetRect };
-          } catch (e) {
+      if (!STATE.floating.has(activeHash)) {
+        const rects = computeFrameRects(ctx.root, ctx.bounds, CONFIG.GAP);
+        const baseRect = rects[targetFrame.id];
+        if (baseRect) {
+          const effRect = getEffectiveFrameRect(targetFrame, baseRect, ctx.bounds, CONFIG.GAP);
+          const clientRects = computeFrameClientRects(targetFrame, effRect);
+          const targetRect = getWindowTargetRect(activeHash, clientRects[targetFrame.activeTab] || effRect);
+          unparkWindow(activeHash);
+          if (!activeMeta.lastAppliedRect || !rectAlmostEqual(activeMeta.lastAppliedRect, targetRect, 3)) {
+            try {
+              activeMeta.win.setFrame(targetRect);
+              activeMeta.lastAppliedRect = { ...targetRect };
+            } catch (e) {
+            }
           }
         }
+      } else {
+        unparkWindow(activeHash);
       }
-      try {
-        activeMeta.win.focus();
-        activeMeta.win.raise();
-      } catch (e) {
+      focusWindowReliably(activeMeta.win);
+    }
+    if ((targetFrame.layout || "vertical") === "max") {
+      for (let i = 0; i < targetFrame.tabs.length; i++) {
+        if (i === targetFrame.activeTab) continue;
+        parkWindow(targetFrame.tabs[i], ctx.screen);
       }
     }
     renderPersistentHUD(ctx.screen);
@@ -8503,7 +8814,7 @@
     "META+F11 / ALTMETA+F11 : Switch to herbstluftwm / Switch to fakeNotionWM",
     "META+F12 / ALTMETA+F12 : Pause Window Management (keep layout) / Toggle Hotkeys Passthrough",
     "META+I / ALTMETA+I     : Split current frame Horizontally (Top/Bottom) / Vertically (Left/Right)",
-    "META+X                 : Destroy/close current split frame (merges tabs into sibling)",
+    "META+X / ALTMETA+X     : Close frame (floats WS on last frame) / Create root frame (exit float)",
     "META+W / ALTMETA+W     : Focus next / previous split frame",
     "META+Tab / ALTMETA+Tab : Forward / backward circulate split frame focus",
     "META+A / S / D / F     : Switch to Tab 1 / 2 / 3 / 4 (repeat alternates to previous tab in WS)",
@@ -9557,7 +9868,13 @@ ${pct}${padLine}`;
     }
     const ws = getActiveWorkspace(ss);
     ws.zoomed = false;
-    const allHashes = getLeafFrames(ws.root).reduce((acc, f) => acc.concat(f.tabs), []);
+    ws.floating = false;
+    const allHashes = getLeafFrames(ws.root).reduce((acc, f) => {
+      for (const h of f.tabs) {
+        if (!acc.includes(h)) acc.push(h);
+      }
+      return acc;
+    }, []);
     if (!STATE.fakeNotionWM) {
       const singleFrame = createFrameNode("F");
       singleFrame.layout = "vertical";
@@ -9582,12 +9899,12 @@ ${pct}${padLine}`;
     secondFrame.layout = "max";
     allHashes.forEach((h, i) => {
       const target = i % 2 === 0 ? firstFrame : secondFrame;
-      target.tabs.push(h);
+      if (!target.tabs.includes(h)) target.tabs.push(h);
       if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
     });
     normalizeFrameTabsAndScroll(firstFrame);
     if (secondFrame !== firstFrame) normalizeFrameTabsAndScroll(secondFrame);
-    applyLayout(scr, { forceResize: true, raiseAll: true, focusActive: false });
+    applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
     notifyToast(`Reset ${ws.name} to default 1/2 split`, 1.2);
   }
   function registerSharedKeybindings() {
@@ -9708,6 +10025,7 @@ ${pct}${padLine}`;
     bindKey("i", MOD, () => splitActiveFrame("h"));
     bindKey("i", ALTMOD, () => splitActiveFrame("v"));
     bindKey("x", MOD, () => destroyActiveFrame());
+    bindKey("x", ALTMOD, () => createRootFrame());
     bindKey("j", MOD, () => queryShellCommand());
     bindKey("l", MOD, () => {
       Task.run("/usr/bin/pmset", ["displaysleepnow"]);
@@ -9902,9 +10220,15 @@ ${pct}${padLine}`;
     },
     {
       name: "remove",
-      defaultKeys: "META+R",
-      desc: "Remove active frame and merge its windows into sibling frame",
+      defaultKeys: "META+R (hlwm), META+X (fakeNotion)",
+      desc: "Remove active frame (merges to sibling; floats WS on last frame in fakeNotionWM)",
       resolve: () => () => destroyActiveFrame()
+    },
+    {
+      name: "create_frame",
+      defaultKeys: "ALTMETA+X (fakeNotion)",
+      desc: "Stop workspace floating and enable tiling with a single root frame",
+      resolve: () => () => createRootFrame()
     },
     {
       name: "cycle_layout",

@@ -80,6 +80,52 @@ export function findExistingRegisteredHash(win: Window | null | undefined): numb
   return null;
 }
 
+const NON_NATIVE_TAB_BUNDLE_PREFIXES = [
+  'org.mozilla.',
+  'app.zen-browser.',
+  'com.google.chrome',
+  'org.chromium.',
+  'com.brave.',
+  'com.microsoft.edgemac',
+  'company.thebrowser.',
+  'com.vivaldi.',
+  'com.operasoftware.',
+  'com.microsoft.vscode',
+  'com.todesktop.',
+  'com.tinyspeck.slackmacgap',
+  'com.hnc.discord',
+  'md.obsidian',
+  'com.electron.',
+];
+
+/**
+ * Returns false for browsers and Electron apps that draw their own tabs and never use
+ * macOS NSWindowTabGroup (their Cmd+N windows often open at the exact same rect as an
+ * existing window, which must NOT be mistaken for a native macOS tab).
+ */
+export function appUsesNativeMacOSTabs(app: App | null | undefined): boolean {
+  if (!app) return false;
+  try {
+    const bid = (app.bundleIdentifier() || '').toLowerCase();
+    if (bid && NON_NATIVE_TAB_BUNDLE_PREFIXES.some((p) => bid.startsWith(p))) {
+      return false;
+    }
+    const name = (app.name() || '').toLowerCase();
+    if (
+      name.includes('firefox') ||
+      name.includes('chrome') ||
+      name.includes('chromium') ||
+      name.includes('brave') ||
+      name.includes('vivaldi') ||
+      name.includes('electron') ||
+      name.includes('cursor')
+    ) {
+      return false;
+    }
+  } catch (e) {}
+  return true;
+}
+
 /**
  * Detects if `win` is a native macOS tab (NSWindowTabGroup sibling, e.g. Cmd+T in Ghostty/Finder)
  * belonging to an already-tracked window: same PID, non-parked, and exact same frame
@@ -90,6 +136,7 @@ export function findNativeTabGroupOwnerHash(win: Window | null | undefined): num
   if (!win) return null;
   try {
     const app = win.app();
+    if (!appUsesNativeMacOSTabs(app)) return null;
     const pid = app ? app.processIdentifier() : null;
     const newRect = win.frame();
     if (!pid || !newRect || newRect.width < 80 || newRect.height < 40) return null;
@@ -360,7 +407,7 @@ export function syncNativeTabsInFrames(frames: FrameNode[]): void {
       checkedPids.add(meta.pid);
       try {
         const app = meta.win.app();
-        if (!app) continue;
+        if (!app || !appUsesNativeMacOSTabs(app)) continue;
         const mw = app.mainWindow();
         if (!mw) continue;
         const curRect = meta.win.frame();
@@ -379,9 +426,8 @@ export function syncNativeTabsInFrames(frames: FrameNode[]): void {
               normalizeFrameTabsAndScroll(frame);
             }
           }
-        } else if (!mw.isEqual(meta.win)) {
-          // Always refresh meta.win to the currently active native tab handle (even when mwHash === h!)
-          // so parkWindow / setFrame never operates on a stale inactive NSWindowTabGroup handle.
+        } else if ((!mwHash || mwHash === h) && !mw.isEqual(meta.win)) {
+          // Only refresh meta.win when `mw` is NOT already registered as a different tracked window.
           meta.win = mw;
           meta.rawTitle = (mw.title() || '').trim();
           meta.title = safeWindowTitle(mw);

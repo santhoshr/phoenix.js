@@ -1,6 +1,7 @@
 import {
   attachTaggedWindowsToActiveFrame,
   clearAllTags,
+  createRootFrame,
   cycleFrameFocus,
   destroyActiveFrame,
   getActiveContextWindow,
@@ -201,7 +202,13 @@ function resetCurrentWorkspaceOrScratchpad(): void {
 
   const ws = getActiveWorkspace(ss);
   ws.zoomed = false;
-  const allHashes = getLeafFrames(ws.root).reduce<number[]>((acc, f) => acc.concat(f.tabs), []);
+  ws.floating = false;
+  const allHashes = getLeafFrames(ws.root).reduce<number[]>((acc, f) => {
+    for (const h of f.tabs) {
+      if (!acc.includes(h)) acc.push(h);
+    }
+    return acc;
+  }, []);
 
   if (!STATE.fakeNotionWM) {
     const singleFrame = createFrameNode('F');
@@ -228,12 +235,12 @@ function resetCurrentWorkspaceOrScratchpad(): void {
   secondFrame.layout = 'max';
   allHashes.forEach((h, i) => {
     const target = i % 2 === 0 ? firstFrame : secondFrame;
-    target.tabs.push(h);
+    if (!target.tabs.includes(h)) target.tabs.push(h);
     if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
   });
   normalizeFrameTabsAndScroll(firstFrame);
   if (secondFrame !== firstFrame) normalizeFrameTabsAndScroll(secondFrame);
-  applyLayout(scr, { forceResize: true, raiseAll: true, focusActive: false });
+  applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
   notifyToast(`Reset ${ws.name} to default 1/2 split`, 1.2);
 }
 
@@ -387,6 +394,7 @@ function registerNotionWMKeybindings(): void {
   bindKey('i', MOD, () => splitActiveFrame('h'));
   bindKey('i', ALTMOD, () => splitActiveFrame('v'));
   bindKey('x', MOD, () => destroyActiveFrame());
+  bindKey('x', ALTMOD, () => createRootFrame());
 
   // Utilities
   bindKey('j', MOD, () => queryShellCommand());
@@ -634,9 +642,15 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
   },
   {
     name: 'remove',
-    defaultKeys: 'META+R',
-    desc: 'Remove active frame and merge its windows into sibling frame',
+    defaultKeys: 'META+R (hlwm), META+X (fakeNotion)',
+    desc: 'Remove active frame (merges to sibling; floats WS on last frame in fakeNotionWM)',
     resolve: () => () => destroyActiveFrame(),
+  },
+  {
+    name: 'create_frame',
+    defaultKeys: 'ALTMETA+X (fakeNotion)',
+    desc: 'Stop workspace floating and enable tiling with a single root frame',
+    resolve: () => () => createRootFrame(),
   },
   {
     name: 'cycle_layout',

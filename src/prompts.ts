@@ -1740,7 +1740,7 @@ export const HELP_KEYBINDING_LINES: string[] = [
   'META+F11 / ALTMETA+F11 : Switch to herbstluftwm / Switch to fakeNotionWM',
   'META+F12 / ALTMETA+F12 : Pause Window Management (keep layout) / Toggle Hotkeys Passthrough',
   'META+I / ALTMETA+I     : Split current frame Horizontally (Top/Bottom) / Vertically (Left/Right)',
-  'META+X                 : Destroy/close current split frame (merges tabs into sibling)',
+  'META+X / ALTMETA+X     : Close frame (floats WS on last frame) / Create root frame (exit float)',
   'META+W / ALTMETA+W     : Focus next / previous split frame',
   'META+Tab / ALTMETA+Tab : Forward / backward circulate split frame focus',
   'META+A / S / D / F     : Switch to Tab 1 / 2 / 3 / 4 (repeat alternates to previous tab in WS)',

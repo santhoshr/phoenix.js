@@ -22,6 +22,7 @@ import {
   normalizeFrameTabsAndScroll,
   rectAlmostEqual,
 } from './tree';
+import { appUsesNativeMacOSTabs, findExistingRegisteredHash } from './windows';
 import type { ApplyFrameOptions, ApplyLayoutOptions, FrameNode, LayoutNode, WindowMeta, WorkspaceState } from './types/wm';
 
 let pendingFocusAssertTimer: number | null = null;
@@ -36,20 +37,24 @@ function refreshActiveNativeTabHandle(meta: WindowMeta): Window {
   let win = meta.win;
   try {
     const app = win.app();
+    if (!appUsesNativeMacOSTabs(app)) return win;
     const mainWin = app ? app.mainWindow() : null;
     if (mainWin && Number(mainWin.hash()) !== Number(win.hash())) {
-      const wf = win.frame();
-      const mf = mainWin.frame();
-      if (wf && mf && rectAlmostEqual(wf, mf, 12)) {
-        meta.win = mainWin;
-        win = mainWin;
+      const mwHash = findExistingRegisteredHash(mainWin);
+      if (!mwHash || mwHash === meta.hash) {
+        const wf = win.frame();
+        const mf = mainWin.frame();
+        if (wf && mf && rectAlmostEqual(wf, mf, 12)) {
+          meta.win = mainWin;
+          win = mainWin;
+        }
       }
     }
   } catch (e) {}
   return win;
 }
 
-function focusWindowReliably(win: Window): void {
+export function focusWindowReliably(win: Window): void {
   try {
     const app = win.app();
     if (app) {
@@ -74,11 +79,16 @@ function focusWindowReliably(win: Window): void {
   } catch (e) {}
 }
 
-function scheduleFinalFocusAssert(winHash: number | null): void {
+export function cancelPendingFocusAssert(): void {
   if (pendingFocusAssertTimer !== null) {
     Timer.off(pendingFocusAssertTimer);
     pendingFocusAssertTimer = null;
   }
+  pendingFocusAssertHash = null;
+}
+
+function scheduleFinalFocusAssert(winHash: number | null): void {
+  cancelPendingFocusAssert();
   pendingFocusAssertHash = winHash;
   if (!winHash) return;
 
@@ -158,15 +168,21 @@ export function parkWindow(winHash: number, screen?: Screen): void {
   let win = meta.win;
   try {
     // For multi-tabbed apps (NSWindowTabGroup), macOS ignores setTopLeft on an inactive tab handle.
-    // Refresh `meta.win` to `app.mainWindow()` if it shares the same frame before parking.
+    // Refresh `meta.win` to `app.mainWindow()` ONLY if the app uses native macOS tabs AND `mw`
+    // is not already registered as a different tracked window sharing the same max-frame rect!
     const app = win.app();
-    const mw = app ? app.mainWindow() : null;
-    if (mw && !mw.isEqual(win)) {
-      const curRect = meta.lastAppliedRect || win.frame();
-      const mwRect = mw.frame();
-      if (curRect && mwRect && rectAlmostEqual(curRect, mwRect, 12)) {
-        meta.win = mw;
-        win = mw;
+    if (appUsesNativeMacOSTabs(app)) {
+      const mw = app ? app.mainWindow() : null;
+      if (mw && !mw.isEqual(win)) {
+        const mwHash = findExistingRegisteredHash(mw);
+        if (!mwHash || mwHash === h) {
+          const curRect = meta.lastAppliedRect || win.frame();
+          const mwRect = mw.frame();
+          if (curRect && mwRect && rectAlmostEqual(curRect, mwRect, 12)) {
+            meta.win = mw;
+            win = mw;
+          }
+        }
       }
     }
 
@@ -363,12 +379,21 @@ export function applyFrameTabsGeometry(
   const activePidPre = activeHashPre && STATE.windows[activeHashPre] ? STATE.windows[activeHashPre].pid : null;
   let anyMovedOrUnparked = false;
 
-  // 1. Position/resize INACTIVE tabs first (only when their target rect actually changed)
+  // 1. Handle INACTIVE tabs first:
+  //    - In 'max' (tabbed) frames, park inactive tabs off-screen so activating another window
+  //      of the same app (e.g. Ghostty/Chrome) in a sibling split or VM can never cause an
+  //      inactive tab to bleed through on top of this frame's active window.
+  //    - In multi-tiled frames ('vertical'/'horizontal'/'grid'), unpark & place every tab.
   for (let i = 0; i < frame.tabs.length; i++) {
     if (i === frame.activeTab) continue;
     const h = frame.tabs[i];
     const meta = STATE.windows[h];
     if (!meta || !meta.win) continue;
+
+    if (effectiveAlgo === 'max') {
+      parkWindow(h);
+      continue;
+    }
 
     const targetRect = getWindowTargetRect(h, clientRects[i] || rect);
     const wasParked = unparkWindow(h);
@@ -417,7 +442,7 @@ function workspaceHasAnyWindow(ws: WorkspaceState | undefined): boolean {
   return getLeafFrames(ws.root).some((f) => f.tabs.some((h) => Boolean(STATE.windows[h]?.win)));
 }
 
-function computeZoomRect(bounds: Rectangle): Rectangle {
+export function computeZoomRect(bounds: Rectangle): Rectangle {
   const gap = CONFIG.GAP;
   return {
     x: Math.round(bounds.x + gap),
