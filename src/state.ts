@@ -103,6 +103,8 @@ export const STATE: WMState = {
   windowKeybinds: [],
   keyOverrides: [],
   commandHistory: [],
+  lastActionLabel: '',
+  lastNavLabel: '',
   startupDebugLog: '',
 };
 

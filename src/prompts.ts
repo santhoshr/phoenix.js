@@ -2267,6 +2267,7 @@ function bindHelpKeys(includeSearchTriggers: boolean): void {
   if (includeSearchTriggers) {
     bindTemp('/', [], () => openHelpSearchInput(false));
     bindTemp('/', ['shift'], () => openHelpSearchInput(false));
+    bindTemp('space', [], () => openHelpSearchInput(true));
   }
 }
 
@@ -2586,8 +2587,8 @@ function renderHelpOverlay(filterQuery?: string): void {
     : isCmdMode
     ? '─── Tab: complete  │  ↑/↓: history  │  Enter: run  │  Esc: close ───'
     : STATE.helpSearching
-    ? `─── Type to filter configured keys  │  ${ALTMETA_LABEL}+/: Command Panel  │  Esc: close ───`
-    : `─── Press / to filter  │  ${ALTMETA_LABEL}+/: Command Panel  │  Esc: close ───`;
+    ? `─── Type to filter  │  Space or ${ALTMETA_LABEL}+/: Command Panel  │  Esc: close ───`
+    : `─── Press / to filter  │  Space or ${ALTMETA_LABEL}+/: Command Panel  │  Esc: close ───`;
 
   const text = [header].concat(body, [footer]).join('\n');
 
@@ -2677,6 +2678,10 @@ function openHelpSearchInput(asCommandMode = false): void {
   }
   m.textDidChange = (value: string) => {
     if (!STATE.helpOpen) return;
+    if (!helpCommandMode && value === ' ') {
+      openHelpSearchInput(true);
+      return;
+    }
     if (!programmaticHelpInputUpdate) {
       resetCommandInputNavigation();
     }
@@ -2715,14 +2720,23 @@ function openHelpSearchInput(asCommandMode = false): void {
         notifyToast(res.ok ? `⌨ ${res.message}` : `⚠ ${res.message}`, 1.8);
         return;
       }
+      const canonicalPaletteName = (name: string): string => {
+        if (name === 'rc') return 'save_prefs';
+        if (name === 'rl') return 'restore_layout';
+        if (name === 'rv') return 'restore_vms';
+        if (name === 'rf') return 'restore_windows';
+        if (name === 'r') return 'restore_all';
+        return name;
+      };
       const exact = findHelpPaletteCommand(cmdQuery);
       if (exact) {
         recordCommandHistory(cmdQuery);
         closeHelpOverlay();
         if (!['keybind', 'unkeybind', 'meta', 're', 'quit'].includes(exact.name)) {
-          recordLastExecutedAction(exact.name, exact.run);
+          recordLastExecutedAction(canonicalPaletteName(exact.name), exact.run);
         }
         exact.run();
+        if (STATE.hudVisible && !STATE.monitorLayoutMode) renderPersistentHUD();
         return;
       }
 
@@ -2748,6 +2762,7 @@ function openHelpSearchInput(asCommandMode = false): void {
               recordLastExecutedAction(label, fn);
             }
             fn();
+            if (STATE.hudVisible && !STATE.monitorLayoutMode) renderPersistentHUD();
           } else {
             closeHelpOverlay();
             notifyToast(
@@ -2764,9 +2779,10 @@ function openHelpSearchInput(asCommandMode = false): void {
         recordCommandHistory(cmdQuery);
         closeHelpOverlay();
         if (!['keybind', 'unkeybind', 'meta', 're', 'quit'].includes(filtered[0].name)) {
-          recordLastExecutedAction(filtered[0].name, filtered[0].run);
+          recordLastExecutedAction(canonicalPaletteName(filtered[0].name), filtered[0].run);
         }
         filtered[0].run();
+        if (STATE.hudVisible && !STATE.monitorLayoutMode) renderPersistentHUD();
         return;
       }
       notifyToast(`Unknown command "${cmdQuery}"`, 1.5);

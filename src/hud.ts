@@ -288,6 +288,13 @@ export function renderPersistentHUD(screen?: Screen): void {
     lines.push(formatTreeDiagram(sp.root, sp.focused ? sp.activeFrameId : null, ''));
   }
 
+  if (STATE.lastNavLabel || STATE.lastActionLabel) {
+    const parts: string[] = [];
+    if (STATE.lastNavLabel) parts.push(STATE.lastNavLabel);
+    if (STATE.lastActionLabel) parts.push(STATE.lastActionLabel);
+    lines.push(parts.join(' | '));
+  }
+
   const text = lines.join('\n');
 
   if (!STATE.hudModal) {

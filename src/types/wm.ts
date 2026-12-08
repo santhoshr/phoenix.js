@@ -416,5 +416,7 @@ export interface WMState {
   windowKeybinds: WindowKeybind[];
   keyOverrides: KeyOverrideEntry[];
   commandHistory: string[];
+  lastActionLabel: string;
+  lastNavLabel: string;
   startupDebugLog: string;
 }
