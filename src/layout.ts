@@ -247,7 +247,7 @@ export function getWindowTargetRect(winHash: number, frameRect: Rectangle): Rect
 export function computeFrameClientRects(frame: FrameNode, rect: Rectangle): Rectangle[] {
   const n = frame.tabs.length;
   if (n === 0) return [];
-  const algo = STATE.wmMode === 'herbstluftwm' ? frame.layout || 'vertical' : frame.layout || 'max';
+  const algo = frame.layout || 'vertical';
   if (n === 1 || algo === 'max') {
     return frame.tabs.map(() => ({ ...rect }));
   }
@@ -357,7 +357,7 @@ export function applyFrameTabsGeometry(
   if (frame.tabs.length === 0) return;
 
   const clientRects = computeFrameClientRects(frame, rect);
-  const effectiveAlgo = STATE.wmMode === 'herbstluftwm' ? frame.layout || 'vertical' : frame.layout || 'max';
+  const effectiveAlgo = frame.layout || 'vertical';
   const isMultiTiled = frame.tabs.length > 1 && effectiveAlgo !== 'max';
   const activeHashPre = frame.tabs[frame.activeTab];
   const activePidPre = activeHashPre && STATE.windows[activeHashPre] ? STATE.windows[activeHashPre].pid : null;

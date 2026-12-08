@@ -43,7 +43,7 @@ export function hlwmCycleLayout(): void {
   const frame = findFrameById(ctx.root, ctx.activeFrameId);
   if (!frame) return;
 
-  const current: FrameLayoutAlgorithm = frame.layout || (STATE.wmMode === 'herbstluftwm' ? 'vertical' : 'max');
+  const current: FrameLayoutAlgorithm = frame.layout || 'vertical';
   const order: FrameLayoutAlgorithm[] =
     frame.tabs.length === 2 ? ['vertical', 'horizontal', 'max'] : HLWM_LAYOUT_CYCLE;
   const idx = order.indexOf(current);
@@ -80,8 +80,7 @@ export function hlwmSplitExplode(): void {
 
   normalizeFrameTabsAndScroll(target);
   const windowCount = target.tabs.length;
-  const layout: FrameLayoutAlgorithm =
-    target.layout || (STATE.wmMode === 'herbstluftwm' ? 'vertical' : 'max');
+  const layout: FrameLayoutAlgorithm = target.layout || 'vertical';
 
   const rects = computeFrameRects(ctx.root, ctx.bounds, CONFIG.GAP);
   const baseRect = rects[target.id] || ctx.bounds;

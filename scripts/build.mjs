@@ -16,20 +16,6 @@ const watch = args.has('--watch') || args.has('-w');
 const skipTypecheck = args.has('--no-typecheck');
 const minify = args.has('--minify');
 
-let buildWmMode = 'herbstluftwm';
-for (const a of rawArgs) {
-  if (a.startsWith('--mode=')) {
-    const val = a.slice('--mode='.length).toLowerCase();
-    if (val === 'hlwm' || val === 'herbstluftwm') buildWmMode = 'herbstluftwm';
-    else if (val === 'notion' || val === 'notionwm') buildWmMode = 'notionwm';
-    else if (val === 'both') buildWmMode = 'both';
-    else {
-      console.error(`Unknown --mode value "${val}". Expected: both | hlwm | notionwm`);
-      process.exit(1);
-    }
-  }
-}
-
 function runTypecheck() {
   if (skipTypecheck) return;
   const tscBin = resolve(rootDir, 'node_modules/.bin/tsc');
@@ -45,11 +31,8 @@ const buildOptions = {
   format: 'iife',
   target: 'es2020',
   charset: 'utf8',
-  define: {
-    __BUILD_WM_MODE__: JSON.stringify(buildWmMode),
-  },
   banner: {
-    js: `// Generated from src/ by scripts/build.mjs (mode=${buildWmMode}) — edit TypeScript files in src/ and rebuild.\n`,
+    js: '// Generated from src/ by scripts/build.mjs — edit TypeScript files in src/ and rebuild.\n',
   },
   logLevel: 'info',
 };
@@ -80,5 +63,5 @@ if (watch) {
   await esbuild.build(buildOptions);
   execFileSync(process.execPath, ['--check', outFile], { cwd: rootDir, stdio: 'inherit' });
   const kb = (statSync(outFile).size / 1024).toFixed(1);
-  console.log(`Built .phoenix.js [mode=${buildWmMode}${minify ? ', minified' : ''}] (${kb} kb) in ${Date.now() - start}ms`);
+  console.log(`Built .phoenix.js${minify ? ' [minified]' : ''} (${kb} kb) in ${Date.now() - start}ms`);
 }

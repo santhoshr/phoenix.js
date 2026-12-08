@@ -35,10 +35,8 @@ export function formatTreeDiagram(
         ? '↕'
         : '';
     const layoutCode =
-      STATE.wmMode === 'herbstluftwm'
-        ? ':' + (node.layout === 'horizontal' ? 'H' : node.layout === 'max' ? 'M' : node.layout === 'grid' ? 'G' : 'V')
-        : '';
-    const frameTag = `${node.id}${layoutCode}${maxBadge}`.padEnd(STATE.wmMode === 'herbstluftwm' ? 5 : 3, ' ');
+      ':' + (node.layout === 'horizontal' ? 'H' : node.layout === 'max' ? 'M' : node.layout === 'grid' ? 'G' : 'V');
+    const frameTag = `${node.id}${layoutCode}${maxBadge}`.padEnd(5, ' ');
     const tabsViewport = formatFixedWidthTabs(node, CONFIG.HUD_VISIBLE_TABS);
     return `${pad}${marker}${bracketOpen}${frameTag}${bracketClose} ${tabsViewport}`;
   }
@@ -220,11 +218,7 @@ export function renderPersistentHUD(screen?: Screen): void {
     } catch (e) {}
   }
 
-  const wmTitle = STATE.fakeNotionWM
-    ? 'herbstluftwm (fakeNotion)'
-    : STATE.wmMode === 'herbstluftwm'
-    ? 'herbstluftwm'
-    : 'NotionWM';
+  const wmTitle = STATE.fakeNotionWM ? 'herbstluftwm (fakeNotion)' : 'herbstluftwm';
   const activeWsLabel =
     focusedVm && (!sp.visible || !sp.focused) ? `${focusedVm.name}:${ws.name}` : physWs.name;
   const header = `${wmTitle} │ ${activeWsLabel}/${ss.workspaces.length}${
@@ -411,7 +405,7 @@ export function renderFrameTabBars(screen?: Screen): void {
       if (!baseRect) continue;
       const isFocusedFrame = isContainerFocused && f.id === activeFrameId;
       const effRect = isFocusedFrame ? getEffectiveFrameRect(f, baseRect, bounds, CONFIG.GAP) : baseRect;
-      const effectiveAlgo = STATE.wmMode === 'herbstluftwm' ? f.layout || 'vertical' : f.layout || 'max';
+      const effectiveAlgo = f.layout || 'vertical';
       const isMultiTiled = f.tabs.length > 1 && effectiveAlgo !== 'max';
 
       if (isMultiTiled) {

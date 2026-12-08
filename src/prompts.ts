@@ -1737,7 +1737,7 @@ export function launchTerminal(): void {
 }
 
 export const HELP_KEYBINDING_LINES: string[] = [
-  'META+F11 / ALTMETA+F11 : Reset WM to NotionWM / Switch to herbstluftwm (CTRL+META+F11: fakeNotion)',
+  'META+F11 / ALTMETA+F11 : Switch to herbstluftwm / Switch to fakeNotionWM',
   'META+F12 / ALTMETA+F12 : Pause Window Management (keep layout) / Toggle Hotkeys Passthrough',
   'META+I / ALTMETA+I     : Split current frame Horizontally (Top/Bottom) / Vertically (Left/Right)',
   'META+X                 : Destroy/close current split frame (merges tabs into sibling)',
@@ -1777,7 +1777,7 @@ export const HELP_KEYBINDING_LINES: string[] = [
 ];
 
 export const HLWM_HELP_KEYBINDING_LINES: string[] = [
-  'META+F11 / ALTMETA+F11 : NotionWM / herbstluftwm (CTRL+META+F11: toggle fakeNotionWM)',
+  'META+F11 / ALTMETA+F11 : Switch to herbstluftwm / Switch to fakeNotionWM',
   'META+F12 / ALTMETA+F12 : Pause Window Management / Toggle Hotkeys Passthrough',
   'META+H/J/K/L (Arrows)  : Focus left / down / up / right (within frame or across splits)',
   'ALTMETA+H/J/K/L (Arr)  : Shift focused window left / down / up / right',
@@ -1993,10 +1993,7 @@ function bindHelpKeys(includeSearchTriggers: boolean): void {
 }
 
 function activeHelpLines(): string[] {
-  if (STATE.fakeNotionWM) return HELP_KEYBINDING_LINES;
-  if (__BUILD_WM_MODE__ === 'herbstluftwm') return HLWM_HELP_KEYBINDING_LINES;
-  if (__BUILD_WM_MODE__ === 'notionwm') return HELP_KEYBINDING_LINES;
-  return STATE.wmMode === 'herbstluftwm' ? HLWM_HELP_KEYBINDING_LINES : HELP_KEYBINDING_LINES;
+  return STATE.fakeNotionWM ? HELP_KEYBINDING_LINES : HLWM_HELP_KEYBINDING_LINES;
 }
 
 function filterHelpLines(query: string): string[] {
@@ -2135,11 +2132,7 @@ function renderHelpOverlay(filterQuery?: string): void {
   const matched = isCmdMode ? [] : filterHelpLines(STATE.helpFilter);
   const matchedCmds = isCmdMode ? filterHelpPaletteCommands(cmdQuery) : [];
   const hasFilter = STATE.helpFilter.trim().length > 0;
-  const wmTitle = STATE.fakeNotionWM
-    ? 'herbstluftwm (fakeNotion)'
-    : STATE.wmMode === 'herbstluftwm'
-    ? 'herbstluftwm'
-    : 'NotionWM';
+  const wmTitle = STATE.fakeNotionWM ? 'herbstluftwm (fakeNotion)' : 'herbstluftwm';
   const header = isDebugCmd
     ? `─── ${wmTitle} Startup Debug (Press Enter to copy to clipboard) ───`
     : isKeyCmd

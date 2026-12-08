@@ -7,7 +7,6 @@ import { ALTMETA_LABEL, META_LABEL } from './config';
 import { registerEvents, syncExistingWindows } from './events';
 import { notifyToast } from './hud';
 import { registerAllKeybindings } from './keybindings';
-import { loadSavedWMMode } from './persistence';
 import { STATE } from './state';
 import { loadUserPrefs } from './userPrefs';
 
@@ -17,9 +16,6 @@ Phoenix.set({
   daemon: false,
   openAtLogin: false,
 });
-
-// Restore last active WM mode (or lock to build-time --mode=hlwm|notionwm target)
-STATE.wmMode = __BUILD_WM_MODE__ === 'both' ? loadSavedWMMode() : __BUILD_WM_MODE__;
 
 const tEv0 = Date.now();
 registerEvents();
@@ -31,7 +27,7 @@ registerAllKeybindings();
 const tKeyMs = Date.now() - tKey0;
 const tScriptMs = Date.now() - tStart;
 
-const wmName = STATE.wmMode === 'herbstluftwm' ? 'herbstluftwm' : 'NotionWM';
+const wmName = STATE.fakeNotionWM ? 'herbstluftwm (fakeNotion)' : 'herbstluftwm';
 
 // Show "loading..." while Phoenix finishes initializing its runloop & observers.
 // Once the runloop is responsive again, the 1.5s timer fires, shows "loaded" briefly, and hides.
@@ -45,7 +41,7 @@ Timer.after(0.05, () => {
   const tPostSyncScheduled = Date.now();
 
   STATE.startupDebugLog = [
-    `[Phoenix Startup Debug] mode=${STATE.wmMode} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length}`,
+    `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? 'fakeNotionWM' : 'herbstluftwm'} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length}`,
     `scriptLoad=${tScriptMs}ms (registerEvents=${tEvMs}ms, registerKeys=${tKeyMs}ms)`,
     `firstTimerDelay=${tFirstTimerDelayMs}ms (expected ~50ms) | syncExistingWindows=${tSyncMs}ms`,
     syncReport,

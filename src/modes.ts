@@ -158,15 +158,13 @@ export function enterResizeMode(): void {
   };
 
   const resizeOrFloat = (dir: CardinalDirection, axis: SplitDirection, delta: number) => {
-    if (__BUILD_WM_MODE__ !== 'notionwm') {
-      if (getFocusedFloatingWindow()) {
-        hlwmResizeFloatingWindow(dir);
-        return;
-      }
-      if (getFocusedPseudotiledWindow()) {
-        hlwmResizePseudotileWindow(dir);
-        return;
-      }
+    if (getFocusedFloatingWindow()) {
+      hlwmResizeFloatingWindow(dir);
+      return;
+    }
+    if (getFocusedPseudotiledWindow()) {
+      hlwmResizePseudotileWindow(dir);
+      return;
     }
     adjustSplitOrScratchpad(axis, delta);
   };
@@ -183,9 +181,7 @@ export function enterResizeMode(): void {
   // Shift+Arrows / Shift+HJKL in Resize Mode snaps a Virtual Monitor or floating window to edges/corners
   const shiftVmOrFloat = (dir: CardinalDirection) => {
     if (snapFocusedVirtualMonitorBox(dir)) return;
-    if (__BUILD_WM_MODE__ !== 'notionwm') {
-      hlwmShiftFloatingWindow(dir);
-    }
+    hlwmShiftFloatingWindow(dir);
   };
   bindTemp('left', ['shift'], () => shiftVmOrFloat('left'));
   bindTemp('right', ['shift'], () => shiftVmOrFloat('right'));
@@ -198,7 +194,7 @@ export function enterResizeMode(): void {
 
   // Ctrl+Arrows / Ctrl+HJKL in Resize Mode: free-move (nudge) floating window, or resize focused VM box
   const ctrlResizeOrNudge = (dir: CardinalDirection) => {
-    if (__BUILD_WM_MODE__ !== 'notionwm' && hlwmNudgeFloatingWindow(dir)) return;
+    if (hlwmNudgeFloatingWindow(dir)) return;
     resizeFocusedVirtualMonitorBox(dir);
   };
   bindTemp('left', ['ctrl'], () => ctrlResizeOrNudge('left'));
@@ -212,16 +208,12 @@ export function enterResizeMode(): void {
 
   // c: Center focused floating window on screen (preserving current size)
   bindTemp('c', [], () => {
-    if (__BUILD_WM_MODE__ !== 'notionwm') {
-      centerFocusedFloatingWindow();
-    }
+    centerFocusedFloatingWindow();
   });
 
   bindTemp('=', [], () => {
-    if (__BUILD_WM_MODE__ !== 'notionwm') {
-      if (resetFocusedFloatingWindow()) return;
-      if (resetFocusedPseudotileWindow()) return;
-    }
+    if (resetFocusedFloatingWindow()) return;
+    if (resetFocusedPseudotileWindow()) return;
     const ctx = getActiveTreeContext();
     let changed = false;
     const match = findNearestAncestorSplit(ctx.root, ctx.activeFrameId, null);

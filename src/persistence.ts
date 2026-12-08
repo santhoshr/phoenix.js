@@ -1,9 +1,8 @@
 import {
   ALTMETA_LABEL,
   CONFIG,
-  STORAGE_WM_MODE_KEY,
-  getLayoutStorageKey,
-  getWindowsStorageKey,
+  STORAGE_LAYOUT_KEY,
+  STORAGE_WINDOWS_KEY,
 } from './config';
 import { notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
 import { applyLayout } from './layout';
@@ -43,26 +42,7 @@ import type {
   ScreenState,
   SplitNode,
   VirtualMonitor,
-  WMMode,
 } from './types/wm';
-
-export function loadSavedWMMode(): WMMode {
-  if (typeof Storage === 'undefined') return 'herbstluftwm';
-  try {
-    const val = Storage.get<string>(STORAGE_WM_MODE_KEY);
-    if (val === 'herbstluftwm' || val === 'notionwm') {
-      return val;
-    }
-  } catch (e) {}
-  return 'herbstluftwm';
-}
-
-export function saveWMMode(mode: WMMode): void {
-  if (typeof Storage === 'undefined') return;
-  try {
-    Storage.set(STORAGE_WM_MODE_KEY, mode);
-  } catch (e) {}
-}
 
 export function serializeLayoutNode(node: LayoutNode | null | undefined): SavedLayoutNode | null {
   if (!node) return null;
@@ -99,7 +79,7 @@ export function deserializeLayoutNode(
     if (savedNode.layout && validLayouts.includes(savedNode.layout)) {
       frame.layout = savedNode.layout;
     } else {
-      frame.layout = STATE.wmMode === 'herbstluftwm' ? 'vertical' : 'max';
+      frame.layout = 'vertical';
     }
     if (savedNode.id) idMap[savedNode.id] = frame.id;
     return frame;
@@ -453,7 +433,7 @@ export function saveCurrentLayout(): boolean {
   };
 
   try {
-    Storage.set(getLayoutStorageKey(STATE.wmMode), payload);
+    Storage.set(STORAGE_LAYOUT_KEY, payload);
   } catch (e) {
     notifyToast('Failed to save layout', 1.5);
     return false;
@@ -468,10 +448,9 @@ export function saveCurrentLayout(): boolean {
   const ss = scr ? getScreenState(scr) : null;
   const ws = ss ? getActiveWorkspace(ss) : null;
   const wsSplits = ws ? getLeafFrames(ws.root).length : 1;
-  const modeTag = STATE.wmMode === 'herbstluftwm' ? 'hlwm' : 'NotionWM';
   const vmSuffix = totalVms > 0 ? `, ${totalVms} VM${totalVms > 1 ? 's' : ''}` : '';
   notifyToast(
-    `💾 [${modeTag}] Saved all layouts (${ws ? ws.name : 'WS'} ${wsSplits} split${wsSplits > 1 ? 's' : ''}${vmSuffix}) & window map`,
+    `💾 Saved all layouts (${ws ? ws.name : 'WS'} ${wsSplits} split${wsSplits > 1 ? 's' : ''}${vmSuffix}) & window map`,
     1.7
   );
   return true;
@@ -481,13 +460,12 @@ export function restoreSavedVirtualMonitors(): boolean {
   if (typeof Storage === 'undefined') return false;
   let saved: SavedLayoutPayload | undefined;
   try {
-    saved = Storage.get<SavedLayoutPayload>(getLayoutStorageKey(STATE.wmMode));
+    saved = Storage.get<SavedLayoutPayload>(STORAGE_LAYOUT_KEY);
   } catch (e) {
     saved = undefined;
   }
   if (!saved || !saved.screens) {
-    const modeTag = STATE.wmMode === 'herbstluftwm' ? 'hlwm' : 'NotionWM';
-    notifyToast(`No saved ${modeTag} Virtual Monitors found (press ${ALTMETA_LABEL}+F5 to save)`, 1.5);
+    notifyToast(`No saved Virtual Monitors found (press ${ALTMETA_LABEL}+F5 to save)`, 1.5);
     return false;
   }
 
@@ -526,14 +504,13 @@ export function restoreSavedLayout(silent?: boolean): boolean {
   if (typeof Storage === 'undefined') return false;
   let saved: SavedLayoutPayload | undefined;
   try {
-    saved = Storage.get<SavedLayoutPayload>(getLayoutStorageKey(STATE.wmMode));
+    saved = Storage.get<SavedLayoutPayload>(STORAGE_LAYOUT_KEY);
   } catch (e) {
     saved = undefined;
   }
   if (!saved || !saved.screens) {
     if (!silent) {
-      const modeTag = STATE.wmMode === 'herbstluftwm' ? 'hlwm' : 'NotionWM';
-      notifyToast(`No saved ${modeTag} layout found (press ${ALTMETA_LABEL}+F5 to save)`, 1.5);
+      notifyToast(`No saved layout found (press ${ALTMETA_LABEL}+F5 to save)`, 1.5);
     }
     return false;
   }
@@ -545,7 +522,7 @@ export function restoreSavedLayout(silent?: boolean): boolean {
   const screens = Screen.all();
   let savedWinPayload: SavedWindowsPayload | undefined;
   try {
-    savedWinPayload = Storage.get<SavedWindowsPayload>(getWindowsStorageKey(STATE.wmMode));
+    savedWinPayload = Storage.get<SavedWindowsPayload>(STORAGE_WINDOWS_KEY);
   } catch (e) {}
 
   let restoredAny = false;
@@ -742,15 +719,14 @@ export function saveWindowAssignments(silent?: boolean): boolean {
   };
 
   try {
-    Storage.set(getWindowsStorageKey(STATE.wmMode), payload);
+    Storage.set(STORAGE_WINDOWS_KEY, payload);
   } catch (e) {
     notifyToast('Failed to save window assignments', 1.5);
     return false;
   }
 
   if (!silent) {
-    const modeTag = STATE.wmMode === 'herbstluftwm' ? 'hlwm' : 'NotionWM';
-    notifyToast(`💾 [${modeTag}] Saved ${totalWindows} window-to-frame assignment${totalWindows === 1 ? '' : 's'}`, 1.5);
+    notifyToast(`💾 Saved ${totalWindows} window-to-frame assignment${totalWindows === 1 ? '' : 's'}`, 1.5);
   }
   return true;
 }
@@ -775,14 +751,13 @@ export function restoreWindowAssignments(silent?: boolean): boolean {
   if (typeof Storage === 'undefined') return false;
   let saved: SavedWindowsPayload | undefined;
   try {
-    saved = Storage.get<SavedWindowsPayload>(getWindowsStorageKey(STATE.wmMode));
+    saved = Storage.get<SavedWindowsPayload>(STORAGE_WINDOWS_KEY);
   } catch (e) {
     saved = undefined;
   }
   if (!saved || !saved.screens) {
     if (!silent) {
-      const modeTag = STATE.wmMode === 'herbstluftwm' ? 'hlwm' : 'NotionWM';
-      notifyToast(`No saved ${modeTag} window map found (press ${ALTMETA_LABEL}+F5 to save)`, 1.5);
+      notifyToast(`No saved window map found (press ${ALTMETA_LABEL}+F5 to save)`, 1.5);
     }
     return false;
   }
@@ -1048,14 +1023,13 @@ export function restoreAndLaunchWindowAssignments(silent?: boolean): boolean {
   if (typeof Storage === 'undefined') return false;
   let saved: SavedWindowsPayload | undefined;
   try {
-    saved = Storage.get<SavedWindowsPayload>(getWindowsStorageKey(STATE.wmMode));
+    saved = Storage.get<SavedWindowsPayload>(STORAGE_WINDOWS_KEY);
   } catch (e) {
     saved = undefined;
   }
   if (!saved || !saved.screens) {
     if (!silent) {
-      const modeTag = STATE.wmMode === 'herbstluftwm' ? 'hlwm' : 'NotionWM';
-      notifyToast(`No saved ${modeTag} window map found (press ${ALTMETA_LABEL}+F5 to save)`, 1.5);
+      notifyToast(`No saved window map found (press ${ALTMETA_LABEL}+F5 to save)`, 1.5);
     }
     return false;
   }

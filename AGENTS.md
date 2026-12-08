@@ -1,4 +1,4 @@
-# AGENTS.md — herbstluftwm / NotionWM for Phoenix (`.phoenix.js`)
+# AGENTS.md — herbstluftwm (+ fakeNotionWM) for Phoenix (`.phoenix.js`)
 
 ## Architecture & Build Workflow
 
@@ -6,14 +6,13 @@ This project is a **modular TypeScript** codebase that compiles and bundles into
 
 - **Always edit TypeScript source files under `src/`** — never hand-edit the generated [.phoenix.js](file:///Users/s/Dev/phoenix.js/.phoenix.js).
 - **Build & verify**:
-  - `./build.sh` (or `npm run build`) — runs `tsc --noEmit`, bundles `src/index.ts` → `.phoenix.js` (IIFE, ES2020, UTF-8) via `esbuild`, and verifies output syntax with `node --check .phoenix.js`.
-  - **Build modes**: Default is **`herbstluftwm`** (`__BUILD_WM_MODE__`). Pass `--mode=hlwm | notionwm | both` and/or `--minify` to `scripts/build.mjs` / `./build.sh`.
+  - `./build.sh` (or `npm run build`) — runs `tsc --noEmit`, bundles `src/index.ts` → `.phoenix.js` (IIFE, ES2020, UTF-8) via `esbuild`, and verifies output syntax with `node --check .phoenix.js`. Pass `--minify` to minify output.
   - `./build.sh --watch` (or `npm run watch`) — watches `src/` and rebuilds `.phoenix.js` on save.
   - `npm run typecheck` — runs strict TypeScript typechecking (`tsc --noEmit`).
 - **Git & local files**: Do not commit unless explicitly asked; leave any unstaged `.gitignore` edits and the untracked/ignored `t/` reference dotfiles directory untouched unless asked.
 
 ### Module Layout (`src/`)
-- [src/types/phoenix.d.ts](file:///Users/s/Dev/phoenix.js/src/types/phoenix.d.ts) — Ambient Phoenix API declarations (`Phoenix`, `Screen`, `Space`, `Window`, `App`, `Key`, `Event`, `Modal`, `Timer`, `Storage`, `Task`) + `__BUILD_WM_MODE__`
+- [src/types/phoenix.d.ts](file:///Users/s/Dev/phoenix.js/src/types/phoenix.d.ts) — Ambient Phoenix API declarations (`Phoenix`, `Screen`, `Space`, `Window`, `App`, `Key`, `Event`, `Modal`, `Timer`, `Storage`, `Task`)
 - [src/types/wm.ts](file:///Users/s/Dev/phoenix.js/src/types/wm.ts) — Domain interfaces (`FrameNode`, `SplitNode`, `VirtualMonitor`, `MonitorPadding`, `MonitorTreeNode`, `WorkspaceState`, `ScreenState`, `WindowMeta`, `SavedLayoutPayload`, `SavedWindowEntry`, `WMState`, etc.)
 - [src/config.ts](file:///Users/s/Dev/phoenix.js/src/config.ts) — Single-place `KEY_CONFIG` (`META` / `ALTMETA`), modifier labels/symbols, `CONFIG` (including `GAP`), `OFFSCREEN_ORIGIN`, `STORAGE_LAYOUT_KEY`
 - [src/state.ts](file:///Users/s/Dev/phoenix.js/src/state.ts) — `STATE`, node/tree factories, `applyMonitorPadding`, event guards, MRU focus history (`recordWindowFocus`), `pseudotiled` / `minimized` / `floating` sets, `startupDebugLog`, and screen/workspace context helpers
@@ -30,7 +29,7 @@ This project is a **modular TypeScript** codebase that compiles and bundles into
 - [src/modes.ts](file:///Users/s/Dev/phoenix.js/src/modes.ts) — Pause WM / Hotkeys Passthrough (`F12`), interactive Resize Mode (`ALTMETA + R` / `META + R`), and Monitor Layout Designer modal keybindings (`CTRL + META + F8`)
 - [src/prompts.ts](file:///Users/s/Dev/phoenix.js/src/prompts.ts) — Input modal, `META + G` (including empty `Enter`/`Tab` jump to previous tab in another workspace + auto-unminimize), VM Menu (`META + F8`), Workspace Menu (`META + F9`), shell prompt (`META + M`), terminal launcher, and searchable Help Overlay (`META + /`) with Space Command Palette
 - [src/events.ts](file:///Users/s/Dev/phoenix.js/src/events.ts) — Startup window sync (no auto-restore), auto-routing into empty splits, native tab adoption, and Phoenix `Event.on` handlers
-- [src/keybindings.ts](file:///Users/s/Dev/phoenix.js/src/keybindings.ts) — All managed and master hotkey registrations (gated by `__BUILD_WM_MODE__`)
+- [src/keybindings.ts](file:///Users/s/Dev/phoenix.js/src/keybindings.ts) — All managed and master hotkey registrations (`herbstluftwm` default + `fakeNotionWM` keymap on `ALTMETA + F11`)
 - [src/index.ts](file:///Users/s/Dev/phoenix.js/src/index.ts) — Entry point initializing Phoenix, events, keybindings, loading toast, and deferred startup sync
 - [scripts/build.mjs](file:///Users/s/Dev/phoenix.js/scripts/build.mjs) & [build.sh](file:///Users/s/Dev/phoenix.js/build.sh) — Build and watch scripts
 
@@ -38,7 +37,7 @@ This project is a **modular TypeScript** codebase that compiles and bundles into
 
 ## Cohesive Specification & Implemented Features
 
-A **`herbstluftwm`-first (with optional NotionWM mode) manual tiling, tabbed, scratchpad, Virtual Monitor, and workspace window manager** for macOS using Phoenix, with single-place `META` (`Alt`) and `ALTMETA` (`Alt + Shift`) configuration in [src/config.ts](file:///Users/s/Dev/phoenix.js/src/config.ts).
+A **`herbstluftwm` (with `fakeNotionWM` keybinding/tabbed overlay mode) manual tiling, tabbed, scratchpad, Virtual Monitor, and workspace window manager** for macOS using Phoenix, with single-place `META` (`Alt`) and `ALTMETA` (`Alt + Shift`) configuration in [src/config.ts](file:///Users/s/Dev/phoenix.js/src/config.ts).
 
 ### 1. Manual Split Tree, Frame Layouts & Pseudotile
 - **Binary Split Tree**: Every workspace initializes to a **1/2 side-by-side vertical split** (`Left 50% | Right 50%`). Frames can be split horizontally (`META + U`) or vertically (`META + O`), exploded (`CTRL + META + Space`), or removed (`META + R` in hlwm / `META + X` in NotionWM) to arbitrary nesting depth.
@@ -97,6 +96,7 @@ A **`herbstluftwm`-first (with optional NotionWM mode) manual tiling, tabbed, sc
 
 | Shortcut | Action |
 | :--- | :--- |
+| `META + F11` / `ALTMETA + F11` | Switch to **`herbstluftwm`** / Switch to **`fakeNotionWM`** |
 | `META + F12` / `ALTMETA + F12` | Pause/Resume WM / Toggle Hotkeys Passthrough |
 | `META + H/J/K/L` (or Arrows) | Directional focus across frames/windows |
 | `ALTMETA + H/J/K/L` (or Arrows) | Shift focused window directionally across frames |

@@ -55,7 +55,6 @@ import {
   restoreSavedVirtualMonitors,
   restoreWindowAssignments,
   saveCurrentLayout,
-  saveWMMode,
 } from './persistence';
 import {
   closeHelpOverlay,
@@ -96,7 +95,7 @@ import {
   switchToPreviousWorkspaceOrFullScreen,
   switchToWorkspace,
 } from './workspaces';
-import type { CardinalDirection, SplitDirection, WMMode } from './types/wm';
+import type { CardinalDirection, SplitDirection } from './types/wm';
 
 let MOD = CONFIG.MOD;
 let ALTMOD = CONFIG.ALTMOD;
@@ -204,7 +203,7 @@ function resetCurrentWorkspaceOrScratchpad(): void {
   ws.zoomed = false;
   const allHashes = getLeafFrames(ws.root).reduce<number[]>((acc, f) => acc.concat(f.tabs), []);
 
-  if (STATE.wmMode === 'herbstluftwm' && !STATE.fakeNotionWM) {
+  if (!STATE.fakeNotionWM) {
     const singleFrame = createFrameNode('F');
     singleFrame.layout = 'vertical';
     ws.root = singleFrame;
@@ -236,96 +235,6 @@ function resetCurrentWorkspaceOrScratchpad(): void {
   if (secondFrame !== firstFrame) normalizeFrameTabsAndScroll(secondFrame);
   applyLayout(scr, { forceResize: true, raiseAll: true, focusActive: false });
   notifyToast(`Reset ${ws.name} to default 1/2 split`, 1.2);
-}
-
-function resetAllWorkspacesToModeDefault(targetMode: WMMode): void {
-  const defaultLayout = targetMode === 'herbstluftwm' ? 'vertical' : 'max';
-
-  for (const scr of Screen.all()) {
-    const ss = getScreenState(scr);
-    if (!ss) continue;
-
-    // Reset EVERY workspace on this screen to the target mode's default (preserving each WS's windows)
-    for (const ws of ss.workspaces) {
-      ws.zoomed = false;
-      const allHashes = getLeafFrames(ws.root).reduce<number[]>((acc, f) => acc.concat(f.tabs), []);
-      const newRoot = createDefaultWorkspaceTree();
-      ws.root = newRoot;
-      const leaves = getLeafFrames(newRoot);
-      for (const f of leaves) f.layout = defaultLayout;
-      const firstFrame = leaves[0];
-      const secondFrame = leaves[1] || firstFrame;
-      ws.activeFrameId = firstFrame.id;
-
-      if (targetMode === 'herbstluftwm' || secondFrame === firstFrame) {
-        allHashes.forEach((h) => {
-          if (!firstFrame.tabs.includes(h)) firstFrame.tabs.push(h);
-          if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
-        });
-        normalizeFrameTabsAndScroll(firstFrame);
-      } else {
-        allHashes.forEach((h, i) => {
-          const target = i % 2 === 0 ? firstFrame : secondFrame;
-          if (!target.tabs.includes(h)) target.tabs.push(h);
-          if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
-        });
-        normalizeFrameTabsAndScroll(firstFrame);
-        normalizeFrameTabsAndScroll(secondFrame);
-      }
-    }
-
-    // Reset Scratchpad to the target mode's default (preserving Scratchpad windows)
-    const sp = ss.scratchpad;
-    const allSpHashes = getLeafFrames(sp.root).reduce<number[]>((acc, f) => acc.concat(f.tabs), []);
-    const newSpRoot = createDefaultScratchpadTree();
-    newSpRoot.layout = defaultLayout;
-    sp.root = newSpRoot;
-    sp.activeFrameId = newSpRoot.id;
-    sp.zoomed = false;
-    sp.box = { x: 0.14, y: 0.14, w: 0.72, h: 0.72 };
-    allSpHashes.forEach((h) => {
-      if (!newSpRoot.tabs.includes(h)) newSpRoot.tabs.push(h);
-      if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
-    });
-    normalizeFrameTabsAndScroll(newSpRoot);
-
-    applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
-  }
-}
-
-/**
- * Switches window management mode to 'notionwm' (META+F11) or 'herbstluftwm' (ALTMETA+F11),
- * persists the mode, rebinds the active keymap, and restores that mode's saved layout
- * (or resets ALL workspaces/frames to that mode's default if no saved layout exists).
- */
-export function switchWMModeAndReset(targetMode: WMMode): void {
-  if (STATE.resizeMode) exitResizeMode();
-  if (STATE.monitorLayoutMode) exitMonitorLayoutMode();
-  if (STATE.helpOpen) closeHelpOverlay();
-
-  STATE.wmMode = targetMode;
-  STATE.fakeNotionWM = false;
-  saveWMMode(targetMode);
-  saveUserPrefs();
-  registerModeKeybindings();
-
-  const restored = restoreSavedLayout(true);
-  if (!restored) {
-    resetAllWorkspacesToModeDefault(targetMode);
-  } else {
-    const scr = currentScreen();
-    if (scr) {
-      applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
-    }
-  }
-
-  const wmLabel = targetMode === 'herbstluftwm' ? 'herbstluftwm' : 'NotionWM';
-  notifyToast(
-    restored
-      ? `WM Mode: ${wmLabel} (restored saved layout)`
-      : `WM Mode: ${wmLabel} (defaulted all workspaces)`,
-    2.0
-  );
 }
 
 function registerSharedKeybindings(): void {
@@ -606,6 +515,7 @@ function registerFakeNotionWMKeybindings(): void {
 export function toggleFakeNotionWMMode(forceState?: boolean): void {
   if (STATE.resizeMode) exitResizeMode();
   if (STATE.monitorLayoutMode) exitMonitorLayoutMode();
+  if (STATE.helpOpen) closeHelpOverlay();
 
   const next = forceState !== undefined ? forceState : !STATE.fakeNotionWM;
   STATE.fakeNotionWM = next;
@@ -1085,14 +995,15 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
   },
   {
     name: 'wm_mode',
-    options: '<hlwm|notionwm|fakenotion>',
-    defaultKeys: 'ALTMETA+F11 (hlwm), META+F11 (notionwm), CTRL+META+F11 (fakenotion)',
-    desc: 'Switch WM mode to herbstluftwm, NotionWM, or fakeNotionWM',
+    options: '<hlwm|fakenotion>',
+    defaultKeys: 'META+F11 (hlwm), ALTMETA+F11 (fakenotion)',
+    desc: 'Switch WM mode to herbstluftwm or fakeNotionWM',
     resolve: (arg) => {
       const a = (arg || '').toLowerCase();
-      if (a === 'hlwm' || a === 'herbstluftwm') return () => switchWMModeAndReset('herbstluftwm');
-      if (a === 'notionwm' || a === 'notion') return () => switchWMModeAndReset('notionwm');
-      if (a === 'fakenotion' || a === 'fakenotionwm' || a === 'fakenwm') return () => toggleFakeNotionWMMode();
+      if (a === 'hlwm' || a === 'herbstluftwm') return () => toggleFakeNotionWMMode(false);
+      if (a === 'fakenotion' || a === 'fakenotionwm' || a === 'fakenwm' || a === 'notion' || a === 'notionwm') {
+        return () => toggleFakeNotionWMMode(true);
+      }
       return null;
     },
   },
@@ -1243,14 +1154,8 @@ export function registerModeKeybindings(): void {
   registerSharedKeybindings();
   if (STATE.fakeNotionWM) {
     registerFakeNotionWMKeybindings();
-  } else if (__BUILD_WM_MODE__ === 'herbstluftwm') {
-    registerHerbstluftWMKeybindings();
-  } else if (__BUILD_WM_MODE__ === 'notionwm') {
-    registerNotionWMKeybindings();
-  } else if (STATE.wmMode === 'herbstluftwm') {
-    registerHerbstluftWMKeybindings();
   } else {
-    registerNotionWMKeybindings();
+    registerHerbstluftWMKeybindings();
   }
 
   const collected = pendingDefaultBindings;
@@ -1613,23 +1518,15 @@ export function registerAllKeybindings(): void {
   bindMasterKey('f12', MOD, () => togglePauseWindowManagement());
   bindMasterKey('f12', ALTMOD, () => toggleHotkeysPassthrough());
 
-  // --- WM Mode Switch & Reset: META+F11 -> NotionWM, ALTMETA+F11 -> herbstluftwm ---
-  if (__BUILD_WM_MODE__ === 'both' || __BUILD_WM_MODE__ === 'notionwm') {
-    bindMasterKey('f11', MOD, () => {
-      if (STATE.wmPaused || STATE.hotkeysPassthrough) return;
-      switchWMModeAndReset('notionwm');
-    });
-  }
-  if (__BUILD_WM_MODE__ === 'both' || __BUILD_WM_MODE__ === 'herbstluftwm') {
-    bindMasterKey('f11', ALTMOD, () => {
-      if (STATE.wmPaused || STATE.hotkeysPassthrough) return;
-      switchWMModeAndReset('herbstluftwm');
-    });
-    bindMasterKey('f11', CTRLMOD, () => {
-      if (STATE.wmPaused || STATE.hotkeysPassthrough) return;
-      toggleFakeNotionWMMode();
-    });
-  }
+  // --- WM Mode Switch: META+F11 -> herbstluftwm, ALTMETA+F11 -> fakeNotionWM ---
+  bindMasterKey('f11', MOD, () => {
+    if (STATE.wmPaused || STATE.hotkeysPassthrough) return;
+    toggleFakeNotionWMMode(false);
+  });
+  bindMasterKey('f11', ALTMOD, () => {
+    if (STATE.wmPaused || STATE.hotkeysPassthrough) return;
+    toggleFakeNotionWMMode(true);
+  });
 
   registerModeKeybindings();
 }

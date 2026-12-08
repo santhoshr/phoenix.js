@@ -1,5 +1,4 @@
 export type SplitDirection = 'h' | 'v';
-export type WMMode = 'notionwm' | 'herbstluftwm';
 export type FrameLayoutAlgorithm = 'max' | 'vertical' | 'horizontal' | 'grid';
 export type CardinalDirection = 'left' | 'right' | 'up' | 'down';
 export type HudCorner = 'top-right' | 'bottom-right' | 'top-left' | 'bottom-left';
@@ -387,7 +386,6 @@ export interface WMState {
   monitorLayoutMode: boolean;
   monitorLayoutKeys: number[];
   wmPaused: boolean;
-  wmMode: WMMode;
   fakeNotionWM: boolean;
   hotkeysPassthrough: boolean;
   managedKeys: Key[];

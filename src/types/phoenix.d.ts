@@ -1,7 +1,5 @@
 // Ambient type declarations for Phoenix (https://kasper.github.io/phoenix/)
 
-declare const __BUILD_WM_MODE__: 'both' | 'notionwm' | 'herbstluftwm';
-
 declare namespace Phoenix {
   interface Preferences {
     daemon?: boolean;
