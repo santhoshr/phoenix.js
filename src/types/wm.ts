@@ -388,6 +388,7 @@ export interface WMState {
   monitorLayoutKeys: number[];
   wmPaused: boolean;
   wmMode: WMMode;
+  fakeNotionWM: boolean;
   hotkeysPassthrough: boolean;
   managedKeys: Key[];
   masterKeys: Key[];

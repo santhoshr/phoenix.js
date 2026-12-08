@@ -18,6 +18,7 @@ interface StoredUserPrefs {
   hudVisible?: boolean;
   showFrameTabBars?: boolean;
   gap?: number;
+  fakeNotionWM?: boolean;
 }
 
 const VALID_MODS = new Set<ModifierKey>(['ctrl', 'control', 'alt', 'option', 'cmd', 'command', 'shift']);
@@ -110,6 +111,7 @@ export function saveUserPrefs(): void {
     hudVisible: STATE.hudVisible,
     showFrameTabBars: CONFIG.SHOW_FRAME_TAB_BARS,
     gap: CONFIG.GAP,
+    fakeNotionWM: STATE.fakeNotionWM,
   };
   try {
     Storage.set(STORAGE_USER_PREFS_KEY, payload);
@@ -142,6 +144,9 @@ export function loadUserPrefs(): void {
     if (typeof stored.gap === 'number' && !isNaN(stored.gap)) {
       CONFIG.GAP = Math.min(40, Math.max(0, Math.round(stored.gap)));
     }
+    if (typeof stored.fakeNotionWM === 'boolean') {
+      STATE.fakeNotionWM = stored.fakeNotionWM;
+    }
   } catch (e) {}
 }
 
@@ -153,6 +158,7 @@ export function resetUserPrefs(): void {
   STATE.windowKeybinds = [];
   STATE.keyOverrides = [];
   STATE.hudVisible = true;
+  STATE.fakeNotionWM = false;
   CONFIG.SHOW_FRAME_TAB_BARS = false;
   CONFIG.GAP = 4;
 

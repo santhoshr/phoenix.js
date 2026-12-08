@@ -204,7 +204,7 @@ function resetCurrentWorkspaceOrScratchpad(): void {
   ws.zoomed = false;
   const allHashes = getLeafFrames(ws.root).reduce<number[]>((acc, f) => acc.concat(f.tabs), []);
 
-  if (STATE.wmMode === 'herbstluftwm') {
+  if (STATE.wmMode === 'herbstluftwm' && !STATE.fakeNotionWM) {
     const singleFrame = createFrameNode('F');
     singleFrame.layout = 'vertical';
     ws.root = singleFrame;
@@ -304,7 +304,9 @@ export function switchWMModeAndReset(targetMode: WMMode): void {
   if (STATE.helpOpen) closeHelpOverlay();
 
   STATE.wmMode = targetMode;
+  STATE.fakeNotionWM = false;
   saveWMMode(targetMode);
+  saveUserPrefs();
   registerModeKeybindings();
 
   const restored = restoreSavedLayout(true);
@@ -564,6 +566,86 @@ function registerHerbstluftWMKeybindings(): void {
   });
 
   bindKey('z', MOD, () => toggleShadeFocusedWindow());
+}
+
+/**
+ * fakeNotionWM mode: runs on the herbstluftwm engine (keeping all hlwm features,
+ * VMs, MLD, pseudotile, LIFO minimize, unified persistence, etc.) while mimicking
+ * NotionWM with default NotionWM keybindings + non-conflicting hlwm extras.
+ */
+function registerFakeNotionWMKeybindings(): void {
+  registerNotionWMKeybindings();
+
+  // Non-conflicting herbstluftwm extras available alongside NotionWM keybindings
+  bindKey('left', MOD, () => hlwmFocusDirection('left'));
+  bindKey('down', MOD, () => hlwmFocusDirection('down'));
+  bindKey('up', MOD, () => hlwmFocusDirection('up'));
+  bindKey('right', MOD, () => hlwmFocusDirection('right'));
+
+  bindKey('left', ALTMOD, () => hlwmShiftDirection('left'));
+  bindKey('down', ALTMOD, () => hlwmShiftDirection('down'));
+  bindKey('up', ALTMOD, () => hlwmShiftDirection('up'));
+  bindKey('right', ALTMOD, () => hlwmShiftDirection('right'));
+
+  bindKey('h', CTRLMOD, () => hlwmResizeDirection('left'));
+  bindKey('j', CTRLMOD, () => hlwmResizeDirection('down'));
+  bindKey('k', CTRLMOD, () => hlwmResizeDirection('up'));
+  bindKey('l', CTRLMOD, () => hlwmResizeDirection('right'));
+  bindKey('left', CTRLMOD, () => hlwmResizeDirection('left'));
+  bindKey('down', CTRLMOD, () => hlwmResizeDirection('down'));
+  bindKey('up', CTRLMOD, () => hlwmResizeDirection('up'));
+  bindKey('right', CTRLMOD, () => hlwmResizeDirection('right'));
+
+  bindKey('space', CTRLMOD, () => hlwmSplitExplode());
+  bindKey('f', CTRLMOD, () => toggleFloatFocusedWindow());
+  bindKey('p', MOD, () => hlwmTogglePseudotile());
+  bindKey('m', ALTMOD, () => hlwmMinimizeFocusedWindow());
+  bindKey('m', CTRLMOD, () => hlwmUnminimizeLastWindow());
+}
+
+export function toggleFakeNotionWMMode(forceState?: boolean): void {
+  if (STATE.resizeMode) exitResizeMode();
+  if (STATE.monitorLayoutMode) exitMonitorLayoutMode();
+
+  const next = forceState !== undefined ? forceState : !STATE.fakeNotionWM;
+  STATE.fakeNotionWM = next;
+
+  if (next) {
+    // Switch all frames across screens to tabbed ('max') layout and enable frame tab bars
+    for (const scr of Screen.all()) {
+      const ss = getScreenState(scr);
+      if (!ss) continue;
+      for (const ws of ss.workspaces) {
+        for (const f of getLeafFrames(ws.root)) {
+          f.layout = 'max';
+          for (const h of f.tabs) {
+            if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+          }
+        }
+      }
+      for (const f of getLeafFrames(ss.scratchpad.root)) {
+        f.layout = 'max';
+      }
+    }
+    CONFIG.SHOW_FRAME_TAB_BARS = true;
+  }
+
+  saveUserPrefs();
+  registerModeKeybindings();
+
+  const scr = currentScreen();
+  if (scr) {
+    applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+    renderPersistentHUD(scr);
+    renderFrameTabBars(scr);
+  }
+
+  notifyToast(
+    next
+      ? 'fakeNotionWM ON (herbstluftwm engine + NotionWM keybindings & tabbed frames)'
+      : 'fakeNotionWM OFF (herbstluftwm keybindings restored)',
+    1.9
+  );
 }
 
 export interface KeybindActionDef {
@@ -1003,13 +1085,14 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
   },
   {
     name: 'wm_mode',
-    options: '<hlwm|notionwm>',
-    defaultKeys: 'ALTMETA+F11 (hlwm), META+F11 (notionwm)',
-    desc: 'Switch / reset window manager mode to herbstluftwm or NotionWM',
+    options: '<hlwm|notionwm|fakenotion>',
+    defaultKeys: 'ALTMETA+F11 (hlwm), META+F11 (notionwm), CTRL+META+F11 (fakenotion)',
+    desc: 'Switch WM mode to herbstluftwm, NotionWM, or fakeNotionWM',
     resolve: (arg) => {
       const a = (arg || '').toLowerCase();
       if (a === 'hlwm' || a === 'herbstluftwm') return () => switchWMModeAndReset('herbstluftwm');
       if (a === 'notionwm' || a === 'notion') return () => switchWMModeAndReset('notionwm');
+      if (a === 'fakenotion' || a === 'fakenotionwm' || a === 'fakenwm') return () => toggleFakeNotionWMMode();
       return null;
     },
   },
@@ -1158,7 +1241,9 @@ export function registerModeKeybindings(): void {
   clearManagedKeys();
   pendingDefaultBindings = [];
   registerSharedKeybindings();
-  if (__BUILD_WM_MODE__ === 'herbstluftwm') {
+  if (STATE.fakeNotionWM) {
+    registerFakeNotionWMKeybindings();
+  } else if (__BUILD_WM_MODE__ === 'herbstluftwm') {
     registerHerbstluftWMKeybindings();
   } else if (__BUILD_WM_MODE__ === 'notionwm') {
     registerNotionWMKeybindings();
@@ -1539,6 +1624,10 @@ export function registerAllKeybindings(): void {
     bindMasterKey('f11', ALTMOD, () => {
       if (STATE.wmPaused || STATE.hotkeysPassthrough) return;
       switchWMModeAndReset('herbstluftwm');
+    });
+    bindMasterKey('f11', CTRLMOD, () => {
+      if (STATE.wmPaused || STATE.hotkeysPassthrough) return;
+      toggleFakeNotionWMMode();
     });
   }
 

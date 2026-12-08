@@ -106,11 +106,11 @@
       tabScrollOffset: 0,
       maxH: false,
       maxV: false,
-      layout: STATE && STATE.wmMode === "herbstluftwm" ? "vertical" : "max"
+      layout: STATE && STATE.wmMode === "herbstluftwm" && !STATE.fakeNotionWM ? "vertical" : "max"
     };
   }
   function createDefaultWorkspaceTree() {
-    if (STATE && STATE.wmMode === "herbstluftwm") {
+    if (STATE && STATE.wmMode === "herbstluftwm" && !STATE.fakeNotionWM) {
       const single = createFrameNode("F");
       single.layout = "vertical";
       return single;
@@ -153,6 +153,7 @@
     monitorLayoutKeys: [],
     wmPaused: false,
     wmMode: "herbstluftwm",
+    fakeNotionWM: false,
     hotkeysPassthrough: false,
     managedKeys: [],
     masterKeys: [],
@@ -1136,7 +1137,7 @@
       } catch (e) {
       }
     }
-    const wmTitle = STATE.wmMode === "herbstluftwm" ? "herbstluftwm" : "NotionWM";
+    const wmTitle = STATE.fakeNotionWM ? "herbstluftwm (fakeNotion)" : STATE.wmMode === "herbstluftwm" ? "herbstluftwm" : "NotionWM";
     const activeWsLabel = focusedVm && (!sp.visible || !sp.focused) ? `${focusedVm.name}:${ws.name}` : physWs.name;
     const header = `${wmTitle} │ ${activeWsLabel}/${ss.workspaces.length}${modeBadges.length ? " │ " + modeBadges.join(" ") : ""}`;
     const activeTreeRoot = sp.visible && sp.focused ? sp.root : ws.root;
@@ -4965,7 +4966,8 @@
       })),
       hudVisible: STATE.hudVisible,
       showFrameTabBars: CONFIG.SHOW_FRAME_TAB_BARS,
-      gap: CONFIG.GAP
+      gap: CONFIG.GAP,
+      fakeNotionWM: STATE.fakeNotionWM
     };
     try {
       Storage.set(STORAGE_USER_PREFS_KEY, payload);
@@ -4993,6 +4995,9 @@
       if (typeof stored.gap === "number" && !isNaN(stored.gap)) {
         CONFIG.GAP = Math.min(40, Math.max(0, Math.round(stored.gap)));
       }
+      if (typeof stored.fakeNotionWM === "boolean") {
+        STATE.fakeNotionWM = stored.fakeNotionWM;
+      }
     } catch (e) {
     }
   }
@@ -5001,6 +5006,7 @@
     STATE.windowKeybinds = [];
     STATE.keyOverrides = [];
     STATE.hudVisible = true;
+    STATE.fakeNotionWM = false;
     CONFIG.SHOW_FRAME_TAB_BARS = false;
     CONFIG.GAP = 4;
     if (typeof Storage !== "undefined") {
@@ -8515,7 +8521,7 @@
     }
   }
   var HELP_KEYBINDING_LINES = [
-    "META+F11 / ALTMETA+F11 : Reset WM to NotionWM / Switch & reset WM to herbstluftwm",
+    "META+F11 / ALTMETA+F11 : Reset WM to NotionWM / Switch to herbstluftwm (CTRL+META+F11: fakeNotion)",
     "META+F12 / ALTMETA+F12 : Pause Window Management (keep layout) / Toggle Hotkeys Passthrough",
     "META+I / ALTMETA+I     : Split current frame Horizontally (Top/Bottom) / Vertically (Left/Right)",
     "META+X                 : Destroy/close current split frame (merges tabs into sibling)",
@@ -8554,7 +8560,7 @@
     "META+/                 : Show searchable keybindings help (/ or ? to filter, Esc to close)"
   ];
   var HLWM_HELP_KEYBINDING_LINES = [
-    "META+F11 / ALTMETA+F11 : Switch & reset WM to NotionWM / Reset WM to herbstluftwm",
+    "META+F11 / ALTMETA+F11 : NotionWM / herbstluftwm (CTRL+META+F11: toggle fakeNotionWM)",
     "META+F12 / ALTMETA+F12 : Pause Window Management / Toggle Hotkeys Passthrough",
     "META+H/J/K/L (Arrows)  : Focus left / down / up / right (within frame or across splits)",
     "ALTMETA+H/J/K/L (Arr)  : Shift focused window left / down / up / right",
@@ -8759,6 +8765,7 @@
     }
   }
   function activeHelpLines() {
+    if (STATE.fakeNotionWM) return HELP_KEYBINDING_LINES;
     if (true) return HLWM_HELP_KEYBINDING_LINES;
     if (false) return HELP_KEYBINDING_LINES;
     return STATE.wmMode === "herbstluftwm" ? HLWM_HELP_KEYBINDING_LINES : HELP_KEYBINDING_LINES;
@@ -8871,7 +8878,7 @@
     const matched = isCmdMode ? [] : filterHelpLines(STATE.helpFilter);
     const matchedCmds = isCmdMode ? filterHelpPaletteCommands(cmdQuery) : [];
     const hasFilter = STATE.helpFilter.trim().length > 0;
-    const wmTitle = STATE.wmMode === "herbstluftwm" ? "herbstluftwm" : "NotionWM";
+    const wmTitle = STATE.fakeNotionWM ? "herbstluftwm (fakeNotion)" : STATE.wmMode === "herbstluftwm" ? "herbstluftwm" : "NotionWM";
     const header = isDebugCmd ? `─── ${wmTitle} Startup Debug (Press Enter to copy to clipboard) ───` : isKeyCmd ? `─── ${wmTitle} Key Overrides (<space>keybind|kb | <space>unkeybind|ukb) ───` : isMetaCmd ? `─── ${wmTitle} Modifier Remap (<space>meta <mods> [altmetaMods]) ───` : isCmdMode ? `─── ${wmTitle} Commands (<space>cmd) ───` : hasFilter ? `─── ${wmTitle} Keybindings │ Filter: "${STATE.helpFilter.trim()}" (${matched.length}/${allLines.length}) ───` : `─── ${wmTitle} Keybindings (META = ${META_LABEL}, ALTMETA = ${ALTMETA_LABEL}) ───`;
     const body = isDebugCmd ? (STATE.startupDebugLog || "(No startup debug log captured yet)").split("\n") : isKeyCmd ? buildKeyOverridesHelpLines(keyRest, isUnkeybindCmd) : isMetaCmd ? buildMetaHelpLines() : isCmdMode ? matchedCmds.length > 0 ? matchedCmds.map((c) => `  <space>${c.name}`.padEnd(18, " ") + `: ${c.desc}`) : [`  (No command matching "${cmdQuery}")`] : matched.length > 0 ? matched : [`  (No matching keybindings for "${STATE.helpFilter.trim()}")`];
     const footer = isDebugCmd ? "─── Press Enter to copy debug log to clipboard  │  Esc: close ───" : isKeyCmd ? "─── Press Enter to apply key override (persists automatically)  │  Esc: close ───" : isMetaCmd ? "─── Press Enter to remap META/ALTMETA (persists automatically)  │  Esc: close ───" : isCmdMode ? "─── Type command + Enter to run  │  Esc: close ───" : STATE.helpSearching ? "─── Type to filter  │  Leading Space for commands  │  Enter: keep  │  Esc: close ───" : "─── Press / or ? to filter  │  Space for commands  │  Esc: close ───";
@@ -9583,7 +9590,7 @@ ${pct}${padLine}`;
     const ws = getActiveWorkspace(ss);
     ws.zoomed = false;
     const allHashes = getLeafFrames(ws.root).reduce((acc, f) => acc.concat(f.tabs), []);
-    if (STATE.wmMode === "herbstluftwm") {
+    if (STATE.wmMode === "herbstluftwm" && !STATE.fakeNotionWM) {
       const singleFrame = createFrameNode("F");
       singleFrame.layout = "vertical";
       ws.root = singleFrame;
@@ -9667,7 +9674,9 @@ ${pct}${padLine}`;
     if (STATE.monitorLayoutMode) exitMonitorLayoutMode();
     if (STATE.helpOpen) closeHelpOverlay();
     STATE.wmMode = targetMode;
+    STATE.fakeNotionWM = false;
     saveWMMode(targetMode);
+    saveUserPrefs();
     registerModeKeybindings();
     const restored = restoreSavedLayout(true);
     if (!restored) {
@@ -9752,6 +9761,62 @@ ${pct}${padLine}`;
     bindKey("t", ALTMOD, () => clearAllTags());
     bindKey("n", MOD, () => attachTaggedWindowsToActiveFrame());
   }
+  function registerNotionWMKeybindings() {
+    for (let i = 1; i <= 9; i++) {
+      const idx = i - 1;
+      bindKey(String(i), ALTMOD, () => {
+        const screens = Screen.all();
+        if (screens[idx]) focusScreen(screens[idx]);
+      });
+    }
+    bindKey("tab", MOD, () => cycleFrameFocus(1));
+    bindKey("tab", ALTMOD, () => cycleFrameFocus(-1));
+    bindKey("r", ALTMOD, () => {
+      const w = getActiveContextWindow();
+      if (w) w.raise();
+    });
+    bindKey("space", MOD, () => toggleScratchpad());
+    bindKey("space", ALTMOD, () => moveFocusedWindowToOrFromScratchpad());
+    bindKey(
+      "l",
+      ALTMOD,
+      () => applyLayout(currentScreen(), { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true })
+    );
+    bindKey("c", ALTMOD, () => {
+      const w = getActiveContextWindow();
+      if (w && w.app()) w.app().terminate({ force: false });
+    });
+    bindKey("c", MOD, () => {
+      const w = getActiveContextWindow();
+      if (w) w.close();
+    });
+    bindKey("q", MOD, () => toggleNativeFullScreen());
+    bindKey("z", MOD, () => toggleShadeFocusedWindow());
+    bindKey("s", ALTMOD, () => toggleShadeFocusedWindow());
+    bindKey("r", MOD, () => enterResizeMode());
+    bindKey("h", MOD, () => toggleMaximizeFrameDirection("v"));
+    bindKey("v", MOD, () => toggleMaximizeFrameDirection("h"));
+    bindKey("a", MOD, () => switchTabInActiveFrame(0, false));
+    bindKey("s", MOD, () => switchTabInActiveFrame(1, false));
+    bindKey("d", MOD, () => switchTabInActiveFrame(2, false));
+    bindKey("f", MOD, () => switchTabInActiveFrame(3, false));
+    bindKey(".", MOD, () => switchTabInActiveFrame(1, true));
+    bindKey(",", MOD, () => switchTabInActiveFrame(-1, true));
+    bindKey("]", ALTMOD, () => scrollActiveFrameTabs(1));
+    bindKey("[", ALTMOD, () => scrollActiveFrameTabs(-1));
+    bindKey("]", MOD, () => moveTabInActiveFrame(1));
+    bindKey("[", MOD, () => moveTabInActiveFrame(-1));
+    bindKey("w", MOD, () => cycleFrameFocus(1));
+    bindKey("w", ALTMOD, () => cycleFrameFocus(-1));
+    bindKey("i", MOD, () => splitActiveFrame("h"));
+    bindKey("i", ALTMOD, () => splitActiveFrame("v"));
+    bindKey("x", MOD, () => destroyActiveFrame());
+    bindKey("j", MOD, () => queryShellCommand());
+    bindKey("l", MOD, () => {
+      Task.run("/usr/bin/pmset", ["displaysleepnow"]);
+    });
+    bindKey("d", ALTMOD, () => toggleFloatFocusedWindow());
+  }
   function registerHerbstluftWMKeybindings() {
     for (let i = 1; i <= 9; i++) {
       const wsIdx = i - 1;
@@ -9813,6 +9878,66 @@ ${pct}${padLine}`;
       if (scr) focusScreen(scr.next());
     });
     bindKey("z", MOD, () => toggleShadeFocusedWindow());
+  }
+  function registerFakeNotionWMKeybindings() {
+    registerNotionWMKeybindings();
+    bindKey("left", MOD, () => hlwmFocusDirection("left"));
+    bindKey("down", MOD, () => hlwmFocusDirection("down"));
+    bindKey("up", MOD, () => hlwmFocusDirection("up"));
+    bindKey("right", MOD, () => hlwmFocusDirection("right"));
+    bindKey("left", ALTMOD, () => hlwmShiftDirection("left"));
+    bindKey("down", ALTMOD, () => hlwmShiftDirection("down"));
+    bindKey("up", ALTMOD, () => hlwmShiftDirection("up"));
+    bindKey("right", ALTMOD, () => hlwmShiftDirection("right"));
+    bindKey("h", CTRLMOD, () => hlwmResizeDirection("left"));
+    bindKey("j", CTRLMOD, () => hlwmResizeDirection("down"));
+    bindKey("k", CTRLMOD, () => hlwmResizeDirection("up"));
+    bindKey("l", CTRLMOD, () => hlwmResizeDirection("right"));
+    bindKey("left", CTRLMOD, () => hlwmResizeDirection("left"));
+    bindKey("down", CTRLMOD, () => hlwmResizeDirection("down"));
+    bindKey("up", CTRLMOD, () => hlwmResizeDirection("up"));
+    bindKey("right", CTRLMOD, () => hlwmResizeDirection("right"));
+    bindKey("space", CTRLMOD, () => hlwmSplitExplode());
+    bindKey("f", CTRLMOD, () => toggleFloatFocusedWindow());
+    bindKey("p", MOD, () => hlwmTogglePseudotile());
+    bindKey("m", ALTMOD, () => hlwmMinimizeFocusedWindow());
+    bindKey("m", CTRLMOD, () => hlwmUnminimizeLastWindow());
+  }
+  function toggleFakeNotionWMMode(forceState) {
+    if (STATE.resizeMode) exitResizeMode();
+    if (STATE.monitorLayoutMode) exitMonitorLayoutMode();
+    const next = forceState !== void 0 ? forceState : !STATE.fakeNotionWM;
+    STATE.fakeNotionWM = next;
+    if (next) {
+      for (const scr2 of Screen.all()) {
+        const ss = getScreenState(scr2);
+        if (!ss) continue;
+        for (const ws of ss.workspaces) {
+          for (const f of getLeafFrames(ws.root)) {
+            f.layout = "max";
+            for (const h of f.tabs) {
+              if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+            }
+          }
+        }
+        for (const f of getLeafFrames(ss.scratchpad.root)) {
+          f.layout = "max";
+        }
+      }
+      CONFIG.SHOW_FRAME_TAB_BARS = true;
+    }
+    saveUserPrefs();
+    registerModeKeybindings();
+    const scr = currentScreen();
+    if (scr) {
+      applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+      renderPersistentHUD(scr);
+      renderFrameTabBars(scr);
+    }
+    notifyToast(
+      next ? "fakeNotionWM ON (herbstluftwm engine + NotionWM keybindings & tabbed frames)" : "fakeNotionWM OFF (herbstluftwm keybindings restored)",
+      1.9
+    );
   }
   var CARDINAL_DIRS = /* @__PURE__ */ new Set(["left", "down", "up", "right"]);
   function resolveDirectionArg(arg) {
@@ -10235,13 +10360,14 @@ ${pct}${padLine}`;
     },
     {
       name: "wm_mode",
-      options: "<hlwm|notionwm>",
-      defaultKeys: "ALTMETA+F11 (hlwm), META+F11 (notionwm)",
-      desc: "Switch / reset window manager mode to herbstluftwm or NotionWM",
+      options: "<hlwm|notionwm|fakenotion>",
+      defaultKeys: "ALTMETA+F11 (hlwm), META+F11 (notionwm), CTRL+META+F11 (fakenotion)",
+      desc: "Switch WM mode to herbstluftwm, NotionWM, or fakeNotionWM",
       resolve: (arg) => {
         const a = (arg || "").toLowerCase();
         if (a === "hlwm" || a === "herbstluftwm") return () => switchWMModeAndReset("herbstluftwm");
         if (a === "notionwm" || a === "notion") return () => switchWMModeAndReset("notionwm");
+        if (a === "fakenotion" || a === "fakenotionwm" || a === "fakenwm") return () => toggleFakeNotionWMMode();
         return null;
       }
     },
@@ -10390,7 +10516,9 @@ ${pct}${padLine}`;
     clearManagedKeys();
     pendingDefaultBindings = [];
     registerSharedKeybindings();
-    if (true) {
+    if (STATE.fakeNotionWM) {
+      registerFakeNotionWMKeybindings();
+    } else if (true) {
       registerHerbstluftWMKeybindings();
     } else if (false) {
       registerNotionWMKeybindings();
@@ -10715,6 +10843,10 @@ ${pct}${padLine}`;
       bindMasterKey("f11", ALTMOD, () => {
         if (STATE.wmPaused || STATE.hotkeysPassthrough) return;
         switchWMModeAndReset("herbstluftwm");
+      });
+      bindMasterKey("f11", CTRLMOD, () => {
+        if (STATE.wmPaused || STATE.hotkeysPassthrough) return;
+        toggleFakeNotionWMMode();
       });
     }
     registerModeKeybindings();

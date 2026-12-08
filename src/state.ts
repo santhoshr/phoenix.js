@@ -27,12 +27,12 @@ export function createFrameNode(prefix?: string): FrameNode {
     tabScrollOffset: 0,
     maxH: false,
     maxV: false,
-    layout: STATE && STATE.wmMode === 'herbstluftwm' ? 'vertical' : 'max',
+    layout: STATE && STATE.wmMode === 'herbstluftwm' && !STATE.fakeNotionWM ? 'vertical' : 'max',
   };
 }
 
 export function createDefaultWorkspaceTree(): LayoutNode {
-  if (STATE && STATE.wmMode === 'herbstluftwm') {
+  if (STATE && STATE.wmMode === 'herbstluftwm' && !STATE.fakeNotionWM) {
     const single = createFrameNode('F');
     single.layout = 'vertical';
     return single;
@@ -76,6 +76,7 @@ export const STATE: WMState = {
   monitorLayoutKeys: [],
   wmPaused: false,
   wmMode: 'herbstluftwm',
+  fakeNotionWM: false,
   hotkeysPassthrough: false,
   managedKeys: [],
   masterKeys: [],

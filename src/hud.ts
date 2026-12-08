@@ -220,7 +220,11 @@ export function renderPersistentHUD(screen?: Screen): void {
     } catch (e) {}
   }
 
-  const wmTitle = STATE.wmMode === 'herbstluftwm' ? 'herbstluftwm' : 'NotionWM';
+  const wmTitle = STATE.fakeNotionWM
+    ? 'herbstluftwm (fakeNotion)'
+    : STATE.wmMode === 'herbstluftwm'
+    ? 'herbstluftwm'
+    : 'NotionWM';
   const activeWsLabel =
     focusedVm && (!sp.visible || !sp.focused) ? `${focusedVm.name}:${ws.name}` : physWs.name;
   const header = `${wmTitle} │ ${activeWsLabel}/${ss.workspaces.length}${
