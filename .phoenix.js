@@ -181,8 +181,10 @@
     restoreProgress: null,
     windowKeybinds: [],
     windowRules: [],
+    workspaceRules: [],
     rulesAutoApply: true,
     ruleAppliedSnapshots: {},
+    wsRuleAppliedSnapshots: {},
     keyOverrides: [],
     commandHistory: [],
     lastActionLabel: "",
@@ -1515,6 +1517,38 @@
     }
     return out;
   }
+  function sanitizeWorkspaceRules(raw) {
+    if (!Array.isArray(raw)) return [];
+    const validLayouts = /* @__PURE__ */ new Set(["max", "vertical", "horizontal", "grid"]);
+    const validPresets = /* @__PURE__ */ new Set(["full", "half", "third", "middle", "3col"]);
+    const out = [];
+    for (let i = 0; i < raw.length; i++) {
+      const r = raw[i];
+      if (!r || typeof r !== "object" || typeof r.target !== "string" || !r.target.trim() || !r.actions || typeof r.actions !== "object") {
+        continue;
+      }
+      const actions = {};
+      if (typeof r.actions.layout === "string" && validLayouts.has(r.actions.layout)) {
+        actions.layout = r.actions.layout;
+      }
+      if (typeof r.actions.preset === "string" && validPresets.has(r.actions.preset)) {
+        actions.preset = r.actions.preset;
+      }
+      if (typeof r.actions.ratio === "number" && !isNaN(r.actions.ratio)) {
+        actions.ratio = Math.min(90, Math.max(10, Math.round(r.actions.ratio)));
+      }
+      if (typeof r.actions.floating === "boolean") {
+        actions.floating = r.actions.floating;
+      }
+      if (Object.keys(actions).length === 0) continue;
+      out.push({
+        id: typeof r.id === "string" && r.id ? r.id : `WR_loaded_${i + 1}`,
+        target: r.target.trim(),
+        actions
+      });
+    }
+    return out;
+  }
   function saveUserPrefs() {
     if (typeof Storage === "undefined") return;
     const payload = {
@@ -1534,6 +1568,11 @@
       windowRules: STATE.windowRules.map((r) => ({
         id: r.id,
         match: { ...r.match },
+        actions: { ...r.actions }
+      })),
+      workspaceRules: STATE.workspaceRules.map((r) => ({
+        id: r.id,
+        target: r.target,
         actions: { ...r.actions }
       })),
       rulesAutoApply: STATE.rulesAutoApply,
@@ -1571,6 +1610,7 @@
       }
       STATE.windowKeybinds = sanitizeWindowKeybinds(stored.windowKeybinds);
       STATE.windowRules = sanitizeWindowRules(stored.windowRules);
+      STATE.workspaceRules = sanitizeWorkspaceRules(stored.workspaceRules);
       if (typeof stored.rulesAutoApply === "boolean") {
         STATE.rulesAutoApply = stored.rulesAutoApply;
       }
@@ -1597,8 +1637,10 @@
     setMetaModifiers(DEFAULT_META, DEFAULT_ALTMETA);
     STATE.windowKeybinds = [];
     STATE.windowRules = [];
+    STATE.workspaceRules = [];
     STATE.rulesAutoApply = true;
     STATE.ruleAppliedSnapshots = {};
+    STATE.wsRuleAppliedSnapshots = {};
     STATE.keyOverrides = [];
     STATE.commandHistory = [];
     STATE.hudVisible = true;
@@ -2294,6 +2336,9 @@
       floating: false
     };
     ss.workspaces.push(ws);
+    if (STATE.rulesAutoApply && STATE.workspaceRules.length > 0) {
+      applyWorkspaceRulesForWorkspace(scr, ws);
+    }
     switchToWorkspace(newIdx);
     notifyToast(`Created workspace ${num}: ${ws.name}`, 1.3);
     return ws;
@@ -2976,6 +3021,9 @@
     return { ok: true, match, actions, defaultedToCurrentClass };
   }
   function executeRuleCommand(rawArgs, curInfo) {
+    if (isWorkspaceRuleInput(rawArgs)) {
+      return executeWorkspaceRuleCommand(rawArgs);
+    }
     const parsed = parseRuleArgs(rawArgs, curInfo);
     if (!parsed.ok) {
       return { ok: false, message: parsed.error || "Invalid rule syntax" };
@@ -3146,6 +3194,21 @@
     return Array.from(out).sort((a, b) => a - b);
   }
   function executeUnruleCommand(rawArgs, curInfo) {
+    const trimmedLow = rawArgs.trim().toLowerCase();
+    if (trimmedLow === "clear" || trimmedLow === "all") {
+      const winCount = STATE.windowRules.length;
+      const wsCount = STATE.workspaceRules.length;
+      STATE.windowRules = [];
+      STATE.workspaceRules = [];
+      saveUserPrefs();
+      return {
+        ok: true,
+        message: `Cleared all rules (${winCount} window, ${wsCount} workspace)`
+      };
+    }
+    if (isWorkspaceUnruleInput(rawArgs)) {
+      return executeWorkspaceUnruleCommand(rawArgs);
+    }
     const parsed = parseUnruleArgs(rawArgs, curInfo);
     if (!parsed.ok) {
       return { ok: false, message: parsed.error || "Invalid unrule syntax" };
@@ -3538,12 +3601,28 @@
     return { ok: true, rules: idxs.map((i) => STATE.windowRules[i]) };
   }
   function applyRulesToOpenWindows(filterArg, curInfo) {
+    const trimmed = (filterArg || "").trim();
+    if (trimmed && isWorkspaceUnruleInput(trimmed)) {
+      return applyWorkspaceRulesFiltered(trimmed);
+    }
+    if (STATE.windowRules.length === 0 && STATE.workspaceRules.length === 0) {
+      return { ok: false, message: "No window or workspace rules defined" };
+    }
+    let wsAppliedCount = 0;
+    if (!trimmed && STATE.workspaceRules.length > 0) {
+      wsAppliedCount = applyAllWorkspaceRulesAcrossScreens();
+    }
     if (STATE.windowRules.length === 0) {
-      return { ok: false, message: "No window rules defined" };
+      return {
+        ok: true,
+        message: wsAppliedCount > 0 ? `Applied workspace rules to ${wsAppliedCount} workspace${wsAppliedCount === 1 ? "" : "s"}` : "No workspaces matched the workspace rules"
+      };
     }
     const sel = selectRulesByFilter(filterArg, curInfo);
     if (!sel.ok) return { ok: false, message: sel.error || "Invalid filter" };
-    if (sel.rules.length === 0) return { ok: false, message: "No matching rules to apply" };
+    if (sel.rules.length === 0 && wsAppliedCount === 0) {
+      return { ok: false, message: "No matching rules to apply" };
+    }
     const affectedScreens = /* @__PURE__ */ new Set();
     let appliedCount = 0;
     const firedRules = [];
@@ -3580,11 +3659,21 @@
     }
     return {
       ok: true,
-      message: appliedCount > 0 ? `Applied rules to ${appliedCount} open window${appliedCount === 1 ? "" : "s"}` : "No open windows matched the selected rule(s)"
+      message: appliedCount > 0 || wsAppliedCount > 0 ? [
+        appliedCount > 0 ? `${appliedCount} window${appliedCount === 1 ? "" : "s"}` : "",
+        wsAppliedCount > 0 ? `${wsAppliedCount} workspace${wsAppliedCount === 1 ? "" : "s"}` : ""
+      ].filter(Boolean).join(" + ").replace(/^/, "Applied rules to ") : "No open windows matched the selected rule(s)"
     };
   }
   function unapplyRulesFromOpenWindows(filterArg, curInfo) {
     const trimmed = (filterArg || "").trim();
+    if (trimmed && isWorkspaceUnruleInput(trimmed)) {
+      return unapplyWorkspaceRulesFiltered(trimmed);
+    }
+    let wsRevertedCount = 0;
+    if (!trimmed) {
+      wsRevertedCount = unapplyAllWorkspaceRulesAcrossScreens();
+    }
     let filterRules = null;
     if (trimmed) {
       const sel = selectRulesByFilter(trimmed, curInfo);
@@ -3663,7 +3752,610 @@
     }
     return {
       ok: true,
-      message: revertedCount > 0 ? `Unapplied rules from ${revertedCount} window${revertedCount === 1 ? "" : "s"}` : "No open windows had applied rules to revert"
+      message: revertedCount > 0 || wsRevertedCount > 0 ? [
+        revertedCount > 0 ? `${revertedCount} window${revertedCount === 1 ? "" : "s"}` : "",
+        wsRevertedCount > 0 ? `${wsRevertedCount} workspace${wsRevertedCount === 1 ? "" : "s"}` : ""
+      ].filter(Boolean).join(" + ").replace(/^/, "Unapplied rules from ") : "No open windows or workspaces had applied rules to revert"
+    };
+  }
+  var ALL_WS_RULE_ACTION_KEYS = [
+    "preset",
+    "layout",
+    "ratio",
+    "floating"
+  ];
+  var WS_ACTION_ALIASES = {
+    preset: "preset",
+    split: "preset",
+    layout: "layout",
+    ratio: "ratio",
+    floating: "floating",
+    float: "floating",
+    "ws-float": "floating",
+    wsfloat: "floating"
+  };
+  var VALID_LAYOUT_MAP = {
+    v: "vertical",
+    vertical: "vertical",
+    h: "horizontal",
+    horizontal: "horizontal",
+    m: "max",
+    max: "max",
+    g: "grid",
+    grid: "grid"
+  };
+  var VALID_PRESETS = /* @__PURE__ */ new Set(["full", "half", "third", "middle", "3col"]);
+  function getCurrentWorkspaceRuleInfo() {
+    const scr = currentScreen();
+    const ss = getScreenState(scr);
+    if (!scr || !ss) {
+      return { target: "1", label: "WS 1", layout: "vertical", frameCount: 1, isFloating: false };
+    }
+    if (ss.scratchpad.visible && ss.scratchpad.focused) {
+      const frames2 = getLeafFrames(ss.scratchpad.root);
+      const af2 = findFrameById(ss.scratchpad.root, ss.scratchpad.activeFrameId) || frames2[0];
+      return {
+        target: "sp",
+        label: "Scratchpad",
+        layout: af2 && af2.layout || "vertical",
+        frameCount: frames2.length,
+        isFloating: Boolean(ss.scratchpad.floating)
+      };
+    }
+    const ws = getActiveWorkspace(ss);
+    const frames = getLeafFrames(ws.root);
+    const af = findFrameById(ws.root, ws.activeFrameId) || frames[0];
+    return {
+      target: String(ws.index + 1),
+      label: ws.name,
+      layout: af && af.layout || "vertical",
+      frameCount: frames.length,
+      isFloating: Boolean(ws.floating)
+    };
+  }
+  function normalizeWsTarget(raw) {
+    const t = raw.trim().toLowerCase();
+    if (t === "all" || t === "*") return "*";
+    if (t === "sp" || t === "scratchpad") return "sp";
+    return raw.trim();
+  }
+  function formatWorkspaceRuleActions(actions) {
+    const parts = [];
+    if (actions.preset !== void 0) parts.push(`preset=${actions.preset}`);
+    if (actions.layout !== void 0) parts.push(`layout=${actions.layout}`);
+    if (actions.ratio !== void 0) parts.push(`ratio=${actions.ratio}`);
+    if (actions.floating !== void 0) parts.push(`floating=${actions.floating ? "on" : "off"}`);
+    return parts.join(" ");
+  }
+  function formatWorkspaceRuleSummary(rule) {
+    return `ws=${quoteIfNeeded(rule.target)}  →  ${formatWorkspaceRuleActions(rule.actions)}`;
+  }
+  function isWorkspaceRuleInput(rawArgs) {
+    const tokens = tokenizeRuleArgs(rawArgs);
+    if (tokens.length === 0) return false;
+    let hasWindowMatcher = false;
+    let hasWsSignal = false;
+    for (const tok of tokens) {
+      const low = tok.toLowerCase();
+      const eq = low.indexOf("=");
+      const k = eq > 0 ? low.slice(0, eq) : low;
+      if (k === "class" || k === "app" || k === "bundle_id" || k === "bundle" || k === "title" || k.includes("/")) {
+        hasWindowMatcher = true;
+      }
+      if (k === "ws" || k === "workspace" || k === "preset" || k === "split" || k === "layout" || k === "ratio" || k === "ws-float" || k === "wsfloat" || eq < 0 && (low === "sp" || low === "scratchpad")) {
+        hasWsSignal = true;
+      }
+    }
+    return hasWsSignal && !hasWindowMatcher;
+  }
+  function isWorkspaceUnruleInput(rawArgs) {
+    const tokens = tokenizeRuleArgs(rawArgs);
+    if (tokens.length === 0) return false;
+    let hasWindowMatcher = false;
+    let hasWsTarget = false;
+    for (const tok of tokens) {
+      const low = tok.toLowerCase();
+      const eq = low.indexOf("=");
+      const k = eq > 0 ? low.slice(0, eq) : low;
+      if (k === "class" || k === "app" || k === "bundle_id" || k === "bundle" || k === "title" || k.includes("/")) {
+        hasWindowMatcher = true;
+      }
+      if (/^w\d+$/i.test(low) || k === "ws" || k === "workspace" || k === "preset" || k === "split" || k === "layout" || k === "ratio" || k === "ws-float" || k === "wsfloat" || eq < 0 && (low === "sp" || low === "scratchpad")) {
+        hasWsTarget = true;
+      }
+    }
+    return hasWsTarget && !hasWindowMatcher;
+  }
+  function parseWorkspaceRuleArgs(rawArgs) {
+    const curWs = getCurrentWorkspaceRuleInfo();
+    const tokens = tokenizeRuleArgs(rawArgs);
+    let target = "";
+    const actions = {};
+    for (const tok of tokens) {
+      const low = tok.toLowerCase();
+      const eqIdx = tok.indexOf("=");
+      if (eqIdx > 0) {
+        const kRaw = tok.slice(0, eqIdx).trim().toLowerCase();
+        const vRaw = tok.slice(eqIdx + 1).trim();
+        if (!vRaw) {
+          return { ok: false, target, actions, error: `Missing value for "${kRaw}="` };
+        }
+        if (kRaw === "ws" || kRaw === "workspace" || kRaw === "tag") {
+          target = normalizeWsTarget(vRaw);
+          continue;
+        }
+        const actKey = WS_ACTION_ALIASES[kRaw];
+        if (!actKey) {
+          return { ok: false, target, actions, error: `Unknown workspace rule key "${kRaw}"` };
+        }
+        if (actKey === "layout") {
+          const mapped = VALID_LAYOUT_MAP[vRaw.toLowerCase()];
+          if (!mapped) {
+            return { ok: false, target, actions, error: `Invalid layout "${vRaw}" (vertical|horizontal|max|grid)` };
+          }
+          actions.layout = mapped;
+        } else if (actKey === "preset") {
+          const pv = vRaw.toLowerCase();
+          if (!VALID_PRESETS.has(pv)) {
+            return { ok: false, target, actions, error: `Invalid preset "${vRaw}" (full|half|third|middle|3col)` };
+          }
+          actions.preset = pv;
+        } else if (actKey === "ratio") {
+          const n = parseInt(vRaw.replace(/%$/, ""), 10);
+          if (isNaN(n) || n < 10 || n > 90) {
+            return { ok: false, target, actions, error: `Invalid ratio "${vRaw}" (use 10..90)` };
+          }
+          actions.ratio = n;
+        } else if (actKey === "floating") {
+          const b = parseBoolVal(vRaw);
+          if (b === null) {
+            return { ok: false, target, actions, error: `Invalid boolean for ${kRaw}="${vRaw}" (use on/off)` };
+          }
+          actions.floating = b;
+        }
+        continue;
+      }
+      if (low === "ws" || low === "workspace") {
+        target = curWs.target;
+        continue;
+      }
+      if (low === "sp" || low === "scratchpad") {
+        target = "sp";
+        continue;
+      }
+      if (low === "floating" || low === "float" || low === "ws-float" || low === "wsfloat") {
+        actions.floating = true;
+        continue;
+      }
+      return {
+        ok: false,
+        target,
+        actions,
+        error: `Unknown workspace rule token "${tok}" (use ws[=<#|sp|*>], preset=, layout=, ratio=, floating=on|off)`
+      };
+    }
+    if (!target) {
+      target = curWs.target;
+    }
+    if (Object.keys(actions).length === 0) {
+      return {
+        ok: false,
+        target,
+        actions,
+        error: "Specify at least one workspace attribute (preset=, layout=, ratio=, floating=on|off)"
+      };
+    }
+    return { ok: true, target, actions };
+  }
+  function executeWorkspaceRuleCommand(rawArgs) {
+    const parsed = parseWorkspaceRuleArgs(rawArgs);
+    if (!parsed.ok) {
+      return { ok: false, message: parsed.error || "Invalid workspace rule" };
+    }
+    const normTarget = parsed.target.toLowerCase();
+    const existingIdx = STATE.workspaceRules.findIndex((r) => r.target.toLowerCase() === normTarget);
+    if (existingIdx >= 0) {
+      const existing = STATE.workspaceRules[existingIdx];
+      existing.actions = { ...existing.actions, ...parsed.actions };
+      saveUserPrefs();
+      return {
+        ok: true,
+        message: `Updated workspace rule W${existingIdx + 1}: ${formatWorkspaceRuleSummary(existing)}`
+      };
+    }
+    const newRule = {
+      id: `WR${Date.now().toString(36)}_${ruleIdCounter++}`,
+      target: parsed.target,
+      actions: parsed.actions
+    };
+    STATE.workspaceRules.push(newRule);
+    saveUserPrefs();
+    return {
+      ok: true,
+      message: `Added workspace rule W${STATE.workspaceRules.length}: ${formatWorkspaceRuleSummary(newRule)}`
+    };
+  }
+  function parseWorkspaceUnruleArgs(rawArgs) {
+    const curWs = getCurrentWorkspaceRuleInfo();
+    const tokens = tokenizeRuleArgs(rawArgs);
+    const ruleIndices = [];
+    let target = null;
+    const attrKeys = [];
+    let clearFlag = false;
+    for (const tok of tokens) {
+      const low = tok.toLowerCase();
+      if (low === "clear" || low === "all") {
+        clearFlag = true;
+        continue;
+      }
+      const wNum = low.match(/^w(\d+)$/);
+      if (wNum) {
+        ruleIndices.push(parseInt(wNum[1], 10));
+        continue;
+      }
+      const eqIdx = tok.indexOf("=");
+      if (eqIdx > 0) {
+        const k = tok.slice(0, eqIdx).trim().toLowerCase();
+        const v = tok.slice(eqIdx + 1).trim();
+        if ((k === "ws" || k === "workspace" || k === "tag") && v) {
+          target = normalizeWsTarget(v);
+          continue;
+        }
+        const ak2 = WS_ACTION_ALIASES[k];
+        if (ak2) {
+          if (!attrKeys.includes(ak2)) attrKeys.push(ak2);
+          continue;
+        }
+        return { ok: false, clearAllWs: false, clearRule: false, ruleIndices, target, attrKeys, error: `Unknown token "${tok}"` };
+      }
+      if (low === "ws" || low === "workspace") {
+        target = curWs.target;
+        continue;
+      }
+      if (low === "sp" || low === "scratchpad") {
+        target = "sp";
+        continue;
+      }
+      const ak = WS_ACTION_ALIASES[low];
+      if (ak) {
+        if (!attrKeys.includes(ak)) attrKeys.push(ak);
+        continue;
+      }
+      return { ok: false, clearAllWs: false, clearRule: false, ruleIndices, target, attrKeys, error: `Unknown token "${tok}"` };
+    }
+    if (ruleIndices.length === 0 && !target) {
+      if (clearFlag) {
+        return { ok: true, clearAllWs: true, clearRule: true, ruleIndices, target, attrKeys };
+      }
+      return {
+        ok: false,
+        clearAllWs: false,
+        clearRule: false,
+        ruleIndices,
+        target,
+        attrKeys,
+        error: "Specify w#, ws, or ws=<#> (e.g. unrule w1 layout, unrule ws=2 clear)"
+      };
+    }
+    return {
+      ok: true,
+      clearAllWs: false,
+      clearRule: clearFlag || attrKeys.length === 0,
+      ruleIndices,
+      target,
+      attrKeys
+    };
+  }
+  function resolveTargetWorkspaceRuleIndices(ruleIndices, target) {
+    const out = /* @__PURE__ */ new Set();
+    for (const num of ruleIndices) {
+      if (num >= 1 && num <= STATE.workspaceRules.length) out.add(num - 1);
+    }
+    if (target) {
+      const tLow = target.toLowerCase();
+      STATE.workspaceRules.forEach((r, idx) => {
+        if (r.target.toLowerCase() === tLow) out.add(idx);
+      });
+    }
+    return Array.from(out).sort((a, b) => a - b);
+  }
+  function executeWorkspaceUnruleCommand(rawArgs) {
+    const parsed = parseWorkspaceUnruleArgs(rawArgs);
+    if (!parsed.ok) return { ok: false, message: parsed.error || "Invalid workspace unrule syntax" };
+    if (parsed.clearAllWs) {
+      const c = STATE.workspaceRules.length;
+      STATE.workspaceRules = [];
+      saveUserPrefs();
+      return { ok: true, message: `Cleared all ${c} workspace rule${c === 1 ? "" : "s"}` };
+    }
+    const targetIdxs = resolveTargetWorkspaceRuleIndices(parsed.ruleIndices, parsed.target);
+    if (targetIdxs.length === 0) return { ok: false, message: "No matching workspace rule found" };
+    if (parsed.clearRule) {
+      const del = new Set(targetIdxs);
+      STATE.workspaceRules = STATE.workspaceRules.filter((_, idx) => !del.has(idx));
+      saveUserPrefs();
+      return { ok: true, message: `Removed ${targetIdxs.length} workspace rule${targetIdxs.length === 1 ? "" : "s"}` };
+    }
+    let removedAttrs = 0;
+    let removedRules = 0;
+    const toDelete = /* @__PURE__ */ new Set();
+    for (const idx of targetIdxs) {
+      const r = STATE.workspaceRules[idx];
+      for (const k of parsed.attrKeys) {
+        if (r.actions[k] !== void 0) {
+          delete r.actions[k];
+          removedAttrs++;
+        }
+      }
+      if (Object.keys(r.actions).length === 0) {
+        toDelete.add(idx);
+        removedRules++;
+      }
+    }
+    if (toDelete.size > 0) {
+      STATE.workspaceRules = STATE.workspaceRules.filter((_, idx) => !toDelete.has(idx));
+    }
+    if (removedAttrs === 0) {
+      return { ok: false, message: `Matched workspace rule(s) did not have: ${parsed.attrKeys.join(", ")}` };
+    }
+    saveUserPrefs();
+    return {
+      ok: true,
+      message: removedRules > 0 ? `Removed ${parsed.attrKeys.join(", ")} (deleted ${removedRules} empty workspace rule${removedRules === 1 ? "" : "s"})` : `Removed ${parsed.attrKeys.join(", ")} from ${targetIdxs.length} workspace rule${targetIdxs.length === 1 ? "" : "s"}`
+    };
+  }
+  function buildPresetTree(preset, prefix, defaultLayout) {
+    const mkFrame = () => {
+      const f = createFrameNode(prefix);
+      if (defaultLayout) f.layout = defaultLayout;
+      return f;
+    };
+    if (preset === "full") {
+      return mkFrame();
+    }
+    if (preset === "half") {
+      return {
+        id: nextNodeId("S"),
+        type: "split",
+        dir: "v",
+        ratio: 0.5,
+        first: mkFrame(),
+        second: mkFrame()
+      };
+    }
+    if (preset === "third") {
+      return {
+        id: nextNodeId("S"),
+        type: "split",
+        dir: "v",
+        ratio: 0.25,
+        first: mkFrame(),
+        second: mkFrame()
+      };
+    }
+    if (preset === "middle") {
+      return {
+        id: nextNodeId("S"),
+        type: "split",
+        dir: "v",
+        ratio: 0.2,
+        first: mkFrame(),
+        second: {
+          id: nextNodeId("S"),
+          type: "split",
+          dir: "v",
+          ratio: 0.75,
+          first: mkFrame(),
+          second: mkFrame()
+        }
+      };
+    }
+    return {
+      id: nextNodeId("S"),
+      type: "split",
+      dir: "v",
+      ratio: 0.33,
+      first: mkFrame(),
+      second: {
+        id: nextNodeId("S"),
+        type: "split",
+        dir: "v",
+        ratio: 0.5,
+        first: mkFrame(),
+        second: mkFrame()
+      }
+    };
+  }
+  function doesWsRuleMatchWorkspace(rule, ws) {
+    const t = rule.target.toLowerCase();
+    if (t === "*") return true;
+    if (t === "sp" || t === "scratchpad") return false;
+    if (/^\d+$/.test(t)) return parseInt(t, 10) - 1 === ws.index;
+    return ws.name.toLowerCase() === t || ws.name.toLowerCase().includes(t);
+  }
+  function mergeWsActions(rules) {
+    const combined = {};
+    for (const r of rules) {
+      if (r.target === "*") Object.assign(combined, r.actions);
+    }
+    for (const r of rules) {
+      if (r.target !== "*") Object.assign(combined, r.actions);
+    }
+    return combined;
+  }
+  function applyActionsToContainer(container, snapKey, prefix, actions) {
+    if (!STATE.wsRuleAppliedSnapshots[snapKey]) {
+      const frameLayouts = {};
+      for (const f of getLeafFrames(container.root)) {
+        frameLayouts[f.id] = f.layout;
+      }
+      STATE.wsRuleAppliedSnapshots[snapKey] = {
+        wasFloating: Boolean(container.floating),
+        frameLayouts,
+        rootRatio: container.root.type === "split" ? container.root.ratio : null
+      };
+    }
+    if (actions.preset) {
+      const existingHashes = [];
+      for (const f of getLeafFrames(container.root)) {
+        for (const h of f.tabs) {
+          if (!existingHashes.includes(h)) existingHashes.push(h);
+        }
+      }
+      const newRoot = buildPresetTree(actions.preset, prefix, actions.layout);
+      const leaves = getLeafFrames(newRoot);
+      if (leaves.length > 0) {
+        existingHashes.forEach((h, idx) => {
+          const dest = leaves[Math.min(idx, leaves.length - 1)];
+          dest.tabs.push(h);
+          if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+        });
+        for (const l of leaves) normalizeFrameTabsAndScroll(l);
+        container.activeFrameId = leaves[0].id;
+      }
+      container.root = newRoot;
+      container.zoomed = false;
+    }
+    if (actions.layout) {
+      for (const f of getLeafFrames(container.root)) {
+        f.layout = actions.layout;
+        for (const h of f.tabs) {
+          if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+        }
+      }
+    }
+    if (actions.ratio !== void 0 && container.root.type === "split") {
+      container.root.ratio = Math.min(0.9, Math.max(0.1, actions.ratio / 100));
+      for (const f of getLeafFrames(container.root)) {
+        for (const h of f.tabs) {
+          if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+        }
+      }
+    }
+    if (actions.floating !== void 0) {
+      container.floating = actions.floating;
+      for (const f of getLeafFrames(container.root)) {
+        for (const h of f.tabs) {
+          if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+        }
+      }
+    }
+  }
+  function applyWorkspaceRulesForWorkspace(scr, ws) {
+    if (STATE.workspaceRules.length === 0) return false;
+    const matched = STATE.workspaceRules.filter((r) => doesWsRuleMatchWorkspace(r, ws));
+    if (matched.length === 0) return false;
+    const ss = getScreenState(scr);
+    if (!ss) return false;
+    const combined = mergeWsActions(matched);
+    applyActionsToContainer(ws, `${ss.screenId}:ws:${ws.index}`, "F", combined);
+    return true;
+  }
+  function applyWorkspaceRulesForScratchpad(scr) {
+    if (STATE.workspaceRules.length === 0) return false;
+    const matched = STATE.workspaceRules.filter((r) => r.target.toLowerCase() === "sp");
+    if (matched.length === 0) return false;
+    const ss = getScreenState(scr);
+    if (!ss) return false;
+    const combined = mergeWsActions(matched);
+    applyActionsToContainer(ss.scratchpad, `${ss.screenId}:sp`, "SP", combined);
+    return true;
+  }
+  function applyAllWorkspaceRulesAcrossScreens(filterRules) {
+    const rules = filterRules || STATE.workspaceRules;
+    if (rules.length === 0) return 0;
+    let count = 0;
+    for (const scr of Screen.all()) {
+      const ss = getScreenState(scr);
+      if (!ss) continue;
+      let screenChanged = false;
+      for (const ws of ss.workspaces) {
+        const matched = rules.filter((r) => doesWsRuleMatchWorkspace(r, ws));
+        if (matched.length > 0) {
+          applyActionsToContainer(ws, `${ss.screenId}:ws:${ws.index}`, "F", mergeWsActions(matched));
+          count++;
+          screenChanged = true;
+        }
+      }
+      const spMatched = rules.filter((r) => r.target.toLowerCase() === "sp");
+      if (spMatched.length > 0) {
+        applyActionsToContainer(ss.scratchpad, `${ss.screenId}:sp`, "SP", mergeWsActions(spMatched));
+        count++;
+        screenChanged = true;
+      }
+      if (screenChanged) {
+        applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: false });
+      }
+    }
+    return count;
+  }
+  function applyWorkspaceRulesFiltered(filterArg) {
+    const parsed = parseWorkspaceUnruleArgs(filterArg);
+    if (!parsed.ok) return { ok: false, message: parsed.error || "Invalid workspace filter" };
+    const idxs = resolveTargetWorkspaceRuleIndices(parsed.ruleIndices, parsed.target);
+    if (idxs.length === 0) return { ok: false, message: "No matching workspace rule to apply" };
+    const selected = idxs.map((i) => STATE.workspaceRules[i]);
+    const count = applyAllWorkspaceRulesAcrossScreens(selected);
+    return {
+      ok: true,
+      message: count > 0 ? `Applied workspace rules to ${count} workspace${count === 1 ? "" : "s"}` : "No workspaces matched"
+    };
+  }
+  function unapplyAllWorkspaceRulesAcrossScreens(filterRules) {
+    let count = 0;
+    for (const scr of Screen.all()) {
+      const ss = getScreenState(scr);
+      if (!ss) continue;
+      let screenChanged = false;
+      for (const ws of ss.workspaces) {
+        const key = `${ss.screenId}:ws:${ws.index}`;
+        const snap = STATE.wsRuleAppliedSnapshots[key];
+        if (!snap) continue;
+        if (filterRules && !filterRules.some((r) => doesWsRuleMatchWorkspace(r, ws))) continue;
+        ws.floating = snap.wasFloating;
+        for (const f of getLeafFrames(ws.root)) {
+          if (snap.frameLayouts[f.id] !== void 0) f.layout = snap.frameLayouts[f.id];
+          for (const h of f.tabs) {
+            if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+          }
+        }
+        if (snap.rootRatio !== null && ws.root.type === "split") {
+          ws.root.ratio = snap.rootRatio;
+        }
+        delete STATE.wsRuleAppliedSnapshots[key];
+        count++;
+        screenChanged = true;
+      }
+      const spKey = `${ss.screenId}:sp`;
+      const spSnap = STATE.wsRuleAppliedSnapshots[spKey];
+      if (spSnap && (!filterRules || filterRules.some((r) => r.target.toLowerCase() === "sp"))) {
+        ss.scratchpad.floating = spSnap.wasFloating;
+        for (const f of getLeafFrames(ss.scratchpad.root)) {
+          if (spSnap.frameLayouts[f.id] !== void 0) f.layout = spSnap.frameLayouts[f.id];
+        }
+        if (spSnap.rootRatio !== null && ss.scratchpad.root.type === "split") {
+          ss.scratchpad.root.ratio = spSnap.rootRatio;
+        }
+        delete STATE.wsRuleAppliedSnapshots[spKey];
+        count++;
+        screenChanged = true;
+      }
+      if (screenChanged) {
+        applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: false });
+      }
+    }
+    return count;
+  }
+  function unapplyWorkspaceRulesFiltered(filterArg) {
+    const parsed = parseWorkspaceUnruleArgs(filterArg);
+    if (!parsed.ok) return { ok: false, message: parsed.error || "Invalid workspace filter" };
+    const idxs = resolveTargetWorkspaceRuleIndices(parsed.ruleIndices, parsed.target);
+    if (idxs.length === 0) return { ok: false, message: "No matching workspace rule to unapply" };
+    const selected = idxs.map((i) => STATE.workspaceRules[i]);
+    const count = unapplyAllWorkspaceRulesAcrossScreens(selected);
+    return {
+      ok: true,
+      message: count > 0 ? `Unapplied workspace rules from ${count} workspace${count === 1 ? "" : "s"}` : "No workspaces had applied rules to revert"
     };
   }
   function setRulesAutoApply(mode) {
@@ -4644,6 +5336,9 @@
       firstFrame.tabScrollOffset = 0;
       normalizeFrameTabsAndScroll(firstFrame);
       ws.activeFrameId = firstFrame.id;
+    }
+    if (STATE.rulesAutoApply && STATE.workspaceRules.length > 0) {
+      applyAllWorkspaceRulesAcrossScreens();
     }
     const tApply0 = Date.now();
     for (const scr of allScreens) {
@@ -11683,7 +12378,44 @@
       if (eqIdx > 0) {
         const k = partial.slice(0, eqIdx).toLowerCase();
         const vPart = partial.slice(eqIdx + 1).toLowerCase();
-        if (k === "tag" || k === "ws" || k === "workspace") {
+        if (k === "ws" || k === "workspace") {
+          const scr = currentScreen();
+          const ss = getScreenState(scr);
+          const wsOpts = ["*", "sp"];
+          if (ss) {
+            for (const ws of ss.workspaces) {
+              wsOpts.push(String(ws.index + 1));
+              if (ws.name && ws.name !== `WS ${ws.index + 1}`) {
+                wsOpts.push(quoteVal(ws.name));
+              }
+            }
+          } else {
+            for (let i = 1; i <= 10; i++) wsOpts.push(String(i));
+          }
+          for (const o of wsOpts) {
+            if (o.toLowerCase().startsWith(vPart)) push(`${prefixStr}${partial.slice(0, eqIdx + 1)}${o} `);
+          }
+          return candidates;
+        }
+        if (k === "preset" || k === "split") {
+          for (const o of ["full", "half", "third", "middle", "3col"]) {
+            if (o.startsWith(vPart)) push(`${prefixStr}${partial.slice(0, eqIdx + 1)}${o} `);
+          }
+          return candidates;
+        }
+        if (k === "layout") {
+          for (const o of ["vertical", "horizontal", "max", "grid"]) {
+            if (o.startsWith(vPart)) push(`${prefixStr}${partial.slice(0, eqIdx + 1)}${o} `);
+          }
+          return candidates;
+        }
+        if (k === "ratio") {
+          for (const o of ["50", "67", "33", "60", "40"]) {
+            if (o.startsWith(vPart)) push(`${prefixStr}${partial.slice(0, eqIdx + 1)}${o} `);
+          }
+          return candidates;
+        }
+        if (k === "tag") {
           const scr = currentScreen();
           const ss = getScreenState(scr);
           const wsOpts = [];
@@ -11758,9 +12490,35 @@
         }
         return candidates;
       }
+      const isWsDraft = isWorkspaceRuleInput(earlierArgs.join(" "));
+      if (isWsDraft) {
+        const wsAttrs = [
+          { key: "preset", text: "preset=" },
+          { key: "layout", text: "layout=" },
+          { key: "ratio", text: "ratio=" },
+          { key: "floating", text: "floating=on " },
+          { key: "floating", text: "floating=off " },
+          { key: "floating", text: "ws-float=on " },
+          { key: "floating", text: "ws-float=off " }
+        ];
+        for (const a of wsAttrs) {
+          if (usedKeys.has(a.key)) continue;
+          if (a.text.toLowerCase().startsWith(partialLow)) push(`${prefixStr}${a.text}`);
+        }
+        return candidates;
+      }
       const matcherSuggestions = [];
       if (!hasMatcher || partialLow.length > 0) {
-        matcherSuggestions.push("class ", "class/title ", "title ", "bundle_id ", "bundle_id/title ");
+        matcherSuggestions.push(
+          "class ",
+          "class/title ",
+          "title ",
+          "bundle_id ",
+          "bundle_id/title ",
+          "ws ",
+          "ws=",
+          "sp "
+        );
         if (info.appName) matcherSuggestions.push(`class=${quoteVal(info.appName)} `);
         if (info.bundleId) matcherSuggestions.push(`bundle_id=${quoteVal(info.bundleId)} `);
         if (info.title) matcherSuggestions.push(`title=${quoteVal(info.title)} `);
@@ -11809,6 +12567,28 @@
     }
     if (cmd === "unrule") {
       const earlierText = earlierArgs.join(" ");
+      if (earlierText && isWorkspaceUnruleInput(earlierText)) {
+        const parsedWs = parseWorkspaceUnruleArgs(earlierText);
+        const wsIdxs = resolveTargetWorkspaceRuleIndices(parsedWs.ruleIndices, parsedWs.target);
+        const presentWsAttrs = /* @__PURE__ */ new Set();
+        for (const idx of wsIdxs) {
+          const r = STATE.workspaceRules[idx];
+          if (!r) continue;
+          for (const k of ALL_WS_RULE_ACTION_KEYS) {
+            if (r.actions[k] !== void 0 && !earlierLow.includes(k)) presentWsAttrs.add(k);
+          }
+        }
+        for (const k of presentWsAttrs) {
+          if (k.startsWith(partialLow)) push(`${prefixStr}${k} `);
+        }
+        if ("clear".startsWith(partialLow)) push(`${prefixStr}clear`);
+        for (const k of ALL_WS_RULE_ACTION_KEYS) {
+          if (!presentWsAttrs.has(k) && !earlierLow.includes(k) && k.startsWith(partialLow)) {
+            push(`${prefixStr}${k} `);
+          }
+        }
+        return candidates;
+      }
       const parsedEarlier = earlierText ? parseUnruleArgs(earlierText, info) : null;
       const hasTarget = Boolean(
         parsedEarlier && (parsedEarlier.ruleIndices.length > 0 || parsedEarlier.match.class || parsedEarlier.match.bundleId || parsedEarlier.match.title)
@@ -11838,10 +12618,24 @@
         }
         return candidates;
       }
-      const unruleTargets = ["clear", "class ", "class/title ", "title ", "bundle_id ", "bundle_id/title "];
+      const unruleTargets = [
+        "clear",
+        "class ",
+        "class/title ",
+        "title ",
+        "bundle_id ",
+        "bundle_id/title ",
+        "ws ",
+        "ws=",
+        "sp "
+      ];
       STATE.windowRules.forEach((r, idx) => {
         unruleTargets.push(`${idx + 1} `);
         unruleTargets.push(`${formatRuleMatch(r.match)} `);
+      });
+      STATE.workspaceRules.forEach((r, idx) => {
+        unruleTargets.push(`w${idx + 1} `);
+        unruleTargets.push(`ws=${r.target} `);
       });
       for (const k of ALL_RULE_ACTION_KEYS) unruleTargets.push(`${RULE_ACTION_CLI_NAMES[k]} `);
       for (const t of unruleTargets) {
@@ -11850,10 +12644,14 @@
       return candidates;
     }
     if (cmd === "apply" || cmd === "unapply") {
-      const targets = ["class", "class/title", "title", "bundle_id"];
+      const targets = ["class", "class/title", "title", "bundle_id", "ws", "sp"];
       STATE.windowRules.forEach((r, idx) => {
         targets.push(String(idx + 1));
         targets.push(formatRuleMatch(r.match));
+      });
+      STATE.workspaceRules.forEach((r, idx) => {
+        targets.push(`w${idx + 1}`);
+        targets.push(`ws=${r.target}`);
       });
       for (const t of targets) {
         if (t.toLowerCase().startsWith(partialLow)) push(`${prefixStr}${t}`);
@@ -12259,30 +13057,57 @@
     } else {
       lines.push("  (No active window focused)");
     }
+    const curWsInfo = getCurrentWorkspaceRuleInfo();
+    lines.push(
+      `  workspace : ${curWsInfo.label} (target: ws=${curWsInfo.target} │ layout: ${curWsInfo.layout} │ ${curWsInfo.frameCount} frame${curWsInfo.frameCount === 1 ? "" : "s"} │ ${curWsInfo.isFloating ? "☁ FLOAT" : "tiled"})`
+    );
     const trimmed = rawText.trim();
     const isUnruleDraft = /^unrule(?:\s|$)/i.test(trimmed);
     const isRuleDraft = /^rule(?:\s|$)/i.test(trimmed);
     const unruleArgs = isUnruleDraft ? trimmed.replace(/^unrule\s*/i, "") : "";
     const ruleArgs = isRuleDraft ? trimmed.replace(/^rule\s*/i, "") : "";
+    const isWsRuleDraft = isRuleDraft && ruleArgs.length > 0 && isWorkspaceRuleInput(ruleArgs);
+    const isWsUnruleDraft = isUnruleDraft && unruleArgs.length > 0 && isWorkspaceUnruleInput(unruleArgs);
     let unruleTargetSet = null;
     let unruleWillClearRule = false;
     let unruleClearAll = false;
     let unruleParsed = null;
+    let wsUnruleTargetSet = null;
+    let wsUnruleWillClearRule = false;
+    let wsUnruleClearAll = false;
+    let wsUnruleParsed = null;
     if (isUnruleDraft && unruleArgs) {
-      unruleParsed = parseUnruleArgs(unruleArgs, info);
-      if (unruleParsed.ok) {
-        unruleClearAll = unruleParsed.clearAll;
-        unruleWillClearRule = unruleParsed.clearRule;
-        if (!unruleClearAll) {
-          unruleTargetSet = new Set(
-            resolveTargetRuleIndices(unruleParsed.ruleIndices, unruleParsed.match)
-          );
+      const uLow = unruleArgs.trim().toLowerCase();
+      if (uLow === "clear" || uLow === "all") {
+        unruleClearAll = true;
+        wsUnruleClearAll = true;
+      } else if (isWsUnruleDraft) {
+        wsUnruleParsed = parseWorkspaceUnruleArgs(unruleArgs);
+        if (wsUnruleParsed.ok) {
+          wsUnruleClearAll = wsUnruleParsed.clearAllWs;
+          wsUnruleWillClearRule = wsUnruleParsed.clearRule;
+          if (!wsUnruleClearAll) {
+            wsUnruleTargetSet = new Set(
+              resolveTargetWorkspaceRuleIndices(wsUnruleParsed.ruleIndices, wsUnruleParsed.target)
+            );
+          }
+        }
+      } else {
+        unruleParsed = parseUnruleArgs(unruleArgs, info);
+        if (unruleParsed.ok) {
+          unruleClearAll = unruleParsed.clearAll;
+          unruleWillClearRule = unruleParsed.clearRule;
+          if (!unruleClearAll) {
+            unruleTargetSet = new Set(
+              resolveTargetRuleIndices(unruleParsed.ruleIndices, unruleParsed.match)
+            );
+          }
         }
       }
     }
-    lines.push(`─── Existing Rules (${STATE.windowRules.length}) ───`);
+    lines.push(`─── Window Rules (${STATE.windowRules.length}) ───`);
     if (STATE.windowRules.length === 0) {
-      lines.push("  (No rules yet — e.g. rule class/title tag=2 floating=on)");
+      lines.push("  (No window rules yet — e.g. rule class/title tag=2 floating=on)");
     } else {
       STATE.windowRules.forEach((r, idx) => {
         let mark = " ";
@@ -12298,9 +13123,36 @@
         );
       });
     }
-    if (isRuleDraft && ruleArgs) {
+    lines.push(`─── Workspace Rules (${STATE.workspaceRules.length}) ───`);
+    if (STATE.workspaceRules.length === 0) {
+      lines.push("  (No workspace rules yet — e.g. rule ws=2 preset=half layout=max | rule ws=sp floating=on)");
+    } else {
+      STATE.workspaceRules.forEach((r, idx) => {
+        let mark = " ";
+        const matchesCurWs = r.target === "*" || r.target.toLowerCase() === curWsInfo.target.toLowerCase() || curWsInfo.label.toLowerCase().includes(r.target.toLowerCase());
+        if (wsUnruleClearAll) {
+          mark = "✗";
+        } else if (wsUnruleTargetSet && wsUnruleTargetSet.has(idx)) {
+          mark = wsUnruleWillClearRule ? "✗" : "~";
+        } else if (matchesCurWs) {
+          mark = "●";
+        }
+        lines.push(
+          `${mark} ${`W${idx + 1}`.padStart(2, " ")} │ ws=${r.target}  →  ${formatWorkspaceRuleActions(r.actions)}`
+        );
+      });
+    }
+    if (isWsRuleDraft) {
+      const parsed = parseWorkspaceRuleArgs(ruleArgs);
+      lines.push("─── Live Preview (Workspace Rule) ───");
+      if (parsed.ok) {
+        lines.push(`  ✓ ws=${parsed.target}  →  ${formatWorkspaceRuleActions(parsed.actions)}`);
+      } else {
+        lines.push(`  … ${parsed.error}`);
+      }
+    } else if (isRuleDraft && ruleArgs) {
       const parsed = parseRuleArgs(ruleArgs, info);
-      lines.push("─── Live Preview ───");
+      lines.push("─── Live Preview (Window Rule) ───");
       if (parsed.ok) {
         const defNote = parsed.defaultedToCurrentClass ? " (default: current class)" : "";
         lines.push(
@@ -12309,12 +13161,31 @@
       } else {
         lines.push(`  … ${parsed.error}`);
       }
-    } else if (isUnruleDraft && unruleArgs && unruleParsed) {
+    } else if (isUnruleDraft && unruleArgs) {
       lines.push("─── Live Preview ───");
-      if (unruleParsed.ok) {
-        if (unruleParsed.clearAll) {
-          lines.push(`  ✗ Will clear ALL ${STATE.windowRules.length} rule(s)`);
+      if (unruleClearAll && wsUnruleClearAll) {
+        lines.push(
+          `  ✗ Will clear ALL rules (${STATE.windowRules.length} window, ${STATE.workspaceRules.length} workspace)`
+        );
+      } else if (wsUnruleParsed) {
+        if (wsUnruleParsed.ok) {
+          const count = wsUnruleTargetSet ? wsUnruleTargetSet.size : 0;
+          if (wsUnruleParsed.clearAllWs) {
+            lines.push(`  ✗ Will clear ALL ${STATE.workspaceRules.length} workspace rule(s)`);
+          } else if (count === 0) {
+            lines.push("  … No existing workspace rule matches this unrule target");
+          } else if (wsUnruleParsed.clearRule) {
+            lines.push(`  ✗ Will remove ${count} matching workspace rule(s)`);
+          } else {
+            lines.push(
+              `  ~ Will remove [${wsUnruleParsed.attrKeys.join(", ")}] from ${count} matching workspace rule(s)`
+            );
+          }
         } else {
+          lines.push(`  … ${wsUnruleParsed.error}`);
+        }
+      } else if (unruleParsed) {
+        if (unruleParsed.ok) {
           const count = unruleTargetSet ? unruleTargetSet.size : 0;
           if (count === 0) {
             lines.push("  … No existing rule matches this unrule target");
@@ -12325,22 +13196,22 @@
               `  ~ Will remove [${unruleParsed.attrKeys.map((k) => RULE_ACTION_CLI_NAMES[k]).join(", ")}] from ${count} matching rule(s)`
             );
           }
+        } else {
+          lines.push(`  … ${unruleParsed.error}`);
         }
-      } else {
-        lines.push(`  … ${unruleParsed.error}`);
       }
     }
     lines.push(
-      "─── Commands (any order; bare class/title/bundle_id/class/title = current app) ───",
-      "  rule <match> <attrs...>           : Add/update rule (e.g. rule class/title tag=2 floating=on)",
-      "  unrule <#|match> [attrs...|clear] : Remove specific attr (e.g. unrule class/title pin) or clear rule",
-      "  apply [#|match]                   : Apply all (or selected) rules to open windows now",
-      "  unapply [#|match]                 : Revert rule effects on open windows (restore pre-rule state)",
-      `  autoapply [on|off|toggle]         : Auto-apply rules to new windows (currently ${STATE.rulesAutoApply ? "ON" : "OFF"})`,
-      "  clear                             : Remove all window rules",
-      "  Attrs: tag=<ws> floating=on|off pseudotile=on|off pin=on|off scratchpad=on|off shade=on|off",
-      "         size|size-f|size-p[=<WxH|W%xH%>]  pos|pos-f|pos-p[=<center|top-right|x,y|x%,y%>]  geom",
-      "         focus=on|off switchtag=on|off manage=on|off once=on|off (bare size/pos/geom captures live)"
+      "─── Commands (any order; bare class/title/bundle_id/ws/sp = current window/WS) ───",
+      "  rule <match> <attrs...>           : Window rule (e.g. rule class/title tag=2 floating=on)",
+      "  rule ws[=<#|sp|*>] <ws-attrs...>  : Workspace rule (preset= layout= ratio= ws-float=on|off)",
+      "  unrule <#|w#|match> [attrs|clear] : Remove specific attr (e.g. unrule w1 layout) or clear rule",
+      "  apply / unapply [#|w#|match]      : Apply or revert window & workspace rules now",
+      `  autoapply [on|off|toggle]         : Auto-apply rules on new windows/WS/startup (currently ${STATE.rulesAutoApply ? "ON" : "OFF"})`,
+      "  clear                             : Remove all window & workspace rules",
+      "  Win Attrs: tag=<ws> floating=on|off pseudotile=on|off pin=on|off scratchpad=on|off shade=on|off",
+      "             size[-f|-p][=<WxH|%>] pos[-f|-p][=<center|top-right|x,y>] geom focus/switchtag/manage/once",
+      "  WS  Attrs: preset=<full|half|third|middle|3col> layout=<vertical|horizontal|max|grid> ratio=<10..90> floating=on|off"
     );
     return lines;
   }
@@ -13290,12 +14161,16 @@ ${pct}${padLine}`;
       sp.root = newSpRoot;
       sp.activeFrameId = newSpRoot.id;
       sp.zoomed = false;
+      sp.floating = false;
       sp.box = { x: 0.14, y: 0.14, w: 0.72, h: 0.72 };
       allSpHashes.forEach((h) => {
         if (!newSpRoot.tabs.includes(h)) newSpRoot.tabs.push(h);
         if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
       });
       normalizeFrameTabsAndScroll(newSpRoot);
+      if (STATE.rulesAutoApply && STATE.workspaceRules.length > 0) {
+        applyWorkspaceRulesForScratchpad(scr);
+      }
       applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: sp.focused });
       notifyToast("Reset Scratchpad to default layout", 1.2);
       return;
@@ -13319,6 +14194,9 @@ ${pct}${padLine}`;
         if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
       });
       normalizeFrameTabsAndScroll(singleFrame);
+      if (STATE.rulesAutoApply && STATE.workspaceRules.length > 0) {
+        applyWorkspaceRulesForWorkspace(scr, ws);
+      }
       applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
       notifyToast(`Reset ${ws.name} to hlwm single vertical frame`, 1.2);
       return;
@@ -13338,6 +14216,9 @@ ${pct}${padLine}`;
     });
     normalizeFrameTabsAndScroll(firstFrame);
     if (secondFrame !== firstFrame) normalizeFrameTabsAndScroll(secondFrame);
+    if (STATE.rulesAutoApply && STATE.workspaceRules.length > 0) {
+      applyWorkspaceRulesForWorkspace(scr, ws);
+    }
     applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
     notifyToast(`Reset ${ws.name} to default 1/2 split`, 1.2);
   }

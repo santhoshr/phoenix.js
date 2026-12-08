@@ -98,6 +98,8 @@ import {
 } from './prompts';
 import {
   applyRulesToOpenWindows,
+  applyWorkspaceRulesForScratchpad,
+  applyWorkspaceRulesForWorkspace,
   executeRuleCommand,
   executeUnruleCommand,
   setRulesAutoApply,
@@ -333,12 +335,16 @@ function resetCurrentWorkspaceOrScratchpad(): void {
     sp.root = newSpRoot;
     sp.activeFrameId = newSpRoot.id;
     sp.zoomed = false;
+    sp.floating = false;
     sp.box = { x: 0.14, y: 0.14, w: 0.72, h: 0.72 };
     allSpHashes.forEach((h) => {
       if (!newSpRoot.tabs.includes(h)) newSpRoot.tabs.push(h);
       if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
     });
     normalizeFrameTabsAndScroll(newSpRoot);
+    if (STATE.rulesAutoApply && STATE.workspaceRules.length > 0) {
+      applyWorkspaceRulesForScratchpad(scr);
+    }
     applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: sp.focused });
     notifyToast('Reset Scratchpad to default layout', 1.2);
     return;
@@ -364,6 +370,9 @@ function resetCurrentWorkspaceOrScratchpad(): void {
       if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
     });
     normalizeFrameTabsAndScroll(singleFrame);
+    if (STATE.rulesAutoApply && STATE.workspaceRules.length > 0) {
+      applyWorkspaceRulesForWorkspace(scr, ws);
+    }
     applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
     notifyToast(`Reset ${ws.name} to hlwm single vertical frame`, 1.2);
     return;
@@ -384,6 +393,9 @@ function resetCurrentWorkspaceOrScratchpad(): void {
   });
   normalizeFrameTabsAndScroll(firstFrame);
   if (secondFrame !== firstFrame) normalizeFrameTabsAndScroll(secondFrame);
+  if (STATE.rulesAutoApply && STATE.workspaceRules.length > 0) {
+    applyWorkspaceRulesForWorkspace(scr, ws);
+  }
   applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
   notifyToast(`Reset ${ws.name} to default 1/2 split`, 1.2);
 }

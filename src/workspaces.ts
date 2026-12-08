@@ -1,6 +1,7 @@
 import { CONFIG } from './config';
 import { notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
 import { applyLayout } from './layout';
+import { applyWorkspaceRulesForWorkspace } from './rules';
 import {
   STATE,
   createDefaultWorkspaceTree,
@@ -879,6 +880,9 @@ export function createDynamicWorkspace(customName?: string): WorkspaceState | nu
     floating: false,
   };
   ss.workspaces.push(ws);
+  if (STATE.rulesAutoApply && STATE.workspaceRules.length > 0) {
+    applyWorkspaceRulesForWorkspace(scr, ws);
+  }
   switchToWorkspace(newIdx);
   notifyToast(`Created workspace ${num}: ${ws.name}`, 1.3);
   return ws;

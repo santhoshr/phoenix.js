@@ -125,6 +125,27 @@ export interface WindowRule {
   actions: WindowRuleActions;
 }
 
+export type WorkspaceLayoutPreset = 'full' | 'half' | 'third' | 'middle' | '3col';
+
+export interface WorkspaceRuleActions {
+  layout?: FrameLayoutAlgorithm;
+  preset?: WorkspaceLayoutPreset;
+  ratio?: number;
+  floating?: boolean;
+}
+
+export interface WorkspaceRule {
+  id: string;
+  target: string; // '1'..'20', workspace name, 'sp'/'scratchpad', or '*'
+  actions: WorkspaceRuleActions;
+}
+
+export interface WorkspaceRuleSnapshot {
+  wasFloating: boolean;
+  frameLayouts: Record<string, FrameLayoutAlgorithm | undefined>;
+  rootRatio: number | null;
+}
+
 export interface WindowRuleSnapshot {
   wasFloating: boolean;
   wasPseudotiled: boolean;
@@ -462,8 +483,10 @@ export interface WMState {
   restoreProgress: RestoreProgressState | null;
   windowKeybinds: WindowKeybind[];
   windowRules: WindowRule[];
+  workspaceRules: WorkspaceRule[];
   rulesAutoApply: boolean;
   ruleAppliedSnapshots: Record<number, WindowRuleSnapshot>;
+  wsRuleAppliedSnapshots: Record<string, WorkspaceRuleSnapshot>;
   keyOverrides: KeyOverrideEntry[];
   commandHistory: string[];
   lastActionLabel: string;

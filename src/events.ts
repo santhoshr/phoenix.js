@@ -1,6 +1,6 @@
 import { renderFrameTabBars, renderPersistentHUD } from './hud';
 import { applyLayout } from './layout';
-import { applyRulesToNewWindow } from './rules';
+import { applyAllWorkspaceRulesAcrossScreens, applyRulesToNewWindow } from './rules';
 import {
   STATE,
   currentScreen,
@@ -186,6 +186,10 @@ export function syncExistingWindows(): string {
     firstFrame.tabScrollOffset = 0;
     normalizeFrameTabsAndScroll(firstFrame);
     ws.activeFrameId = firstFrame.id;
+  }
+
+  if (STATE.rulesAutoApply && STATE.workspaceRules.length > 0) {
+    applyAllWorkspaceRulesAcrossScreens();
   }
 
   const tApply0 = Date.now();

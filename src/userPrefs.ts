@@ -7,7 +7,7 @@ import {
   setMetaModifiers,
 } from './config';
 import { STATE } from './state';
-import type { KeyOverrideEntry, WindowKeybind, WindowRule } from './types/wm';
+import type { KeyOverrideEntry, WindowKeybind, WindowRule, WorkspaceRule } from './types/wm';
 
 interface StoredUserPrefs {
   version: number;
@@ -15,6 +15,7 @@ interface StoredUserPrefs {
   altMeta?: ModifierKey[];
   windowKeybinds?: WindowKeybind[];
   windowRules?: WindowRule[];
+  workspaceRules?: WorkspaceRule[];
   rulesAutoApply?: boolean;
   keyOverrides?: KeyOverrideEntry[];
   hudVisible?: boolean;
@@ -124,6 +125,39 @@ function sanitizeWindowRules(raw: unknown): WindowRule[] {
   return out;
 }
 
+function sanitizeWorkspaceRules(raw: unknown): WorkspaceRule[] {
+  if (!Array.isArray(raw)) return [];
+  const validLayouts = new Set(['max', 'vertical', 'horizontal', 'grid']);
+  const validPresets = new Set(['full', 'half', 'third', 'middle', '3col']);
+  const out: WorkspaceRule[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const r = raw[i];
+    if (!r || typeof r !== 'object' || typeof r.target !== 'string' || !r.target.trim() || !r.actions || typeof r.actions !== 'object') {
+      continue;
+    }
+    const actions: WorkspaceRule['actions'] = {};
+    if (typeof r.actions.layout === 'string' && validLayouts.has(r.actions.layout)) {
+      actions.layout = r.actions.layout;
+    }
+    if (typeof r.actions.preset === 'string' && validPresets.has(r.actions.preset)) {
+      actions.preset = r.actions.preset;
+    }
+    if (typeof r.actions.ratio === 'number' && !isNaN(r.actions.ratio)) {
+      actions.ratio = Math.min(90, Math.max(10, Math.round(r.actions.ratio)));
+    }
+    if (typeof r.actions.floating === 'boolean') {
+      actions.floating = r.actions.floating;
+    }
+    if (Object.keys(actions).length === 0) continue;
+    out.push({
+      id: typeof r.id === 'string' && r.id ? r.id : `WR_loaded_${i + 1}`,
+      target: r.target.trim(),
+      actions,
+    });
+  }
+  return out;
+}
+
 /**
  * Saves generic, always-loaded user preferences (META/ALTMETA modifiers, built-in key
  * overrides, app/window goto shortcuts, HUD/tab-bar visibility, and gap) independently
@@ -148,6 +182,11 @@ export function saveUserPrefs(): void {
     windowRules: STATE.windowRules.map((r) => ({
       id: r.id,
       match: { ...r.match },
+      actions: { ...r.actions },
+    })),
+    workspaceRules: STATE.workspaceRules.map((r) => ({
+      id: r.id,
+      target: r.target,
       actions: { ...r.actions },
     })),
     rulesAutoApply: STATE.rulesAutoApply,
@@ -190,6 +229,7 @@ export function loadUserPrefs(): void {
 
     STATE.windowKeybinds = sanitizeWindowKeybinds(stored.windowKeybinds);
     STATE.windowRules = sanitizeWindowRules(stored.windowRules);
+    STATE.workspaceRules = sanitizeWorkspaceRules(stored.workspaceRules);
     if (typeof stored.rulesAutoApply === 'boolean') {
       STATE.rulesAutoApply = stored.rulesAutoApply;
     }
@@ -221,8 +261,10 @@ export function resetUserPrefs(): void {
   setMetaModifiers(DEFAULT_META, DEFAULT_ALTMETA);
   STATE.windowKeybinds = [];
   STATE.windowRules = [];
+  STATE.workspaceRules = [];
   STATE.rulesAutoApply = true;
   STATE.ruleAppliedSnapshots = {};
+  STATE.wsRuleAppliedSnapshots = {};
   STATE.keyOverrides = [];
   STATE.commandHistory = [];
   STATE.hudVisible = true;
