@@ -11932,6 +11932,23 @@
       resolve: () => () => queryShellCommand()
     },
     {
+      name: "spawn",
+      options: "<cmd>",
+      defaultKeys: "none",
+      desc: "Run an arbitrary shell command or launcher directly (e.g. kb a-m spawn kickoff)",
+      resolve: (arg) => {
+        const cmd = (arg || "").trim();
+        if (!cmd) return null;
+        return () => {
+          try {
+            runShell(cmd);
+          } catch (e) {
+            notifyToast(`spawn failed: ${cmd}`, 1.6);
+          }
+        };
+      }
+    },
+    {
       name: "terminal",
       defaultKeys: "META+Return",
       desc: "Launch / focus terminal emulator",

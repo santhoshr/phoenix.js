@@ -319,16 +319,19 @@ impl RiverAppState {
         }
     }
 
-    fn maybe_apply_desired_scale(&mut self, output_name: &str, current_scale: i32) {
+    fn maybe_apply_desired_scale(&mut self, output_name: &str, current_int_scale: i32) {
         let Some(target) = self.desired_scale else {
             return;
         };
-        if (current_scale as f32 - target).abs() < 0.01 {
+        // `wl_output::Event::Scale` only reports integer ceil(scale) (e.g. 2 for 1.25/1.5/2.0).
+        // Skip if wl_output already matches ceil(target) so fractional scales don't re-trigger.
+        let expected_int = target.ceil().max(1.0) as i32;
+        if current_int_scale == expected_int {
             return;
         }
         let now = Instant::now();
         if let Some(&last) = self.last_scale_apply.get(output_name)
-            && now.duration_since(last).as_millis() < 1000
+            && now.duration_since(last).as_millis() < 1500
         {
             return;
         }
@@ -340,6 +343,19 @@ impl RiverAppState {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn();
+        // Best-effort XWayland DPI sync (96 * scale -> 120 for 1.25x, 144 for 1.5x, 192 for 2x)
+        let dpi = (96.0 * target).round() as i32;
+        if let Ok(mut child) = Command::new("xrdb")
+            .arg("-merge")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            && let Some(mut stdin) = child.stdin.take()
+        {
+            use std::io::Write;
+            let _ = writeln!(stdin, "Xft.dpi: {dpi}");
+        }
     }
 
     pub fn request_manage_dirty_if_needed(&self) {
