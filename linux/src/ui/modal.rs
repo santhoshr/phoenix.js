@@ -265,35 +265,35 @@ impl ModalService {
 
         let mut pixmap = Pixmap::new(px_w, px_h)?;
 
-        // Background rounded rect
+        // Background rect (herbstluftwm tab presets use sharp corners + 1px border)
+        let is_hlwm_tab = matches!(m.appearance.as_str(), "hlwm-tab-active" | "hlwm-tab-normal");
         let bg_color = match m.appearance.as_str() {
             "light" => tiny_skia::Color::from_rgba8(242, 242, 246, 242),
             "transparent" => tiny_skia::Color::from_rgba8(20, 22, 28, 195),
+            "hlwm-tab-active" => tiny_skia::Color::from_rgba8(0x2b, 0x4f, 0x0a, 0xdd),
+            "hlwm-tab-normal" => tiny_skia::Color::from_rgba8(0x1f, 0x1f, 0x1f, 0xdd),
             _ => tiny_skia::Color::from_rgba8(24, 26, 33, 242),
         };
-        let border_color = if m.is_input {
-            tiny_skia::Color::from_rgba8(122, 162, 247, 255)
-        } else {
-            tiny_skia::Color::from_rgba8(72, 78, 96, 220)
+        let border_color = match m.appearance.as_str() {
+            "hlwm-tab-active" => tiny_skia::Color::from_rgba8(0x6c, 0x82, 0x57, 0xdd),
+            "hlwm-tab-normal" => tiny_skia::Color::from_rgba8(0x60, 0x60, 0x60, 0xdd),
+            _ if m.is_input => tiny_skia::Color::from_rgba8(122, 162, 247, 255),
+            _ => tiny_skia::Color::from_rgba8(72, 78, 96, 220),
         };
+        let corner_r = if is_hlwm_tab { 0.0 } else { CORNER_RADIUS * scale };
+        let stroke_w = if is_hlwm_tab { 1.0 * scale } else { 1.5 * scale };
 
-        if let Some(path) = rounded_rect_path(
-            0.0,
-            0.0,
-            px_w as f32,
-            px_h as f32,
-            CORNER_RADIUS * scale,
-        ) {
+        if let Some(path) = rounded_rect_path(0.0, 0.0, px_w as f32, px_h as f32, corner_r) {
             let mut paint = Paint::default();
             paint.set_color(bg_color);
-            paint.anti_alias = true;
+            paint.anti_alias = !is_hlwm_tab;
             pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
 
             let mut stroke_paint = Paint::default();
             stroke_paint.set_color(border_color);
-            stroke_paint.anti_alias = true;
+            stroke_paint.anti_alias = !is_hlwm_tab;
             let stroke = tiny_skia::Stroke {
-                width: 1.5 * scale,
+                width: stroke_w,
                 ..Default::default()
             };
             pixmap.stroke_path(&path, &stroke_paint, &stroke, Transform::identity(), None);
@@ -312,6 +312,10 @@ impl ModalService {
             Color::rgb(138, 144, 160)
         } else if m.appearance == "light" {
             Color::rgb(26, 28, 34)
+        } else if m.appearance == "hlwm-tab-active" {
+            Color::rgb(0xff, 0xff, 0xff)
+        } else if m.appearance == "hlwm-tab-normal" {
+            Color::rgb(0x89, 0x89, 0x89)
         } else {
             Color::rgb(232, 236, 244)
         };
@@ -442,6 +446,9 @@ impl ModalService {
 }
 
 fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
+    if r <= 0.0 {
+        return tiny_skia::Rect::from_xywh(x, y, w, h).map(PathBuilder::from_rect);
+    }
     let r = r.min(w * 0.5).min(h * 0.5);
     let mut pb = PathBuilder::new();
     pb.move_to(x + r, y);

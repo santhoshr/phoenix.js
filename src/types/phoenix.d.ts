@@ -67,7 +67,7 @@ declare class Modal {
   duration: number;
   animationDuration: number;
   weight: number;
-  appearance: 'dark' | 'light' | 'transparent';
+  appearance: 'dark' | 'light' | 'transparent' | 'hlwm-tab-active' | 'hlwm-tab-normal';
   icon?: unknown;
   text: string;
   font: string;

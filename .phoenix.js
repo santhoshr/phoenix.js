@@ -1405,13 +1405,21 @@
           title
         };
       });
+      const visibleWsIndices = /* @__PURE__ */ new Set();
+      for (const vm of ss.virtualMonitors) {
+        if (isVirtualMonitorActiveForCurrentWs(vm, ss)) {
+          visibleWsIndices.add(vm.wsIndex);
+        }
+      }
       const workspaces = ss.workspaces.map((w) => {
         const count = getLeafFrames(w.root).reduce((acc, f) => acc + f.tabs.length, 0);
+        const active = w.index === ss.activeWsIndex;
         return {
           index: w.index,
           name: w.name,
           count,
-          active: w.index === ss.activeWsIndex
+          active,
+          visible: !active && visibleWsIndices.has(w.index)
         };
       });
       const statusParts = [];
@@ -1610,8 +1618,11 @@
     const sp = ss.scratchpad;
     const spFocused = Boolean(sp.visible && sp.focused);
     let slotIdx = 0;
-    const placeBar = (text, rect) => {
+    const placeBar = (text, rect, isActive) => {
       const bar = getPooledFrameBarModal(slotIdx++);
+      if (isLinux()) {
+        bar.appearance = isActive ? "hlwm-tab-active" : "hlwm-tab-normal";
+      }
       bar.text = text;
       const bf = bar.frame();
       const unflippedY = primaryH - rect.y - bf.height - 2;
@@ -1632,7 +1643,11 @@
             height: Math.max(140, Math.round(bounds.height - gap * 2))
           };
           const tabsViewport = formatFixedWidthTabs(activeFrame, CONFIG.BAR_VISIBLE_TABS);
-          placeBar(`${isContainerFocused ? "▶▓" : " ░"} ⤢ ${activeFrame.id} │ ${tabsViewport}`, zoomRect);
+          placeBar(
+            `${isContainerFocused ? "▶▓" : " ░"} ⤢ ${activeFrame.id} │ ${tabsViewport}`,
+            zoomRect,
+            isContainerFocused
+          );
           return;
         }
       }
@@ -1662,7 +1677,11 @@
             const pinBadge = STATE.pseudotiled.has(h) ? "◰" : "";
             const tagBadge = STATE.tagged.has(h) ? "+" : "";
             const name = getWindowShortName(h).slice(0, CONFIG.TAB_NAME_WIDTH || 14);
-            placeBar(`${isWinFocused ? "▶▓" : " ░"} ${f.id} │ ${i + 1}:${tagBadge}${pinBadge}${name}`, winRect);
+            placeBar(
+              `${isWinFocused ? "▶▓" : " ░"} ${f.id} │ ${i + 1}:${tagBadge}${pinBadge}${name}`,
+              winRect,
+              isWinFocused
+            );
           }
         } else {
           let r = effRect;
@@ -1681,7 +1700,7 @@
             }
           }
           const tabsViewport = formatFixedWidthTabs(f, CONFIG.BAR_VISIBLE_TABS);
-          placeBar(`${isFocusedFrame ? "▶▓" : " ░"} ${f.id} │ ${tabsViewport}`, r);
+          placeBar(`${isFocusedFrame ? "▶▓" : " ░"} ${f.id} │ ${tabsViewport}`, r, isFocusedFrame);
         }
       }
     };

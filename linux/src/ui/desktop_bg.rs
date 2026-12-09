@@ -15,7 +15,7 @@ use serde::Deserialize;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect as SkiaRect, Transform};
 
-pub const TOP_BAR_LOGICAL_HEIGHT: u32 = 24;
+pub const TOP_BAR_LOGICAL_HEIGHT: u32 = 18;
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct LiveHudFrame {
@@ -37,6 +37,8 @@ pub struct LiveHudWorkspace {
     pub count: usize,
     #[serde(default)]
     pub active: bool,
+    #[serde(default)]
+    pub visible: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -95,7 +97,13 @@ impl LiveHudSnapshot {
             u8::from(self.paused)
         );
         for w in &self.workspaces {
-            s.push_str(&format!("{}:{}:{};", w.index, u8::from(w.active), w.count));
+            s.push_str(&format!(
+                "{}:{}:{}:{};",
+                w.index,
+                u8::from(w.active),
+                u8::from(w.visible),
+                w.count
+            ));
         }
         s
     }
@@ -125,7 +133,7 @@ pub fn render_bg_frames_argb8888(
         let multiple = s.frames.len() > 1;
         let gap = s.gap.max(0.0) as f32;
         let frame_pad = if gap > 0.0 {
-            (gap * 0.45).clamp(2.0, 6.0)
+            (gap * 0.5).clamp(1.0, 6.0)
         } else {
             0.0
         };
@@ -133,13 +141,16 @@ pub fn render_bg_frames_argb8888(
         let mut ordered: Vec<&LiveHudFrame> = s.frames.iter().collect();
         ordered.sort_by_key(|f| f.active);
 
+        // Exact herbstluftwm defaults from share/autostart + framedecoration.cpp:
+        // frame_border_width = 1, frame_transparent_width = 5,
+        // show_frame_decorations = focused_if_multiple
+        let outer_t = (1.0 * scale).round().max(1.0) as i32;
+        let inner_t = (5.0 * scale).round().max(2.0) as i32;
+
         for f in ordered {
-            // Only frames with clients AND the focused frame (even when empty) get a border.
-            let show = if f.active {
-                multiple || gap > 0.0 || f.count == 0
-            } else {
-                f.count > 0
-            };
+            // show_frame_decorations = focused_if_multiple:
+            //   show = data.hasClients || (isFocused && !isRootFrame)
+            let show = f.count > 0 || (f.active && multiple);
             if !show {
                 continue;
             }
@@ -149,16 +160,16 @@ pub fn render_bg_frames_argb8888(
             let mut fw = (f.w as f32) * (logical_w as f32) + frame_pad * 2.0;
             let mut fh = (f.h as f32) * (logical_h as f32) + frame_pad * 2.0;
 
-            if fx < 1.0 {
-                fw -= 1.0 - fx;
-                fx = 1.0;
+            if fx < 0.0 {
+                fw += fx;
+                fx = 0.0;
             }
-            if fy < 1.0 {
-                fh -= 1.0 - fy;
-                fy = 1.0;
+            if fy < 0.0 {
+                fh += fy;
+                fy = 0.0;
             }
-            fw = fw.min((logical_w as f32) - fx - 1.0).max(2.0);
-            fh = fh.min((logical_h as f32) - fy - 1.0).max(2.0);
+            fw = fw.min((logical_w as f32) - fx).max(2.0);
+            fh = fh.min((logical_h as f32) - fy).max(2.0);
 
             let x0 = (fx * scale).round() as i32;
             let y0 = (fy * scale).round() as i32;
@@ -166,9 +177,7 @@ pub fn render_bg_frames_argb8888(
             let y1 = ((fy + fh) * scale).round() as i32;
 
             if f.active {
-                let outer_t = (2.5 * scale).round().max(2.0) as i32;
-                let inner_t = (3.0 * scale).round().max(2.0) as i32;
-                // Inner #345F0Caa blended over #5A8E3A
+                // Inner 5px #345F0Caa (frame_bg_active_color) + outer 1px #222222cc (frame_border_active_color)
                 blend_hollow_rect(
                     &mut buf,
                     px_w as i32,
@@ -180,7 +189,6 @@ pub fn render_bg_frames_argb8888(
                     inner_t,
                     (0x34, 0x5f, 0x0c, 0xaa),
                 );
-                // Outer #222222cc hairline
                 blend_hollow_rect(
                     &mut buf,
                     px_w as i32,
@@ -193,8 +201,18 @@ pub fn render_bg_frames_argb8888(
                     (0x22, 0x22, 0x22, 0xcc),
                 );
             } else {
-                let t = (2.0 * scale).round().max(1.0) as i32;
-                // Unfocused #101010cc hairline
+                // Inner 5px #565656aa (frame_bg_normal_color) + outer 1px #101010cc (frame_border_normal_color)
+                blend_hollow_rect(
+                    &mut buf,
+                    px_w as i32,
+                    px_h as i32,
+                    x0 + outer_t,
+                    y0 + outer_t,
+                    x1 - outer_t,
+                    y1 - outer_t,
+                    inner_t,
+                    (0x56, 0x56, 0x56, 0xaa),
+                );
                 blend_hollow_rect(
                     &mut buf,
                     px_w as i32,
@@ -203,7 +221,7 @@ pub fn render_bg_frames_argb8888(
                     y0,
                     x1,
                     y1,
-                    t,
+                    outer_t,
                     (0x10, 0x10, 0x10, 0xcc),
                 );
             }
@@ -327,15 +345,16 @@ impl TopBarRenderer {
         pixmap.fill(Color::from_rgba8(0x10, 0x10, 0x10, 0xff));
 
         let bar_h = px_h as f32;
-        let font_size = (12.0 * scale).clamp(10.0, 48.0);
-        let line_h = (font_size * 1.25).ceil();
+        let font_size = (11.5 * scale).clamp(9.0, 48.0);
+        let line_h = (font_size * 1.2).ceil();
         let text_y = ((bar_h - line_h) * 0.5).round().max(0.0) as i32;
-        let pad_x = (6.0 * scale).round();
+        let pad_x = (5.0 * scale).round();
+        let sep_color = TextColor::rgb(0x34, 0x5f, 0x0c); // panel.sh $selbg
 
-        let mut cursor_x = (4.0 * scale).round();
+        let mut cursor_x = (2.0 * scale).round();
 
         if let Some(s) = snap {
-            // Workspace tags: 1 2 3 ...
+            // Workspace tags: # (active), + (visible on another monitor/VM), : (occupied), . (empty)
             for w in &s.workspaces {
                 let label = format!("{}", w.index + 1);
                 let text_w = self.measure_text_width(&label, font_size, line_h);
@@ -361,6 +380,25 @@ impl TopBarRenderer {
                         line_h,
                         TextColor::rgb(0xff, 0xff, 0xff),
                     );
+                } else if w.visible {
+                    // panel.sh '+' state: visible on another monitor/VM
+                    fill_rect(
+                        &mut pixmap,
+                        cursor_x,
+                        0.0,
+                        pill_w,
+                        bar_h,
+                        Color::from_rgba8(0x9c, 0xa6, 0x68, 0xff),
+                    );
+                    self.draw_text(
+                        &mut pixmap,
+                        &label,
+                        (cursor_x + pad_x).round() as i32,
+                        text_y,
+                        font_size,
+                        line_h,
+                        TextColor::rgb(0x14, 0x14, 0x14),
+                    );
                 } else {
                     let fg = if w.count > 0 {
                         TextColor::rgb(0xff, 0xff, 0xff)
@@ -380,21 +418,22 @@ impl TopBarRenderer {
                 cursor_x += pill_w;
             }
 
-            // Separator + active window title
+            // panel.sh green separator after tags + active window title
+            let sep = "| ";
+            let sep_w = self.measure_text_width(sep, font_size, line_h);
+            self.draw_text(
+                &mut pixmap,
+                sep,
+                cursor_x.round() as i32,
+                text_y,
+                font_size,
+                line_h,
+                sep_color,
+            );
+            cursor_x += sep_w;
+
             let title = s.title().trim();
             if !title.is_empty() {
-                let sep = " | ";
-                let sep_w = self.measure_text_width(sep, font_size, line_h);
-                self.draw_text(
-                    &mut pixmap,
-                    sep,
-                    cursor_x.round() as i32,
-                    text_y,
-                    font_size,
-                    line_h,
-                    TextColor::rgb(0x55, 0x55, 0x55),
-                );
-                cursor_x += sep_w;
                 let max_title_w = ((px_w as f32) - cursor_x - (180.0 * scale)).max(0.0);
                 if max_title_w > 24.0 {
                     let clipped = if title.chars().count() > 64 {
@@ -418,27 +457,29 @@ impl TopBarRenderer {
         }
 
         // Right-aligned herbstluftwm panel.sh clock:
-        // '| ' (#555555) + 'HH:MM' (#efefef) + ', YYYY-MM-' (#909090) + 'DD' (#efefef)
+        // '| ' (#345F0C) + 'HH:MM' (#efefef) + ', YYYY-MM-' (#909090) + 'DD' (#efefef) + ' |' (#345F0C)
         let (hhmm, mid_date, dd) = format_local_clock_parts();
         if !hhmm.is_empty() {
-            let sep = "| ";
-            let w_sep = self.measure_text_width(sep, font_size, line_h);
+            let sep_l = "| ";
+            let sep_r = " |";
+            let w_sep_l = self.measure_text_width(sep_l, font_size, line_h);
             let w_hm = self.measure_text_width(&hhmm, font_size, line_h);
             let w_mid = self.measure_text_width(&mid_date, font_size, line_h);
             let w_dd = self.measure_text_width(&dd, font_size, line_h);
-            let total_w = w_sep + w_hm + w_mid + w_dd;
-            let mut rx = ((px_w as f32) - total_w - (10.0 * scale)).max(cursor_x + 8.0);
+            let w_sep_r = self.measure_text_width(sep_r, font_size, line_h);
+            let total_w = w_sep_l + w_hm + w_mid + w_dd + w_sep_r;
+            let mut rx = ((px_w as f32) - total_w - (6.0 * scale)).max(cursor_x + 8.0);
 
             self.draw_text(
                 &mut pixmap,
-                sep,
+                sep_l,
                 rx.round() as i32,
                 text_y,
                 font_size,
                 line_h,
-                TextColor::rgb(0x55, 0x55, 0x55),
+                sep_color,
             );
-            rx += w_sep;
+            rx += w_sep_l;
             self.draw_text(
                 &mut pixmap,
                 &hhmm,
@@ -467,6 +508,16 @@ impl TopBarRenderer {
                 font_size,
                 line_h,
                 TextColor::rgb(0xef, 0xef, 0xef),
+            );
+            rx += w_dd;
+            self.draw_text(
+                &mut pixmap,
+                sep_r,
+                rx.round() as i32,
+                text_y,
+                font_size,
+                line_h,
+                sep_color,
             );
         }
 

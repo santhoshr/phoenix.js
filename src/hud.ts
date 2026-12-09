@@ -1,4 +1,5 @@
 import { ALTMETA_SYM, CONFIG, META_SYM, OFFSCREEN_ORIGIN } from './config';
+import { isLinux } from './platform';
 import {
   STATE,
   boxToRect,
@@ -210,13 +211,22 @@ function publishLiveHudSnapshot(scr: Screen, ss: ReturnType<typeof getScreenStat
       };
     });
 
+    const visibleWsIndices = new Set<number>();
+    for (const vm of ss.virtualMonitors) {
+      if (isVirtualMonitorActiveForCurrentWs(vm, ss)) {
+        visibleWsIndices.add(vm.wsIndex);
+      }
+    }
+
     const workspaces = ss.workspaces.map((w) => {
       const count = getLeafFrames(w.root).reduce((acc, f) => acc + f.tabs.length, 0);
+      const active = w.index === ss.activeWsIndex;
       return {
         index: w.index,
         name: w.name,
         count,
-        active: w.index === ss.activeWsIndex,
+        active,
+        visible: !active && visibleWsIndices.has(w.index),
       };
     });
 
@@ -456,8 +466,11 @@ export function renderFrameTabBars(screen?: Screen): void {
 
   let slotIdx = 0;
 
-  const placeBar = (text: string, rect: Rectangle) => {
+  const placeBar = (text: string, rect: Rectangle, isActive: boolean) => {
     const bar = getPooledFrameBarModal(slotIdx++);
+    if (isLinux()) {
+      bar.appearance = isActive ? 'hlwm-tab-active' : 'hlwm-tab-normal';
+    }
     bar.text = text;
     const bf = bar.frame();
     const unflippedY = primaryH - rect.y - bf.height - 2;
@@ -485,7 +498,11 @@ export function renderFrameTabBars(screen?: Screen): void {
           height: Math.max(140, Math.round(bounds.height - gap * 2)),
         };
         const tabsViewport = formatFixedWidthTabs(activeFrame, CONFIG.BAR_VISIBLE_TABS);
-        placeBar(`${isContainerFocused ? '▶▓' : ' ░'} ⤢ ${activeFrame.id} │ ${tabsViewport}`, zoomRect);
+        placeBar(
+          `${isContainerFocused ? '▶▓' : ' ░'} ⤢ ${activeFrame.id} │ ${tabsViewport}`,
+          zoomRect,
+          isContainerFocused
+        );
         return;
       }
     }
@@ -518,7 +535,11 @@ export function renderFrameTabBars(screen?: Screen): void {
           const pinBadge = STATE.pseudotiled.has(h) ? '◰' : '';
           const tagBadge = STATE.tagged.has(h) ? '+' : '';
           const name = getWindowShortName(h).slice(0, CONFIG.TAB_NAME_WIDTH || 14);
-          placeBar(`${isWinFocused ? '▶▓' : ' ░'} ${f.id} │ ${i + 1}:${tagBadge}${pinBadge}${name}`, winRect);
+          placeBar(
+            `${isWinFocused ? '▶▓' : ' ░'} ${f.id} │ ${i + 1}:${tagBadge}${pinBadge}${name}`,
+            winRect,
+            isWinFocused
+          );
         }
       } else {
         // Single-window or tabbed (max) frame: place 1 bar anchored to pseudotiled rect or frame rect
@@ -537,7 +558,7 @@ export function renderFrameTabBars(screen?: Screen): void {
           }
         }
         const tabsViewport = formatFixedWidthTabs(f, CONFIG.BAR_VISIBLE_TABS);
-        placeBar(`${isFocusedFrame ? '▶▓' : ' ░'} ${f.id} │ ${tabsViewport}`, r);
+        placeBar(`${isFocusedFrame ? '▶▓' : ' ░'} ${f.id} │ ${tabsViewport}`, r, isFocusedFrame);
       }
     }
   };
