@@ -103,8 +103,21 @@ else
   export WLR_NO_HARDWARE_CURSORS=1
 fi
 export XKB_DEFAULT_LAYOUT="${XKB_DEFAULT_LAYOUT:-us}"
+# Prevent XKB from turning Ctrl+Alt+F1..F12 into XF86Switch_VT_* so CTRL+META+F-keys reach phoenix-river
+if [[ -n "${XKB_DEFAULT_OPTIONS:-}" ]]; then
+  case ",$XKB_DEFAULT_OPTIONS," in
+    *,srvrkeys:none,*) ;;
+    *) export XKB_DEFAULT_OPTIONS="$XKB_DEFAULT_OPTIONS,srvrkeys:none" ;;
+  esac
+else
+  export XKB_DEFAULT_OPTIONS="srvrkeys:none"
+fi
 
-WM_CMD="$(printf '%q ' "$BIN_PATH" --debug --config "$CONFIG_PATH" "${EXTRA_ARGS[@]}")"
+SCALE_ARGS=()
+if [[ -n "$SCALE_FACTOR" ]]; then
+  SCALE_ARGS=(--scale "$SCALE_FACTOR")
+fi
+WM_CMD="$(printf '%q ' "$BIN_PATH" --debug --config "$CONFIG_PATH" "${SCALE_ARGS[@]}" "${EXTRA_ARGS[@]}")"
 
 # Ensure river (and wlr-randr when --scale is requested) are available, falling back to nix-shell
 NEED_PKGS=()
@@ -113,39 +126,12 @@ if [[ -n "$SCALE_FACTOR" ]] && ! command -v wlr-randr >/dev/null 2>&1; then
   NEED_PKGS+=("wlr-randr")
 fi
 
-if [[ -n "$SCALE_FACTOR" ]]; then
-  INIT_WRAPPER="$(mktemp /tmp/phoenix-river-init.XXXXXX.sh)"
-  cat >"$INIT_WRAPPER" <<EOF
-#!/usr/bin/env sh
-(
-  i=0
-  while [ "\$i" -lt 30 ]; do
-    OUTS=\$(wlr-randr 2>/dev/null | sed -n 's/^\([^ ][^ ]*\) .*/\1/p')
-    if [ -n "\$OUTS" ]; then
-      for o in \$OUTS; do
-        echo "[run_river] Scaling output \$o -> $SCALE_FACTOR" >&2
-        wlr-randr --output "\$o" --scale "$SCALE_FACTOR" >&2 || true
-      done
-      break
-    fi
-    sleep 0.1
-    i=\$((i + 1))
-  done
-) &
-exec $WM_CMD
-EOF
-  chmod +x "$INIT_WRAPPER"
-  INIT_CMD="$INIT_WRAPPER"
-else
-  INIT_CMD="$WM_CMD"
-fi
-
 if [[ "${#NEED_PKGS[@]}" -eq 0 ]]; then
   echo "[run_river] Launching River..."
-  exec river -c "$INIT_CMD"
+  exec river -c "$WM_CMD"
 elif command -v nix-shell >/dev/null 2>&1; then
   echo "[run_river] Missing (${NEED_PKGS[*]}); launching via nix-shell..."
-  exec nix-shell -p "${NEED_PKGS[@]}" --run "river -c $(printf '%q' "$INIT_CMD")"
+  exec nix-shell -p "${NEED_PKGS[@]}" --run "river -c $(printf '%q' "$WM_CMD")"
 else
   echo "[run_river] Error: missing required tools: ${NEED_PKGS[*]}" >&2
   exit 1

@@ -274,6 +274,8 @@ pub struct RiverAppState {
     pub session_locked: bool,
     pub unavailable: bool,
     pub finished: bool,
+    pub desired_scale: Option<f32>,
+    last_scale_apply: BTreeMap<String, Instant>,
 }
 
 impl RiverAppState {
@@ -312,7 +314,32 @@ impl RiverAppState {
             session_locked: false,
             unavailable: false,
             finished: false,
+            desired_scale: None,
+            last_scale_apply: BTreeMap::new(),
         }
+    }
+
+    fn maybe_apply_desired_scale(&mut self, output_name: &str, current_scale: i32) {
+        let Some(target) = self.desired_scale else {
+            return;
+        };
+        if (current_scale as f32 - target).abs() < 0.01 {
+            return;
+        }
+        let now = Instant::now();
+        if let Some(&last) = self.last_scale_apply.get(output_name)
+            && now.duration_since(last).as_millis() < 1000
+        {
+            return;
+        }
+        self.last_scale_apply.insert(output_name.to_string(), now);
+        let scale_str = format!("{target}");
+        let _ = Command::new("wlr-randr")
+            .args(["--output", output_name, "--scale", &scale_str])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
     }
 
     pub fn request_manage_dirty_if_needed(&self) {
@@ -361,7 +388,23 @@ impl RiverAppState {
                 QueuedJsEvent::AppTerminated(app) => {
                     host.dispatch_app_event("appDidTerminate", &app)
                 }
-                QueuedJsEvent::ScreensChanged => host.dispatch_unit_event("screensDidChange"),
+                QueuedJsEvent::ScreensChanged => {
+                    // Force fresh propose_dimensions / render positioning after any output/scale/VT change
+                    for h in self.windows.values_mut() {
+                        h.last_proposed = None;
+                        h.last_hidden = None;
+                    }
+                    {
+                        let mut hs = self.host_state.borrow_mut();
+                        let ids: Vec<u32> = hs.modals.all_visible().iter().map(|m| m.id).collect();
+                        for id in ids {
+                            if let Some(m) = hs.modals.get_mut(id) {
+                                m.dirty = true;
+                            }
+                        }
+                    }
+                    host.dispatch_unit_event("screensDidChange")
+                }
                 QueuedJsEvent::KeyPressed(bid) => {
                     if self.session_locked {
                         Ok(())
@@ -1070,15 +1113,35 @@ impl Dispatch<wl_output::WlOutput, u32> for RiverAppState {
                         o.connector_name = name.clone();
                     }
                 }
+                let cur_scale = state.wl_output_scales.get(&global_name).copied().unwrap_or(1);
+                state.maybe_apply_desired_scale(&name, cur_scale);
+                state.queued_events.push(QueuedJsEvent::ScreensChanged);
+                state.host_state.borrow_mut().desired.dirty = true;
+                state.request_manage_dirty_if_needed();
             }
             wl_output::Event::Scale { factor } => {
                 let scale = factor.max(1);
                 state.wl_output_scales.insert(global_name, scale);
+                if let Some(name) = state.wl_output_names.get(&global_name).cloned() {
+                    state.maybe_apply_desired_scale(&name, scale);
+                }
                 for ms in state.modal_surfaces.values_mut() {
                     if ms.fractional_scale.is_none() {
                         ms.scale = scale as f32;
                     }
                 }
+                {
+                    let mut hs = state.host_state.borrow_mut();
+                    let ids: Vec<u32> = hs.modals.all_visible().iter().map(|m| m.id).collect();
+                    for id in ids {
+                        if let Some(m) = hs.modals.get_mut(id) {
+                            m.dirty = true;
+                        }
+                    }
+                    hs.desired.dirty = true;
+                }
+                state.queued_events.push(QueuedJsEvent::ScreensChanged);
+                state.request_manage_dirty_if_needed();
             }
             _ => {}
         }

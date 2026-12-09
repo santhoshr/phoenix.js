@@ -18,6 +18,7 @@ use wayland_client::Connection;
 struct CliArgs {
     config: PathBuf,
     debug: bool,
+    scale: Option<f32>,
 }
 
 fn parse_args() -> CliArgs {
@@ -25,6 +26,7 @@ fn parse_args() -> CliArgs {
         .map(|h| PathBuf::from(h).join(".phoenix.js"))
         .unwrap_or_else(|_| PathBuf::from(".phoenix.js"));
     let mut debug = false;
+    let mut scale = None;
 
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -34,9 +36,14 @@ fn parse_args() -> CliArgs {
                     config = PathBuf::from(p);
                 }
             }
+            "--scale" | "-s" => {
+                if let Some(v) = args.next() {
+                    scale = v.parse::<f32>().ok().filter(|&s| s > 0.0);
+                }
+            }
             "--debug" | "-d" => debug = true,
             "--help" | "-h" => {
-                println!("Usage: phoenix-river [--config <path>] [--debug]");
+                println!("Usage: phoenix-river [--config <path>] [--scale <factor>] [--debug]");
                 std::process::exit(0);
             }
             other => {
@@ -45,7 +52,11 @@ fn parse_args() -> CliArgs {
             }
         }
     }
-    CliArgs { config, debug }
+    CliArgs {
+        config,
+        debug,
+        scale,
+    }
 }
 
 fn load_config_into_state(state: &mut RiverAppState, config_path: &PathBuf) {
@@ -97,10 +108,14 @@ fn main() {
     display.get_registry(&qh, ());
 
     let mut app_state = RiverAppState::new(host_state.clone());
+    app_state.desired_scale = args.scale;
+    // Two roundtrips ensure registry globals AND initial wl_output names/scales/dimensions arrive
+    // before .phoenix.js runs its startup sync.
     if let Err(e) = event_queue.roundtrip(&mut app_state) {
         eprintln!("[phoenix-river] initial Wayland roundtrip failed: {e}");
         std::process::exit(1);
     }
+    let _ = event_queue.roundtrip(&mut app_state);
 
     if app_state.wm.is_none() {
         eprintln!(
