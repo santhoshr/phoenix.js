@@ -1,6 +1,7 @@
 /**
  * Platform abstraction layer allowing the same `.phoenix.js` bundle to run on
- * macOS (Phoenix.app) and Windows (phoenix-win.exe) without changing macOS behavior.
+ * macOS (Phoenix.app), Windows (phoenix-win.exe), and Linux (phoenix-river)
+ * without changing macOS behavior.
  */
 
 export function isWindows(): boolean {
@@ -11,32 +12,54 @@ export function isWindows(): boolean {
   }
 }
 
+export function isLinux(): boolean {
+  try {
+    return typeof Phoenix !== 'undefined' && Phoenix.platform === 'linux';
+  } catch (e) {
+    return false;
+  }
+}
+
+export function isNonMac(): boolean {
+  return isWindows() || isLinux();
+}
+
 export function defaultTerminalApps(): string[] {
   if (isWindows()) {
     return ['WindowsTerminal', 'wezterm-gui', 'alacritty', 'pwsh', 'cmd'];
+  }
+  if (isLinux()) {
+    return ['foot', 'kitty', 'alacritty', 'wezterm', 'ghostty'];
   }
   return ['Ghostty', 'iTerm', 'Alacritty', 'kitty', 'WezTerm', 'Terminal'];
 }
 
 export function defaultHudFont(): string {
-  return isWindows() ? 'Cascadia Mono' : 'Menlo';
+  if (isWindows()) return 'Cascadia Mono';
+  if (isLinux()) return 'JetBrains Mono';
+  return 'Menlo';
 }
 
 export function desktopFallbackAppName(): string {
-  return isWindows() ? 'explorer' : 'Finder';
+  if (isWindows()) return 'explorer';
+  if (isLinux()) return 'desktop';
+  return 'Finder';
 }
 
 export function shellPromptTitle(): string {
-  return isWindows() ? 'Run command (cmd /c):' : 'Run command (/bin/zsh -c):';
+  if (isWindows()) return 'Run command (cmd /c):';
+  if (isLinux()) return 'Run command (sh -c):';
+  return 'Run command (/bin/zsh -c):';
 }
 
 /**
  * Computes the off-screen parking point for hidden workspace/scratchpad windows.
  * On macOS, WindowServer clamps coordinates to screen bounds so a 2px corner sliver is used.
  * On Windows, (-25000, -25000) moves cleanly off all monitors (avoiding -32000 reserved for IsIconic).
+ * On Linux (phoenix-river), coordinates <= -10000 are translated to `river_window_v1.hide()`.
  */
 export function parkPoint(scr: Screen): Point {
-  if (isWindows()) {
+  if (isNonMac()) {
     return { x: -25000, y: -25000 };
   }
   const svf = scr.flippedVisibleFrame();
@@ -51,6 +74,10 @@ export function runShell(cmd: string, cb?: (task: Task) => void): void {
     Task.run('cmd.exe', ['/d', '/c', cmd], cb);
     return;
   }
+  if (isLinux()) {
+    Task.run('/bin/sh', ['-c', cmd], cb);
+    return;
+  }
   Task.run('/bin/zsh', ['-c', cmd], cb);
 }
 
@@ -59,33 +86,49 @@ export function runLoginShell(cmd: string, cb?: (task: Task) => void): void {
     Task.run('cmd.exe', ['/d', '/c', cmd], cb);
     return;
   }
+  if (isLinux()) {
+    Task.run('/bin/sh', ['-c', 'exec "${SHELL:-/bin/sh}" -lc "$1"', '_', cmd], cb);
+    return;
+  }
   Task.run('/bin/zsh', ['-lc', cmd], cb);
 }
 
 /**
- * Spawns a new terminal window on Windows (preferring Windows Terminal `-w new`,
- * then WezTerm, Alacritty, PowerShell 7, and cmd.exe). Returns true if handled.
+ * Spawns a new terminal window on Windows or Linux. Returns true if handled.
  */
 export function launchNewTerminal(): boolean {
-  if (!isWindows()) return false;
-  const candidates: Array<{ exe: string; args: string[] }> = [
-    { exe: 'wt.exe', args: ['-w', 'new'] },
-    { exe: 'wezterm-gui.exe', args: [] },
-    { exe: 'alacritty.exe', args: [] },
-    { exe: 'pwsh.exe', args: [] },
-    { exe: 'cmd.exe', args: [] },
-  ];
-  const tryNext = (idx: number) => {
-    if (idx >= candidates.length) return;
-    const { exe, args } = candidates[idx];
-    Task.run(exe, args, (task) => {
-      if (task.status !== 0 && task.error) {
-        tryNext(idx + 1);
-      }
-    });
-  };
-  tryNext(0);
-  return true;
+  if (isWindows()) {
+    const candidates: Array<{ exe: string; args: string[] }> = [
+      { exe: 'wt.exe', args: ['-w', 'new'] },
+      { exe: 'wezterm-gui.exe', args: [] },
+      { exe: 'alacritty.exe', args: [] },
+      { exe: 'pwsh.exe', args: [] },
+      { exe: 'cmd.exe', args: [] },
+    ];
+    const tryNext = (idx: number) => {
+      if (idx >= candidates.length) return;
+      const { exe, args } = candidates[idx];
+      Task.run(exe, args, (task) => {
+        if (task.status !== 0 && task.error) {
+          tryNext(idx + 1);
+        }
+      });
+    };
+    tryNext(0);
+    return true;
+  }
+  if (isLinux()) {
+    Task.run(
+      '/bin/sh',
+      [
+        '-c',
+        'for t in "$TERMINAL" foot kitty alacritty wezterm ghostty x-terminal-emulator; do [ -n "$t" ] && command -v "$t" >/dev/null 2>&1 && exec "$t"; done; exit 1',
+      ],
+      undefined
+    );
+    return true;
+  }
+  return false;
 }
 
 export function openApp(
@@ -93,7 +136,7 @@ export function openApp(
   bundleId?: string | null,
   onDone?: (ok: boolean) => void
 ): void {
-  if (isWindows()) {
+  if (isNonMac()) {
     const target = appName || bundleId || '';
     if (!target) {
       if (onDone) onDone(false);
@@ -151,7 +194,7 @@ export function openApp(
 }
 
 export function copyText(text: string): void {
-  if (isWindows() && typeof Phoenix.copy === 'function') {
+  if (isNonMac() && typeof Phoenix.copy === 'function') {
     try {
       Phoenix.copy(text);
     } catch (e) {}
@@ -163,7 +206,7 @@ export function copyText(text: string): void {
 }
 
 export function sleepDisplays(): void {
-  if (isWindows() && typeof Phoenix.sleepDisplays === 'function') {
+  if (isNonMac() && typeof Phoenix.sleepDisplays === 'function') {
     try {
       Phoenix.sleepDisplays();
     } catch (e) {}
@@ -178,6 +221,16 @@ export function quitHost(): void {
   if (isWindows()) {
     try {
       const app = App.get('phoenix-win') || App.get('PhoenixWin');
+      if (app) {
+        app.terminate({ force: false });
+        return;
+      }
+    } catch (e) {}
+    return;
+  }
+  if (isLinux()) {
+    try {
+      const app = App.get('phoenix-river');
       if (app) {
         app.terminate({ force: false });
         return;

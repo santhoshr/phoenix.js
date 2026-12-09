@@ -1,4 +1,4 @@
-import { defaultHudFont, defaultTerminalApps, isWindows } from './platform';
+import { defaultHudFont, defaultTerminalApps, isLinux, isWindows } from './platform';
 import type { HideStrategy, HudCorner } from './types/wm';
 
 // ============================================================================
@@ -22,7 +22,7 @@ export const KEY_CONFIG: { META: ModifierKey[]; ALTMETA: ModifierKey[] } = {
 };
 
 export function formatModName(mods: ModifierKey[]): string {
-  const cmdLabel = isWindows() ? 'Win' : 'Cmd';
+  const cmdLabel = isWindows() ? 'Win' : isLinux() ? 'Super' : 'Cmd';
   const map: Record<string, string> = {
     ctrl: 'Ctrl',
     control: 'Ctrl',

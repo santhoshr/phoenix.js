@@ -1,0 +1,1059 @@
+//! Wayland & River protocol state machine with compile-time phase safety.
+//!
+//! `river_window_v1`, `river_node_v1`, `river_seat_v1`, and `river_xkb_binding_v1`
+//! handles are private to this module and only operated on inside `on_manage_start`
+//! (`ManageCtx`) and `on_render_start` (`RenderCtx`), enforcing River's two-phase
+//! protocol rules by construction.
+
+use crate::host::coords::Rect;
+use crate::host::desired::{DesiredWindowState, OutputState};
+use crate::host::script_host::{HostState, ScriptHost};
+use crate::wayland::protocols::{
+    river_layer_shell_v1::{
+        river_layer_shell_output_v1, river_layer_shell_seat_v1, river_layer_shell_v1,
+    },
+    river_window_management_v1::{
+        river_node_v1, river_output_v1, river_seat_v1, river_window_manager_v1, river_window_v1,
+    },
+    river_xkb_bindings_v1::{river_xkb_binding_v1, river_xkb_bindings_v1},
+};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashSet};
+use std::rc::Rc;
+use wayland_client::protocol::{wl_compositor, wl_output, wl_registry, wl_shm};
+use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum};
+use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1;
+
+/// Rendering-phase operations are legal during either a manage sequence or a render sequence.
+trait RenderOps {
+    fn set_window_hidden(&self, win: &river_window_v1::RiverWindowV1, hide: bool);
+    fn set_node_position(&self, node: &river_node_v1::RiverNodeV1, x: i32, y: i32);
+    fn place_node_top(&self, node: &river_node_v1::RiverNodeV1);
+    fn set_window_borders(
+        &self,
+        win: &river_window_v1::RiverWindowV1,
+        width: i32,
+        rgba: (u32, u32, u32, u32),
+    );
+    fn set_window_clip(&self, win: &river_window_v1::RiverWindowV1, w: i32, h: i32);
+}
+
+struct ManageCtx;
+struct RenderCtx;
+
+impl ManageCtx {
+    fn propose_dimensions(&self, win: &river_window_v1::RiverWindowV1, w: i32, h: i32) {
+        win.propose_dimensions(w.max(1), h.max(1));
+    }
+    fn use_ssd(&self, win: &river_window_v1::RiverWindowV1) {
+        win.use_ssd();
+    }
+    fn set_fullscreen(
+        &self,
+        win: &river_window_v1::RiverWindowV1,
+        output: Option<&river_output_v1::RiverOutputV1>,
+    ) {
+        if let Some(out) = output {
+            win.fullscreen(out);
+        } else {
+            win.exit_fullscreen();
+        }
+    }
+    fn close_window(&self, win: &river_window_v1::RiverWindowV1) {
+        win.close();
+    }
+    fn focus_window(&self, seat: &river_seat_v1::RiverSeatV1, win: &river_window_v1::RiverWindowV1) {
+        seat.focus_window(win);
+    }
+    fn enable_binding(&self, b: &river_xkb_binding_v1::RiverXkbBindingV1) {
+        b.enable();
+    }
+    fn disable_binding(&self, b: &river_xkb_binding_v1::RiverXkbBindingV1) {
+        b.disable();
+    }
+}
+
+impl RenderOps for ManageCtx {
+    fn set_window_hidden(&self, win: &river_window_v1::RiverWindowV1, hide: bool) {
+        if hide {
+            win.hide();
+        } else {
+            win.show();
+        }
+    }
+    fn set_node_position(&self, node: &river_node_v1::RiverNodeV1, x: i32, y: i32) {
+        node.set_position(x, y);
+    }
+    fn place_node_top(&self, node: &river_node_v1::RiverNodeV1) {
+        node.place_top();
+    }
+    fn set_window_borders(
+        &self,
+        win: &river_window_v1::RiverWindowV1,
+        width: i32,
+        (r, g, b, a): (u32, u32, u32, u32),
+    ) {
+        if width <= 0 {
+            win.set_borders(river_window_v1::Edges::None, 0, 0, 0, 0, 0);
+        } else {
+            let all = river_window_v1::Edges::Top
+                | river_window_v1::Edges::Bottom
+                | river_window_v1::Edges::Left
+                | river_window_v1::Edges::Right;
+            win.set_borders(all, width, r, g, b, a);
+        }
+    }
+    fn set_window_clip(&self, win: &river_window_v1::RiverWindowV1, w: i32, h: i32) {
+        if win.version() >= 2 {
+            win.set_clip_box(0, 0, w.max(0), h.max(0));
+        }
+    }
+}
+
+impl RenderOps for RenderCtx {
+    fn set_window_hidden(&self, win: &river_window_v1::RiverWindowV1, hide: bool) {
+        if hide {
+            win.hide();
+        } else {
+            win.show();
+        }
+    }
+    fn set_node_position(&self, node: &river_node_v1::RiverNodeV1, x: i32, y: i32) {
+        node.set_position(x, y);
+    }
+    fn place_node_top(&self, node: &river_node_v1::RiverNodeV1) {
+        node.place_top();
+    }
+    fn set_window_borders(
+        &self,
+        win: &river_window_v1::RiverWindowV1,
+        width: i32,
+        (r, g, b, a): (u32, u32, u32, u32),
+    ) {
+        if width <= 0 {
+            win.set_borders(river_window_v1::Edges::None, 0, 0, 0, 0, 0);
+        } else {
+            let all = river_window_v1::Edges::Top
+                | river_window_v1::Edges::Bottom
+                | river_window_v1::Edges::Left
+                | river_window_v1::Edges::Right;
+            win.set_borders(all, width, r, g, b, a);
+        }
+    }
+    fn set_window_clip(&self, win: &river_window_v1::RiverWindowV1, w: i32, h: i32) {
+        if win.version() >= 2 {
+            win.set_clip_box(0, 0, w.max(0), h.max(0));
+        }
+    }
+}
+
+struct RiverWindowHandle {
+    win: river_window_v1::RiverWindowV1,
+    node: river_node_v1::RiverNodeV1,
+    announced_to_js: bool,
+    ssd_requested: bool,
+    last_proposed: Option<(i32, i32)>,
+    last_fullscreen: bool,
+    last_hidden: Option<bool>,
+}
+
+struct RiverOutputHandle {
+    id: u32,
+    river_output: river_output_v1::RiverOutputV1,
+    layer_output: Option<river_layer_shell_output_v1::RiverLayerShellOutputV1>,
+    wl_output_name: Option<u32>,
+    connector_name: String,
+    bounds: Rect,
+    work_area: Rect,
+}
+
+struct RiverSeatHandle {
+    seat: river_seat_v1::RiverSeatV1,
+    layer_seat: Option<river_layer_shell_seat_v1::RiverLayerShellSeatV1>,
+    layer_exclusive_focus: bool,
+}
+
+pub enum QueuedJsEvent {
+    WindowOpened(u32),
+    WindowClosed(u32),
+    WindowFocused(u32),
+    AppLaunched(String),
+    AppActivated(String),
+    AppTerminated(String),
+    ScreensChanged,
+    KeyPressed(u32),
+}
+
+pub struct RiverAppState {
+    pub host_state: Rc<RefCell<HostState>>,
+    pub script_host: Option<ScriptHost>,
+    pub compositor: Option<wl_compositor::WlCompositor>,
+    pub shm: Option<wl_shm::WlShm>,
+    pub layer_shell: Option<zwlr_layer_shell_v1::ZwlrLayerShellV1>,
+    pub wm: Option<river_window_manager_v1::RiverWindowManagerV1>,
+    pub xkb_bindings: Option<river_xkb_bindings_v1::RiverXkbBindingsV1>,
+    pub river_layer_shell: Option<river_layer_shell_v1::RiverLayerShellV1>,
+
+    windows: BTreeMap<u32, RiverWindowHandle>,
+    outputs: BTreeMap<u32, RiverOutputHandle>,
+    wl_output_names: BTreeMap<u32, String>,
+    seats: Vec<RiverSeatHandle>,
+    xkb_objects: BTreeMap<u32, river_xkb_binding_v1::RiverXkbBindingV1>,
+
+    next_win_id: u32,
+    next_output_id: u32,
+    queued_events: Vec<QueuedJsEvent>,
+    seen_app_ids: HashSet<String>,
+    last_focused_app: Option<String>,
+    last_committed_focus: Option<u32>,
+
+    pub in_manage: bool,
+    pub session_locked: bool,
+    pub unavailable: bool,
+    pub finished: bool,
+}
+
+impl RiverAppState {
+    pub fn new(host_state: Rc<RefCell<HostState>>) -> Self {
+        Self {
+            host_state,
+            script_host: None,
+            compositor: None,
+            shm: None,
+            layer_shell: None,
+            wm: None,
+            xkb_bindings: None,
+            river_layer_shell: None,
+            windows: BTreeMap::new(),
+            outputs: BTreeMap::new(),
+            wl_output_names: BTreeMap::new(),
+            seats: Vec::new(),
+            xkb_objects: BTreeMap::new(),
+            next_win_id: 1,
+            next_output_id: 1,
+            queued_events: Vec::new(),
+            seen_app_ids: HashSet::new(),
+            last_focused_app: None,
+            last_committed_focus: None,
+            in_manage: false,
+            session_locked: false,
+            unavailable: false,
+            finished: false,
+        }
+    }
+
+    pub fn request_manage_dirty_if_needed(&self) {
+        if self.in_manage {
+            return;
+        }
+        let dirty = self.host_state.borrow().desired.dirty;
+        if dirty && let Some(wm) = &self.wm {
+            wm.manage_dirty();
+        }
+    }
+
+    fn sync_outputs_to_desired(&mut self) {
+        let mut list: Vec<OutputState> = self
+            .outputs
+            .values()
+            .map(|o| OutputState {
+                id: o.id,
+                name: o.connector_name.clone(),
+                bounds: o.bounds,
+                work_area: o.work_area,
+            })
+            .collect();
+        // Sort primary (0,0) first.
+        list.sort_by_key(|o| {
+            let is_primary = o.bounds.x == 0.0 && o.bounds.y == 0.0;
+            (!is_primary, o.id)
+        });
+        self.host_state.borrow_mut().desired.outputs = list;
+    }
+
+    fn drain_events_to_js(&mut self) {
+        let events = std::mem::take(&mut self.queued_events);
+        let Some(host) = &self.script_host else {
+            return;
+        };
+        for ev in events {
+            let res = match ev {
+                QueuedJsEvent::WindowOpened(id) => host.dispatch_window_event("windowDidOpen", id),
+                QueuedJsEvent::WindowClosed(id) => host.dispatch_window_event("windowDidClose", id),
+                QueuedJsEvent::WindowFocused(id) => {
+                    host.dispatch_window_event("windowDidFocus", id)
+                }
+                QueuedJsEvent::AppLaunched(app) => host.dispatch_app_event("appDidLaunch", &app),
+                QueuedJsEvent::AppActivated(app) => host.dispatch_app_event("appDidActivate", &app),
+                QueuedJsEvent::AppTerminated(app) => {
+                    host.dispatch_app_event("appDidTerminate", &app)
+                }
+                QueuedJsEvent::ScreensChanged => host.dispatch_unit_event("screensDidChange"),
+                QueuedJsEvent::KeyPressed(bid) => {
+                    if self.session_locked {
+                        Ok(())
+                    } else {
+                        host.dispatch_key(bid, false)
+                    }
+                }
+            };
+            if let Err(err) = res {
+                eprintln!("[phoenix-river] JS event error: {err}");
+            }
+        }
+    }
+
+    fn on_manage_start(&mut self, qh: &QueueHandle<Self>) {
+        self.in_manage = true;
+        self.sync_outputs_to_desired();
+
+        // Announce newly opened windows once initial properties arrived in this manage batch.
+        let new_win_ids: Vec<u32> = self
+            .windows
+            .iter()
+            .filter(|(_, h)| !h.announced_to_js)
+            .map(|(&id, _)| id)
+            .collect();
+        for id in new_win_ids {
+            if let Some(h) = self.windows.get_mut(&id) {
+                h.announced_to_js = true;
+            }
+            let app_id = self
+                .host_state
+                .borrow()
+                .desired
+                .windows
+                .get(&id)
+                .map(|w| w.app_id.clone())
+                .unwrap_or_default();
+            if !app_id.is_empty() && self.seen_app_ids.insert(app_id.clone()) {
+                self.queued_events.push(QueuedJsEvent::AppLaunched(app_id));
+            }
+            self.queued_events.push(QueuedJsEvent::WindowOpened(id));
+        }
+
+        // Run JS turn.
+        self.drain_events_to_js();
+
+        // Commit window-management state under ManageCtx.
+        let ctx = ManageCtx;
+        let primary_bounds = self
+            .host_state
+            .borrow()
+            .desired
+            .main_output()
+            .map(|o| o.work_area)
+            .unwrap_or(Rect::new(0.0, 0.0, 1280.0, 720.0));
+
+        // 1. Keybindings sync
+        let removed_keys = self.host_state.borrow_mut().keys.take_removed();
+        for kid in removed_keys {
+            if let Some(obj) = self.xkb_objects.remove(&kid) {
+                ctx.disable_binding(&obj);
+                obj.destroy();
+            }
+        }
+        if let (Some(xkb), Some(seat_handle)) = (&self.xkb_bindings, self.seats.first()) {
+            let mut st = self.host_state.borrow_mut();
+            for (kid, spec) in st.keys.bindings_mut() {
+                if !spec.needs_sync {
+                    continue;
+                }
+                let obj = self.xkb_objects.entry(*kid).or_insert_with(|| {
+                    let mods = river_seat_v1::Modifiers::from_bits_truncate(spec.modifiers);
+                    xkb.get_xkb_binding(&seat_handle.seat, spec.keysym, mods, qh, *kid)
+                });
+                if spec.enabled {
+                    ctx.enable_binding(obj);
+                } else {
+                    ctx.disable_binding(obj);
+                }
+                spec.needs_sync = false;
+            }
+        }
+
+        // 2. Window dimensions, SSD, fullscreen, close
+        let (border_w, pending_closes, focused_win, win_snapshots) = {
+            let mut st = self.host_state.borrow_mut();
+            let bw = st.desired.border_width;
+            let closes: Vec<u32> = st.desired.pending_closes.drain().collect();
+            let foc = st.desired.focused_window;
+            let snaps: Vec<DesiredWindowState> = st.desired.windows.values().cloned().collect();
+            st.desired.dirty = false;
+            (bw, closes, foc, snaps)
+        };
+
+        for cid in pending_closes {
+            if let Some(h) = self.windows.get(&cid) {
+                ctx.close_window(&h.win);
+            }
+        }
+
+        for snap in &win_snapshots {
+            let Some(h) = self.windows.get_mut(&snap.id) else {
+                continue;
+            };
+            if snap.supports_ssd && !h.ssd_requested {
+                ctx.use_ssd(&h.win);
+                h.ssd_requested = true;
+            }
+            if snap.fullscreen != h.last_fullscreen {
+                let out = self.outputs.values().next().map(|o| &o.river_output);
+                ctx.set_fullscreen(&h.win, if snap.fullscreen { out } else { None });
+                h.last_fullscreen = snap.fullscreen;
+            }
+            let target_rect = if snap.frame_assigned {
+                if snap.parked {
+                    snap.last_onscreen_frame
+                } else {
+                    snap.frame
+                }
+            } else {
+                primary_bounds
+            };
+            let bw_total = if snap.fullscreen { 0 } else { border_w * 2 };
+            let prop_w = ((target_rect.width.round() as i32) - bw_total).max(1);
+            let prop_h = ((target_rect.height.round() as i32) - bw_total).max(1);
+            if h.last_proposed != Some((prop_w, prop_h)) {
+                ctx.propose_dimensions(&h.win, prop_w, prop_h);
+                h.last_proposed = Some((prop_w, prop_h));
+            }
+        }
+
+        // 3. Seat focus (do not fight exclusive layer-shell focus)
+        if let Some(seat_h) = self.seats.first()
+            && !seat_h.layer_exclusive_focus
+            && let Some(fid) = focused_win
+            && self.last_committed_focus != Some(fid)
+            && let Some(wh) = self.windows.get(&fid)
+        {
+            ctx.focus_window(&seat_h.seat, &wh.win);
+            self.last_committed_focus = Some(fid);
+        }
+
+        if let Some(wm) = &self.wm {
+            wm.manage_finish();
+        }
+        self.in_manage = false;
+    }
+
+    fn on_render_start(&mut self) {
+        let ctx = RenderCtx;
+        let (border_w, focused_win, z_order, snaps) = {
+            let st = self.host_state.borrow();
+            (
+                st.desired.border_width,
+                st.desired.focused_window,
+                st.desired.z_order.clone(),
+                st.desired.windows.clone(),
+            )
+        };
+
+        // Hide/show, position, borders, clip boxes
+        for (id, snap) in &snaps {
+            let Some(h) = self.windows.get_mut(id) else {
+                continue;
+            };
+            let hide = snap.should_hide_in_river();
+            if h.last_hidden != Some(hide) {
+                ctx.set_window_hidden(&h.win, hide);
+                h.last_hidden = Some(hide);
+            }
+            if !hide {
+                let bw = if snap.fullscreen { 0 } else { border_w };
+                let x = snap.frame.x.round() as i32 + bw;
+                let y = snap.frame.y.round() as i32 + bw;
+                ctx.set_node_position(&h.node, x, y);
+
+                let color = if focused_win == Some(*id) {
+                    (0x7a00_0000, 0xa200_0000, 0xf700_0000, 0xffff_ffff)
+                } else {
+                    (0x3b00_0000, 0x4200_0000, 0x5200_0000, 0xffff_ffff)
+                };
+                ctx.set_window_borders(&h.win, bw, color);
+
+                let target_w = (snap.frame.width.round() as i32 - bw * 2).max(1);
+                let target_h = (snap.frame.height.round() as i32 - bw * 2).max(1);
+                if snap.actual_width > target_w || snap.actual_height > target_h {
+                    ctx.set_window_clip(&h.win, target_w, target_h);
+                } else {
+                    ctx.set_window_clip(&h.win, 0, 0);
+                }
+            }
+        }
+
+        // Bottom-to-top stacking order
+        for id in &z_order {
+            if let Some(h) = self.windows.get(id) {
+                ctx.place_node_top(&h.node);
+            }
+        }
+
+        if let Some(wm) = &self.wm {
+            wm.render_finish();
+        }
+    }
+}
+
+impl Dispatch<wl_registry::WlRegistry, ()> for RiverAppState {
+    fn event(
+        state: &mut Self,
+        registry: &wl_registry::WlRegistry,
+        event: wl_registry::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if let wl_registry::Event::Global {
+            name,
+            interface,
+            version,
+        } = event
+        {
+            match interface.as_str() {
+                "wl_compositor" => {
+                    state.compositor =
+                        Some(registry.bind::<wl_compositor::WlCompositor, _, _>(name, version.min(6), qh, ()));
+                }
+                "wl_shm" => {
+                    state.shm =
+                        Some(registry.bind::<wl_shm::WlShm, _, _>(name, version.min(1), qh, ()));
+                }
+                "wl_output" => {
+                    registry.bind::<wl_output::WlOutput, _, _>(name, version.min(4), qh, name);
+                }
+                "zwlr_layer_shell_v1" => {
+                    state.layer_shell = Some(
+                        registry.bind::<zwlr_layer_shell_v1::ZwlrLayerShellV1, _, _>(
+                            name,
+                            version.min(4),
+                            qh,
+                            (),
+                        ),
+                    );
+                }
+                "river_window_manager_v1" => {
+                    state.wm = Some(
+                        registry.bind::<river_window_manager_v1::RiverWindowManagerV1, _, _>(
+                            name,
+                            version.min(4),
+                            qh,
+                            (),
+                        ),
+                    );
+                }
+                "river_xkb_bindings_v1" => {
+                    state.xkb_bindings = Some(
+                        registry.bind::<river_xkb_bindings_v1::RiverXkbBindingsV1, _, _>(
+                            name,
+                            version.min(2),
+                            qh,
+                            (),
+                        ),
+                    );
+                }
+                "river_layer_shell_v1" => {
+                    state.river_layer_shell = Some(
+                        registry.bind::<river_layer_shell_v1::RiverLayerShellV1, _, _>(
+                            name,
+                            version.min(1),
+                            qh,
+                            (),
+                        ),
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+impl Dispatch<wl_compositor::WlCompositor, ()> for RiverAppState {
+    fn event(
+        _: &mut Self,
+        _: &wl_compositor::WlCompositor,
+        _: wl_compositor::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<wl_shm::WlShm, ()> for RiverAppState {
+    fn event(
+        _: &mut Self,
+        _: &wl_shm::WlShm,
+        _: wl_shm::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<wl_output::WlOutput, u32> for RiverAppState {
+    fn event(
+        state: &mut Self,
+        _: &wl_output::WlOutput,
+        event: wl_output::Event,
+        &global_name: &u32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_output::Event::Name { name } = event {
+            state.wl_output_names.insert(global_name, name.clone());
+            for o in state.outputs.values_mut() {
+                if o.wl_output_name == Some(global_name) {
+                    o.connector_name = name.clone();
+                }
+            }
+        }
+    }
+}
+
+impl Dispatch<zwlr_layer_shell_v1::ZwlrLayerShellV1, ()> for RiverAppState {
+    fn event(
+        _: &mut Self,
+        _: &zwlr_layer_shell_v1::ZwlrLayerShellV1,
+        _: zwlr_layer_shell_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<river_window_manager_v1::RiverWindowManagerV1, ()> for RiverAppState {
+    fn event(
+        state: &mut Self,
+        _: &river_window_manager_v1::RiverWindowManagerV1,
+        event: river_window_manager_v1::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        match event {
+            river_window_manager_v1::Event::Unavailable => {
+                eprintln!("[phoenix-river] error: another window manager is already running on River");
+                state.unavailable = true;
+            }
+            river_window_manager_v1::Event::Finished => {
+                state.finished = true;
+            }
+            river_window_manager_v1::Event::ManageStart => {
+                state.on_manage_start(qh);
+            }
+            river_window_manager_v1::Event::RenderStart => {
+                state.on_render_start();
+            }
+            river_window_manager_v1::Event::SessionLocked => {
+                state.session_locked = true;
+            }
+            river_window_manager_v1::Event::SessionUnlocked => {
+                state.session_locked = false;
+            }
+            river_window_manager_v1::Event::Window { id: win } => {
+                let win_id = state.next_win_id;
+                state.next_win_id += 1;
+                let node = win.get_node(qh, win_id);
+                let initial = state
+                    .host_state
+                    .borrow()
+                    .desired
+                    .main_output()
+                    .map(|o| o.work_area)
+                    .unwrap_or(Rect::new(0.0, 0.0, 1280.0, 720.0));
+                state
+                    .host_state
+                    .borrow_mut()
+                    .desired
+                    .add_window(DesiredWindowState::new(win_id, initial));
+                state.windows.insert(
+                    win_id,
+                    RiverWindowHandle {
+                        win,
+                        node,
+                        announced_to_js: false,
+                        ssd_requested: false,
+                        last_proposed: None,
+                        last_fullscreen: false,
+                        last_hidden: None,
+                    },
+                );
+            }
+            river_window_manager_v1::Event::Output { id: out } => {
+                let oid = state.next_output_id;
+                state.next_output_id += 1;
+                let layer_output = state
+                    .river_layer_shell
+                    .as_ref()
+                    .map(|ls| ls.get_output(&out, qh, oid));
+                state.outputs.insert(
+                    oid,
+                    RiverOutputHandle {
+                        id: oid,
+                        river_output: out,
+                        layer_output,
+                        wl_output_name: None,
+                        connector_name: format!("OUT-{oid}"),
+                        bounds: Rect::new(0.0, 0.0, 1920.0, 1080.0),
+                        work_area: Rect::new(0.0, 0.0, 1920.0, 1080.0),
+                    },
+                );
+                state.queued_events.push(QueuedJsEvent::ScreensChanged);
+            }
+            river_window_manager_v1::Event::Seat { id: seat } => {
+                let seat_idx = state.seats.len();
+                let layer_seat = state
+                    .river_layer_shell
+                    .as_ref()
+                    .map(|ls| ls.get_seat(&seat, qh, seat_idx));
+                state.seats.push(RiverSeatHandle {
+                    seat,
+                    layer_seat,
+                    layer_exclusive_focus: false,
+                });
+            }
+        }
+    }
+
+    wayland_client::event_created_child!(RiverAppState, river_window_manager_v1::RiverWindowManagerV1, [
+        river_window_manager_v1::EVT_WINDOW_OPCODE => (river_window_v1::RiverWindowV1, ()),
+        river_window_manager_v1::EVT_OUTPUT_OPCODE => (river_output_v1::RiverOutputV1, ()),
+        river_window_manager_v1::EVT_SEAT_OPCODE => (river_seat_v1::RiverSeatV1, ()),
+    ]);
+}
+
+impl Dispatch<river_window_v1::RiverWindowV1, ()> for RiverAppState {
+    fn event(
+        state: &mut Self,
+        proxy: &river_window_v1::RiverWindowV1,
+        event: river_window_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let Some(win_id) = state
+            .windows
+            .iter()
+            .find(|(_, h)| h.win == *proxy)
+            .map(|(&id, _)| id)
+        else {
+            return;
+        };
+
+        match event {
+            river_window_v1::Event::Closed => {
+                let closed_app = state
+                    .host_state
+                    .borrow()
+                    .desired
+                    .windows
+                    .get(&win_id)
+                    .map(|w| w.app_id.clone())
+                    .unwrap_or_default();
+                if let Some(h) = state.windows.remove(&win_id) {
+                    h.node.destroy();
+                    h.win.destroy();
+                }
+                state.host_state.borrow_mut().desired.remove_window(win_id);
+                state
+                    .queued_events
+                    .push(QueuedJsEvent::WindowClosed(win_id));
+                if !closed_app.is_empty() {
+                    let still_exists = state
+                        .host_state
+                        .borrow()
+                        .desired
+                        .windows
+                        .values()
+                        .any(|w| w.app_id == closed_app);
+                    if !still_exists {
+                        state.seen_app_ids.remove(&closed_app);
+                        state
+                            .queued_events
+                            .push(QueuedJsEvent::AppTerminated(closed_app));
+                    }
+                }
+            }
+            river_window_v1::Event::AppId { app_id } => {
+                if let Some(w) = state.host_state.borrow_mut().desired.windows.get_mut(&win_id) {
+                    w.app_id = app_id.unwrap_or_default();
+                }
+            }
+            river_window_v1::Event::Title { title } => {
+                if let Some(w) = state.host_state.borrow_mut().desired.windows.get_mut(&win_id) {
+                    w.title = title.unwrap_or_default();
+                }
+            }
+            river_window_v1::Event::Dimensions { width, height } => {
+                if let Some(w) = state.host_state.borrow_mut().desired.windows.get_mut(&win_id) {
+                    w.actual_width = width;
+                    w.actual_height = height;
+                }
+            }
+            river_window_v1::Event::DimensionsHint {
+                min_width,
+                min_height,
+                max_width,
+                max_height,
+            } => {
+                if let Some(w) = state.host_state.borrow_mut().desired.windows.get_mut(&win_id) {
+                    w.fixed_size_dialog = min_width > 0
+                        && min_width == max_width
+                        && min_height > 0
+                        && min_height == max_height;
+                }
+            }
+            river_window_v1::Event::Parent { parent } => {
+                if let Some(w) = state.host_state.borrow_mut().desired.windows.get_mut(&win_id) {
+                    w.has_parent = parent.is_some();
+                }
+            }
+            river_window_v1::Event::DecorationHint { hint } => {
+                if let Some(w) = state.host_state.borrow_mut().desired.windows.get_mut(&win_id) {
+                    w.supports_ssd = !matches!(
+                        hint,
+                        WEnum::Value(river_window_v1::DecorationHint::OnlySupportsCsd)
+                    );
+                }
+            }
+            river_window_v1::Event::FullscreenRequested { .. } => {
+                state
+                    .host_state
+                    .borrow_mut()
+                    .desired
+                    .set_window_fullscreen(win_id, true);
+            }
+            river_window_v1::Event::ExitFullscreenRequested => {
+                state
+                    .host_state
+                    .borrow_mut()
+                    .desired
+                    .set_window_fullscreen(win_id, false);
+            }
+            river_window_v1::Event::MinimizeRequested => {
+                state
+                    .host_state
+                    .borrow_mut()
+                    .desired
+                    .minimize_window(win_id);
+            }
+            river_window_v1::Event::UnreliablePid { unreliable_pid } => {
+                if let Some(w) = state.host_state.borrow_mut().desired.windows.get_mut(&win_id) {
+                    w.unreliable_pid = unreliable_pid.max(0) as u32;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<river_node_v1::RiverNodeV1, u32> for RiverAppState {
+    fn event(
+        _: &mut Self,
+        _: &river_node_v1::RiverNodeV1,
+        _: river_node_v1::Event,
+        _: &u32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<river_output_v1::RiverOutputV1, ()> for RiverAppState {
+    fn event(
+        state: &mut Self,
+        proxy: &river_output_v1::RiverOutputV1,
+        event: river_output_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let Some(oid) = state
+            .outputs
+            .iter()
+            .find(|(_, o)| o.river_output == *proxy)
+            .map(|(&id, _)| id)
+        else {
+            return;
+        };
+        match event {
+            river_output_v1::Event::Removed => {
+                if let Some(o) = state.outputs.remove(&oid) {
+                    if let Some(lo) = o.layer_output {
+                        lo.destroy();
+                    }
+                    o.river_output.destroy();
+                }
+                state.queued_events.push(QueuedJsEvent::ScreensChanged);
+            }
+            river_output_v1::Event::WlOutput { name } => {
+                if let Some(o) = state.outputs.get_mut(&oid) {
+                    o.wl_output_name = Some(name);
+                    if let Some(conn) = state.wl_output_names.get(&name) {
+                        o.connector_name = conn.clone();
+                    }
+                }
+            }
+            river_output_v1::Event::Position { x, y } => {
+                if let Some(o) = state.outputs.get_mut(&oid) {
+                    o.bounds.x = x as f64;
+                    o.bounds.y = y as f64;
+                    o.work_area.x = x as f64;
+                    o.work_area.y = y as f64;
+                }
+                state.queued_events.push(QueuedJsEvent::ScreensChanged);
+            }
+            river_output_v1::Event::Dimensions { width, height } => {
+                if let Some(o) = state.outputs.get_mut(&oid) {
+                    o.bounds.width = width as f64;
+                    o.bounds.height = height as f64;
+                    o.work_area.width = width as f64;
+                    o.work_area.height = height as f64;
+                }
+                state.queued_events.push(QueuedJsEvent::ScreensChanged);
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<river_seat_v1::RiverSeatV1, ()> for RiverAppState {
+    fn event(
+        state: &mut Self,
+        proxy: &river_seat_v1::RiverSeatV1,
+        event: river_seat_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let river_seat_v1::Event::Removed = event {
+            if let Some(idx) = state.seats.iter().position(|s| s.seat == *proxy) {
+                let removed = state.seats.remove(idx);
+                if let Some(ls) = removed.layer_seat {
+                    ls.destroy();
+                }
+                removed.seat.destroy();
+            }
+            return;
+        }
+        if let river_seat_v1::Event::WindowInteraction { window } = event
+            && let Some(win_id) = state
+                .windows
+                .iter()
+                .find(|(_, h)| h.win == window)
+                .map(|(&id, _)| id)
+        {
+            let changed = state.host_state.borrow().desired.focused_window != Some(win_id);
+            if changed {
+                state.host_state.borrow_mut().desired.focus_window(win_id);
+                state
+                    .queued_events
+                    .push(QueuedJsEvent::WindowFocused(win_id));
+                let app = state
+                    .host_state
+                    .borrow()
+                    .desired
+                    .windows
+                    .get(&win_id)
+                    .map(|w| w.app_id.clone())
+                    .unwrap_or_default();
+                if !app.is_empty() && state.last_focused_app.as_deref() != Some(app.as_str()) {
+                    state.last_focused_app = Some(app.clone());
+                    state.queued_events.push(QueuedJsEvent::AppActivated(app));
+                }
+            }
+        }
+    }
+}
+
+impl Dispatch<river_layer_shell_v1::RiverLayerShellV1, ()> for RiverAppState {
+    fn event(
+        _: &mut Self,
+        _: &river_layer_shell_v1::RiverLayerShellV1,
+        _: river_layer_shell_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<river_layer_shell_output_v1::RiverLayerShellOutputV1, u32> for RiverAppState {
+    fn event(
+        state: &mut Self,
+        _: &river_layer_shell_output_v1::RiverLayerShellOutputV1,
+        event: river_layer_shell_output_v1::Event,
+        &oid: &u32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let river_layer_shell_output_v1::Event::NonExclusiveArea {
+            x,
+            y,
+            width,
+            height,
+        } = event
+            && let Some(o) = state.outputs.get_mut(&oid)
+        {
+            o.work_area = Rect::new(x as f64, y as f64, width as f64, height as f64);
+            state.queued_events.push(QueuedJsEvent::ScreensChanged);
+        }
+    }
+}
+
+impl Dispatch<river_layer_shell_seat_v1::RiverLayerShellSeatV1, usize> for RiverAppState {
+    fn event(
+        state: &mut Self,
+        _: &river_layer_shell_seat_v1::RiverLayerShellSeatV1,
+        event: river_layer_shell_seat_v1::Event,
+        &seat_idx: &usize,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let Some(seat) = state.seats.get_mut(seat_idx) {
+            match event {
+                river_layer_shell_seat_v1::Event::FocusExclusive => {
+                    seat.layer_exclusive_focus = true;
+                }
+                river_layer_shell_seat_v1::Event::FocusNonExclusive
+                | river_layer_shell_seat_v1::Event::FocusNone => {
+                    seat.layer_exclusive_focus = false;
+                    // Force re-commit of focused window on next manage pass
+                    state.last_committed_focus = None;
+                }
+            }
+        }
+    }
+}
+
+impl Dispatch<river_xkb_bindings_v1::RiverXkbBindingsV1, ()> for RiverAppState {
+    fn event(
+        _: &mut Self,
+        _: &river_xkb_bindings_v1::RiverXkbBindingsV1,
+        _: river_xkb_bindings_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<river_xkb_binding_v1::RiverXkbBindingV1, u32> for RiverAppState {
+    fn event(
+        state: &mut Self,
+        _: &river_xkb_binding_v1::RiverXkbBindingV1,
+        event: river_xkb_binding_v1::Event,
+        &binding_id: &u32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let river_xkb_binding_v1::Event::Pressed = event {
+            state
+                .queued_events
+                .push(QueuedJsEvent::KeyPressed(binding_id));
+        }
+    }
+}

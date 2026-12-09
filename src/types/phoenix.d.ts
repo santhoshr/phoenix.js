@@ -5,7 +5,7 @@ declare namespace Phoenix {
     daemon?: boolean;
     openAtLogin?: boolean;
   }
-  const platform: 'windows' | 'macos' | undefined;
+  const platform: 'windows' | 'linux' | 'macos' | undefined;
   function set(preferences: Preferences): void;
   function log(...args: unknown[]): void;
   function notify(message: string): void;

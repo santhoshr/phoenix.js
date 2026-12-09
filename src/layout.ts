@@ -1,5 +1,5 @@
 import { CONFIG } from './config';
-import { isWindows, parkPoint } from './platform';
+import { isNonMac, parkPoint } from './platform';
 import { renderFrameTabBars, renderPersistentHUD } from './hud';
 import { resolveRulePseudotileRectForHash } from './rules';
 import {
@@ -91,7 +91,7 @@ export function cancelPendingFocusAssert(): void {
 
 function scheduleFinalFocusAssert(winHash: number | null): void {
   cancelPendingFocusAssert();
-  if (isWindows()) return;
+  if (isNonMac()) return;
   pendingFocusAssertHash = winHash;
   if (!winHash) return;
 

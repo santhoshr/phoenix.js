@@ -1,5 +1,5 @@
 import { CONFIG } from './config';
-import { isWindows } from './platform';
+import { isNonMac } from './platform';
 import { STATE, getVisibleWorkspaceIndices, recordWindowFocus } from './state';
 import { getLeafFrames, normalizeFrameTabsAndScroll, rectAlmostEqual } from './tree';
 import type { FrameNode, WindowLocation } from './types/wm';
@@ -105,7 +105,7 @@ const NON_NATIVE_TAB_BUNDLE_PREFIXES = [
  * existing window, which must NOT be mistaken for a native macOS tab).
  */
 export function appUsesNativeMacOSTabs(app: App | null | undefined): boolean {
-  if (isWindows() || !app) return false;
+  if (isNonMac() || !app) return false;
   try {
     const bid = (app.bundleIdentifier() || '').toLowerCase();
     if (bid && NON_NATIVE_TAB_BUNDLE_PREFIXES.some((p) => bid.startsWith(p))) {

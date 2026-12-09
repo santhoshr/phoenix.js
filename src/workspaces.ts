@@ -1,5 +1,5 @@
 import { CONFIG } from './config';
-import { desktopFallbackAppName, isWindows } from './platform';
+import { desktopFallbackAppName, isNonMac } from './platform';
 import { notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
 import { applyLayout } from './layout';
 import { applyWorkspaceRulesForWorkspace } from './rules';
@@ -207,7 +207,7 @@ export function isLikelyGuiApp(app: App | null | undefined): boolean {
   if (!app) return false;
   try {
     if (app.isTerminated() || app.isHidden()) return false;
-    if (isWindows()) return true;
+    if (isNonMac()) return true;
     const bid = app.bundleIdentifier();
     if (!bid || IGNORED_BUNDLE_IDS.has(bid) || USER_IGNORED_BUNDLE_IDS_SET.has(bid)) return false;
     const lowerBid = bid.toLowerCase();
@@ -247,7 +247,7 @@ export function discoverUncachedFullScreenSpaces(
   missingHashes: Set<number>,
   asyncChunked?: boolean
 ): void {
-  if (isWindows() || !scr || !missingHashes || missingHashes.size === 0) return;
+  if (isNonMac() || !scr || !missingHashes || missingHashes.size === 0) return;
   const now = nowMs();
   if (!asyncChunked && now - STATE.fullScreenScanAt < 5000) return;
   STATE.fullScreenScanAt = now;

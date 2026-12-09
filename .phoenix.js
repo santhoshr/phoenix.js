@@ -10,23 +10,42 @@
       return false;
     }
   }
+  function isLinux() {
+    try {
+      return typeof Phoenix !== "undefined" && Phoenix.platform === "linux";
+    } catch (e) {
+      return false;
+    }
+  }
+  function isNonMac() {
+    return isWindows() || isLinux();
+  }
   function defaultTerminalApps() {
     if (isWindows()) {
       return ["WindowsTerminal", "wezterm-gui", "alacritty", "pwsh", "cmd"];
     }
+    if (isLinux()) {
+      return ["foot", "kitty", "alacritty", "wezterm", "ghostty"];
+    }
     return ["Ghostty", "iTerm", "Alacritty", "kitty", "WezTerm", "Terminal"];
   }
   function defaultHudFont() {
-    return isWindows() ? "Cascadia Mono" : "Menlo";
+    if (isWindows()) return "Cascadia Mono";
+    if (isLinux()) return "JetBrains Mono";
+    return "Menlo";
   }
   function desktopFallbackAppName() {
-    return isWindows() ? "explorer" : "Finder";
+    if (isWindows()) return "explorer";
+    if (isLinux()) return "desktop";
+    return "Finder";
   }
   function shellPromptTitle() {
-    return isWindows() ? "Run command (cmd /c):" : "Run command (/bin/zsh -c):";
+    if (isWindows()) return "Run command (cmd /c):";
+    if (isLinux()) return "Run command (sh -c):";
+    return "Run command (/bin/zsh -c):";
   }
   function parkPoint(scr) {
-    if (isWindows()) {
+    if (isNonMac()) {
       return { x: -25e3, y: -25e3 };
     }
     const svf = scr.flippedVisibleFrame();
@@ -40,6 +59,10 @@
       Task.run("cmd.exe", ["/d", "/c", cmd], cb);
       return;
     }
+    if (isLinux()) {
+      Task.run("/bin/sh", ["-c", cmd], cb);
+      return;
+    }
     Task.run("/bin/zsh", ["-c", cmd], cb);
   }
   function runLoginShell(cmd, cb) {
@@ -47,31 +70,48 @@
       Task.run("cmd.exe", ["/d", "/c", cmd], cb);
       return;
     }
+    if (isLinux()) {
+      Task.run("/bin/sh", ["-c", 'exec "${SHELL:-/bin/sh}" -lc "$1"', "_", cmd], cb);
+      return;
+    }
     Task.run("/bin/zsh", ["-lc", cmd], cb);
   }
   function launchNewTerminal() {
-    if (!isWindows()) return false;
-    const candidates = [
-      { exe: "wt.exe", args: ["-w", "new"] },
-      { exe: "wezterm-gui.exe", args: [] },
-      { exe: "alacritty.exe", args: [] },
-      { exe: "pwsh.exe", args: [] },
-      { exe: "cmd.exe", args: [] }
-    ];
-    const tryNext = (idx) => {
-      if (idx >= candidates.length) return;
-      const { exe, args } = candidates[idx];
-      Task.run(exe, args, (task) => {
-        if (task.status !== 0 && task.error) {
-          tryNext(idx + 1);
-        }
-      });
-    };
-    tryNext(0);
-    return true;
+    if (isWindows()) {
+      const candidates = [
+        { exe: "wt.exe", args: ["-w", "new"] },
+        { exe: "wezterm-gui.exe", args: [] },
+        { exe: "alacritty.exe", args: [] },
+        { exe: "pwsh.exe", args: [] },
+        { exe: "cmd.exe", args: [] }
+      ];
+      const tryNext = (idx) => {
+        if (idx >= candidates.length) return;
+        const { exe, args } = candidates[idx];
+        Task.run(exe, args, (task) => {
+          if (task.status !== 0 && task.error) {
+            tryNext(idx + 1);
+          }
+        });
+      };
+      tryNext(0);
+      return true;
+    }
+    if (isLinux()) {
+      Task.run(
+        "/bin/sh",
+        [
+          "-c",
+          'for t in "$TERMINAL" foot kitty alacritty wezterm ghostty x-terminal-emulator; do [ -n "$t" ] && command -v "$t" >/dev/null 2>&1 && exec "$t"; done; exit 1'
+        ],
+        void 0
+      );
+      return true;
+    }
+    return false;
   }
   function openApp(appName, bundleId, onDone) {
-    if (isWindows()) {
+    if (isNonMac()) {
       const target = appName || bundleId || "";
       if (!target) {
         if (onDone) onDone(false);
@@ -125,7 +165,7 @@
     tryOpenByName();
   }
   function copyText(text) {
-    if (isWindows() && typeof Phoenix.copy === "function") {
+    if (isNonMac() && typeof Phoenix.copy === "function") {
       try {
         Phoenix.copy(text);
       } catch (e) {
@@ -138,7 +178,7 @@
     }
   }
   function sleepDisplays() {
-    if (isWindows() && typeof Phoenix.sleepDisplays === "function") {
+    if (isNonMac() && typeof Phoenix.sleepDisplays === "function") {
       try {
         Phoenix.sleepDisplays();
       } catch (e) {
@@ -154,6 +194,17 @@
     if (isWindows()) {
       try {
         const app = App.get("phoenix-win") || App.get("PhoenixWin");
+        if (app) {
+          app.terminate({ force: false });
+          return;
+        }
+      } catch (e) {
+      }
+      return;
+    }
+    if (isLinux()) {
+      try {
+        const app = App.get("phoenix-river");
         if (app) {
           app.terminate({ force: false });
           return;
@@ -184,7 +235,7 @@
     ALTMETA: [...DEFAULT_ALTMETA]
   };
   function formatModName(mods) {
-    const cmdLabel = isWindows() ? "Win" : "Cmd";
+    const cmdLabel = isWindows() ? "Win" : isLinux() ? "Super" : "Cmd";
     const map = {
       ctrl: "Ctrl",
       control: "Ctrl",
@@ -850,7 +901,7 @@
     "com.electron."
   ];
   function appUsesNativeMacOSTabs(app) {
-    if (isWindows() || !app) return false;
+    if (isNonMac() || !app) return false;
     try {
       const bid = (app.bundleIdentifier() || "").toLowerCase();
       if (bid && NON_NATIVE_TAB_BUNDLE_PREFIXES.some((p) => bid.startsWith(p))) {
@@ -1992,7 +2043,7 @@
     if (!app) return false;
     try {
       if (app.isTerminated() || app.isHidden()) return false;
-      if (isWindows()) return true;
+      if (isNonMac()) return true;
       const bid = app.bundleIdentifier();
       if (!bid || IGNORED_BUNDLE_IDS.has(bid) || USER_IGNORED_BUNDLE_IDS_SET.has(bid)) return false;
       const lowerBid = bid.toLowerCase();
@@ -2011,7 +2062,7 @@
     }
   }
   function discoverUncachedFullScreenSpaces(scr, missingHashes, asyncChunked) {
-    if (isWindows() || !scr || !missingHashes || missingHashes.size === 0) return;
+    if (isNonMac() || !scr || !missingHashes || missingHashes.size === 0) return;
     const now = nowMs();
     if (!asyncChunked && now - STATE.fullScreenScanAt < 5e3) return;
     STATE.fullScreenScanAt = now;
@@ -6896,7 +6947,7 @@
   }
   function scheduleFinalFocusAssert(winHash) {
     cancelPendingFocusAssert();
-    if (isWindows()) return;
+    if (isNonMac()) return;
     pendingFocusAssertHash = winHash;
     if (!winHash) return;
     pendingFocusAssertTimer = Timer.after(0.065, () => {
