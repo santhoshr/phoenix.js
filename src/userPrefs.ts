@@ -6,6 +6,7 @@ import {
   STORAGE_USER_PREFS_KEY,
   setMetaModifiers,
 } from './config';
+import { isLinux } from './platform';
 import { STATE } from './state';
 import type { KeyOverrideEntry, WindowKeybind, WindowRule, WorkspaceRule } from './types/wm';
 
@@ -19,6 +20,7 @@ interface StoredUserPrefs {
   rulesAutoApply?: boolean;
   keyOverrides?: KeyOverrideEntry[];
   hudVisible?: boolean;
+  desktopBg?: boolean;
   showFrameTabBars?: boolean;
   gap?: number;
   fakeNotionWM?: boolean;
@@ -218,6 +220,7 @@ export function saveUserPrefs(): void {
       actionArg: ov.actionArg,
     })),
     hudVisible: STATE.hudVisible,
+    desktopBg: STATE.desktopBg,
     showFrameTabBars: CONFIG.SHOW_FRAME_TAB_BARS,
     gap: CONFIG.GAP,
     fakeNotionWM: STATE.fakeNotionWM,
@@ -253,6 +256,9 @@ export function loadUserPrefs(): void {
     if (typeof stored.hudVisible === 'boolean') {
       STATE.hudVisible = stored.hudVisible;
     }
+    if (typeof stored.desktopBg === 'boolean') {
+      STATE.desktopBg = stored.desktopBg;
+    }
     if (typeof stored.showFrameTabBars === 'boolean') {
       CONFIG.SHOW_FRAME_TAB_BARS = stored.showFrameTabBars;
     }
@@ -284,6 +290,7 @@ export function resetUserPrefs(): void {
   STATE.keyOverrides = [];
   STATE.commandHistory = [];
   STATE.hudVisible = true;
+  STATE.desktopBg = isLinux();
   STATE.fakeNotionWM = false;
   CONFIG.SHOW_FRAME_TAB_BARS = false;
   CONFIG.GAP = 4;

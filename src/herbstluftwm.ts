@@ -11,6 +11,7 @@ import {
   getActiveWorkspace,
   getEffectivePhysicalBounds,
   getEffectiveVmBounds,
+  getFocusedVirtualMonitor,
   getScreenState,
   isVirtualMonitorActiveForCurrentWs,
   nextNodeId,
@@ -2344,6 +2345,118 @@ export function hlwmAdjustGap(mode: 'toggle' | '+' | '-' | number): void {
     renderFrameTabBars(scr);
   }
   notifyToast(`Gap: ${CONFIG.GAP}px`, 1.0);
+}
+
+/**
+ * Sets or adjusts monitor edge padding (top/right/bottom/left) on the focused monitor
+ * (Virtual Monitor if focused, else physical monitor).
+ *
+ * Supported forms:
+ * - `pad 24`                      -> all 4 edges = 24
+ * - `pad 24 0`                    -> top/bottom = 24, left/right = 0
+ * - `pad 24 0 0 0`                -> top right bottom left (herbstluftwm order)
+ * - `pad top 24` / `pad left +40` -> single edge set or +/- delta
+ * - `pad focus`                   -> toggle centered focus padding (keep top >= 24, L/R = 15%)
+ * - `pad clear` / `pad 0`         -> clear all edges to 0
+ */
+export function hlwmSetMonitorPadding(rawArg: string): boolean {
+  const scr = currentScreen();
+  const ss = getScreenState(scr);
+  if (!scr || !ss) return false;
+
+  const focusedVm = getFocusedVirtualMonitor(ss);
+  const current = focusedVm
+    ? {
+        top: focusedVm.pad?.top || 0,
+        right: focusedVm.pad?.right || 0,
+        bottom: focusedVm.pad?.bottom || 0,
+        left: focusedVm.pad?.left || 0,
+      }
+    : {
+        top: ss.physicalPad?.top || 0,
+        right: ss.physicalPad?.right || 0,
+        bottom: ss.physicalPad?.bottom || 0,
+        left: ss.physicalPad?.left || 0,
+      };
+
+  const clampPad = (v: number) => Math.max(0, Math.min(800, Math.round(v)));
+  const tokens = (rawArg || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+
+  const next = { ...current };
+  if (tokens.length === 0 || tokens[0].toLowerCase() === 'clear' || tokens[0].toLowerCase() === 'none') {
+    next.top = 0;
+    next.right = 0;
+    next.bottom = 0;
+    next.left = 0;
+  } else if (tokens[0].toLowerCase() === 'focus') {
+    const svf = scr.flippedVisibleFrame();
+    const side = clampPad(svf.width * 0.16);
+    if (current.left > 0 || current.right > 0) {
+      next.left = 0;
+      next.right = 0;
+      next.bottom = 0;
+    } else {
+      next.left = side;
+      next.right = side;
+      next.top = Math.max(current.top, 24);
+      next.bottom = Math.max(current.bottom, 24);
+    }
+  } else if (
+    tokens.length === 2 &&
+    ['top', 'up', 'right', 'bottom', 'down', 'left'].includes(tokens[0].toLowerCase())
+  ) {
+    const edgeRaw = tokens[0].toLowerCase();
+    const edge: 'top' | 'right' | 'bottom' | 'left' =
+      edgeRaw === 'up' ? 'top' : edgeRaw === 'down' ? 'bottom' : (edgeRaw as 'top' | 'right' | 'bottom' | 'left');
+    const valStr = tokens[1];
+    const isDelta = valStr.startsWith('+') || valStr.startsWith('-');
+    const num = parseInt(valStr, 10);
+    if (isNaN(num)) return false;
+    next[edge] = clampPad(isDelta ? current[edge] + num : num);
+  } else {
+    const nums = tokens.map((t) => parseInt(t, 10));
+    if (nums.some((n) => isNaN(n))) return false;
+    if (nums.length === 1) {
+      const v = clampPad(nums[0]);
+      next.top = v;
+      next.right = v;
+      next.bottom = v;
+      next.left = v;
+    } else if (nums.length === 2) {
+      next.top = clampPad(nums[0]);
+      next.bottom = clampPad(nums[0]);
+      next.right = clampPad(nums[1]);
+      next.left = clampPad(nums[1]);
+    } else if (nums.length === 3) {
+      next.top = clampPad(nums[0]);
+      next.right = clampPad(nums[1]);
+      next.left = clampPad(nums[1]);
+      next.bottom = clampPad(nums[2]);
+    } else if (nums.length === 4) {
+      next.top = clampPad(nums[0]);
+      next.right = clampPad(nums[1]);
+      next.bottom = clampPad(nums[2]);
+      next.left = clampPad(nums[3]);
+    } else {
+      return false;
+    }
+  }
+
+  if (focusedVm) {
+    focusedVm.pad = next;
+  } else {
+    ss.physicalPad = next;
+  }
+
+  applyLayout(scr, { forceResize: true, raiseAll: false, raiseActive: true, focusActive: false });
+  renderPersistentHUD(scr);
+  renderFrameTabBars(scr);
+  const monLabel = focusedVm ? focusedVm.name : 'Monitor';
+  notifyToast(`${monLabel} pad: T:${next.top} R:${next.right} B:${next.bottom} L:${next.left}`, 1.4);
+  return true;
 }
 
 function focusSiblingOfSplit(ctx: ReturnType<typeof getActiveTreeContext>, split: SplitNode): void {

@@ -106,7 +106,7 @@ pub struct DesiredState {
 impl DesiredState {
     pub fn new() -> Self {
         Self {
-            border_width: 2,
+            border_width: 3,
             ..Self::default()
         }
     }

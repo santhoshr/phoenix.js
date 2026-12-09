@@ -385,6 +385,7 @@
     managedKeys: [],
     masterKeys: [],
     hudVisible: true,
+    desktopBg: isLinux(),
     hudModal: null,
     hudShown: false,
     frameBarPool: [],
@@ -1359,16 +1360,95 @@
         };
     }
   }
+  var lastLiveHudJson = "";
+  function publishLiveHudSnapshot(scr, ss) {
+    if (!STATE.desktopBg) {
+      if (lastLiveHudJson !== "") {
+        lastLiveHudJson = "";
+        try {
+          Storage.remove("hlwm_hud_live_v1");
+        } catch (e) {
+        }
+      }
+      return;
+    }
+    if (!scr || !ss) return;
+    try {
+      const ws = getActiveWorkspace(ss);
+      if (!ws) return;
+      const svf = scr.flippedVisibleFrame();
+      if (!svf || svf.width <= 0 || svf.height <= 0) return;
+      const bounds = getEffectivePhysicalBounds(ss, svf);
+      if (!bounds || bounds.width <= 0 || bounds.height <= 0) return;
+      const gap = Math.max(0, Number(CONFIG.GAP) || 0);
+      const rects = computeFrameRects(ws.root, bounds, gap);
+      const leafFrames = getLeafFrames(ws.root);
+      let activeTitle = "";
+      const frames = leafFrames.map((f) => {
+        const base = rects[f.id] || bounds;
+        const isFocused = f.id === ws.activeFrameId;
+        const r = isFocused ? getEffectiveFrameRect(f, base, bounds, gap) : base;
+        const activeHash = f.tabs[f.activeTab];
+        const title = activeHash ? getWindowShortName(activeHash) : "";
+        if (isFocused && title) activeTitle = title;
+        return {
+          id: f.id,
+          x: Math.max(0, Math.min(1, (r.x - svf.x) / svf.width)),
+          y: Math.max(0, Math.min(1, (r.y - svf.y) / svf.height)),
+          w: Math.max(0, Math.min(1, r.width / svf.width)),
+          h: Math.max(0, Math.min(1, r.height / svf.height)),
+          active: isFocused,
+          layout: f.layout || "vertical",
+          count: f.tabs.length,
+          title
+        };
+      });
+      const workspaces = ss.workspaces.map((w) => {
+        const count = getLeafFrames(w.root).reduce((acc, f) => acc + f.tabs.length, 0);
+        return {
+          index: w.index,
+          name: w.name,
+          count,
+          active: w.index === ss.activeWsIndex
+        };
+      });
+      const statusParts = [];
+      if (STATE.lastNavLabel) statusParts.push(STATE.lastNavLabel);
+      if (STATE.lastActionLabel) statusParts.push(STATE.lastActionLabel);
+      const payload = {
+        screen: scr.identifier(),
+        activeWsIndex: ss.activeWsIndex,
+        activeWsName: ws.name,
+        activeTitle,
+        gap,
+        pad: ss.physicalPad || { top: 0, right: 0, bottom: 0, left: 0 },
+        floating: Boolean(ws.floating),
+        paused: Boolean(STATE.wmPaused),
+        workspaces,
+        frames,
+        status: statusParts.join(" | ")
+      };
+      const serialized = JSON.stringify(payload);
+      if (serialized !== lastLiveHudJson) {
+        lastLiveHudJson = serialized;
+        Storage.set("hlwm_hud_live_v1", payload);
+      }
+    } catch (e) {
+    }
+  }
   function renderPersistentHUD(screen) {
     const scr = screen || currentScreen();
     if (!scr) return;
+    const ss = getScreenState(scr);
+    if (ss) {
+      publishLiveHudSnapshot(scr, ss);
+    }
     if (!STATE.hudVisible) {
       if (STATE.hudModal && STATE.hudShown) {
         STATE.hudModal.origin = OFFSCREEN_ORIGIN;
       }
       return;
     }
-    const ss = getScreenState(scr);
     if (!ss) return;
     const physWs = ss.workspaces[ss.activeWsIndex] || ss.workspaces[0];
     const focusedVm = getFocusedVirtualMonitor(ss);
@@ -1831,6 +1911,7 @@
         actionArg: ov.actionArg
       })),
       hudVisible: STATE.hudVisible,
+      desktopBg: STATE.desktopBg,
       showFrameTabBars: CONFIG.SHOW_FRAME_TAB_BARS,
       gap: CONFIG.GAP,
       fakeNotionWM: STATE.fakeNotionWM,
@@ -1861,6 +1942,9 @@
       if (typeof stored.hudVisible === "boolean") {
         STATE.hudVisible = stored.hudVisible;
       }
+      if (typeof stored.desktopBg === "boolean") {
+        STATE.desktopBg = stored.desktopBg;
+      }
       if (typeof stored.showFrameTabBars === "boolean") {
         CONFIG.SHOW_FRAME_TAB_BARS = stored.showFrameTabBars;
       }
@@ -1887,6 +1971,7 @@
     STATE.keyOverrides = [];
     STATE.commandHistory = [];
     STATE.hudVisible = true;
+    STATE.desktopBg = isLinux();
     STATE.fakeNotionWM = false;
     CONFIG.SHOW_FRAME_TAB_BARS = false;
     CONFIG.GAP = 4;
@@ -9550,6 +9635,91 @@
     }
     notifyToast(`Gap: ${CONFIG.GAP}px`, 1);
   }
+  function hlwmSetMonitorPadding(rawArg) {
+    const scr = currentScreen();
+    const ss = getScreenState(scr);
+    if (!scr || !ss) return false;
+    const focusedVm = getFocusedVirtualMonitor(ss);
+    const current = focusedVm ? {
+      top: focusedVm.pad?.top || 0,
+      right: focusedVm.pad?.right || 0,
+      bottom: focusedVm.pad?.bottom || 0,
+      left: focusedVm.pad?.left || 0
+    } : {
+      top: ss.physicalPad?.top || 0,
+      right: ss.physicalPad?.right || 0,
+      bottom: ss.physicalPad?.bottom || 0,
+      left: ss.physicalPad?.left || 0
+    };
+    const clampPad = (v) => Math.max(0, Math.min(800, Math.round(v)));
+    const tokens = (rawArg || "").trim().split(/\s+/).filter(Boolean);
+    const next = { ...current };
+    if (tokens.length === 0 || tokens[0].toLowerCase() === "clear" || tokens[0].toLowerCase() === "none") {
+      next.top = 0;
+      next.right = 0;
+      next.bottom = 0;
+      next.left = 0;
+    } else if (tokens[0].toLowerCase() === "focus") {
+      const svf = scr.flippedVisibleFrame();
+      const side = clampPad(svf.width * 0.16);
+      if (current.left > 0 || current.right > 0) {
+        next.left = 0;
+        next.right = 0;
+        next.bottom = 0;
+      } else {
+        next.left = side;
+        next.right = side;
+        next.top = Math.max(current.top, 24);
+        next.bottom = Math.max(current.bottom, 24);
+      }
+    } else if (tokens.length === 2 && ["top", "up", "right", "bottom", "down", "left"].includes(tokens[0].toLowerCase())) {
+      const edgeRaw = tokens[0].toLowerCase();
+      const edge = edgeRaw === "up" ? "top" : edgeRaw === "down" ? "bottom" : edgeRaw;
+      const valStr = tokens[1];
+      const isDelta = valStr.startsWith("+") || valStr.startsWith("-");
+      const num = parseInt(valStr, 10);
+      if (isNaN(num)) return false;
+      next[edge] = clampPad(isDelta ? current[edge] + num : num);
+    } else {
+      const nums = tokens.map((t) => parseInt(t, 10));
+      if (nums.some((n) => isNaN(n))) return false;
+      if (nums.length === 1) {
+        const v = clampPad(nums[0]);
+        next.top = v;
+        next.right = v;
+        next.bottom = v;
+        next.left = v;
+      } else if (nums.length === 2) {
+        next.top = clampPad(nums[0]);
+        next.bottom = clampPad(nums[0]);
+        next.right = clampPad(nums[1]);
+        next.left = clampPad(nums[1]);
+      } else if (nums.length === 3) {
+        next.top = clampPad(nums[0]);
+        next.right = clampPad(nums[1]);
+        next.left = clampPad(nums[1]);
+        next.bottom = clampPad(nums[2]);
+      } else if (nums.length === 4) {
+        next.top = clampPad(nums[0]);
+        next.right = clampPad(nums[1]);
+        next.bottom = clampPad(nums[2]);
+        next.left = clampPad(nums[3]);
+      } else {
+        return false;
+      }
+    }
+    if (focusedVm) {
+      focusedVm.pad = next;
+    } else {
+      ss.physicalPad = next;
+    }
+    applyLayout(scr, { forceResize: true, raiseAll: false, raiseActive: true, focusActive: false });
+    renderPersistentHUD(scr);
+    renderFrameTabBars(scr);
+    const monLabel = focusedVm ? focusedVm.name : "Monitor";
+    notifyToast(`${monLabel} pad: T:${next.top} R:${next.right} B:${next.bottom} L:${next.left}`, 1.4);
+    return true;
+  }
   function focusSiblingOfSplit(ctx, split) {
     const firstLeaves = getLeafFrames(split.first);
     const inFirst = firstLeaves.some((f) => f.id === ctx.activeFrameId);
@@ -11557,6 +11727,21 @@
       }
     },
     {
+      name: "pad",
+      options: "<all|v h|t r b l|edge [+/-]px|focus|clear>",
+      defaultKeys: "none",
+      desc: "Set monitor edge padding (e.g. pad 24 0 0 0, pad left +40, pad focus, pad clear)",
+      resolve: (arg) => {
+        const a = (arg || "").trim();
+        if (!a) return () => hlwmSetMonitorPadding("clear");
+        return () => {
+          if (!hlwmSetMonitorPadding(a)) {
+            notifyToast(`Invalid pad args: ${a}`, 1.6);
+          }
+        };
+      }
+    },
+    {
       name: "create_frame",
       defaultKeys: "none",
       fakeNotionKeys: "ALTMETA+X",
@@ -12056,6 +12241,22 @@
         STATE.hudVisible = !STATE.hudVisible;
         saveUserPrefs();
         renderPersistentHUD();
+      }
+    },
+    {
+      name: "desktop_bg",
+      options: "<toggle|on|off>",
+      defaultKeys: "none",
+      desc: "Toggle live herbstluftwm desktop background, top bar & live HUD publishing",
+      resolve: (arg) => {
+        const a = (arg || "toggle").trim().toLowerCase();
+        if (a !== "toggle" && a !== "on" && a !== "off" && a !== "") return null;
+        return () => {
+          STATE.desktopBg = a === "on" ? true : a === "off" ? false : !STATE.desktopBg;
+          saveUserPrefs();
+          renderPersistentHUD();
+          notifyToast(`Desktop BG: ${STATE.desktopBg ? "ON" : "OFF"}`, 1);
+        };
       }
     },
     {
@@ -15605,7 +15806,7 @@
   function syncManagedHotkeysRegistration() {
     const isPausedOrPassthrough = STATE.wmPaused || STATE.hotkeysPassthrough;
     const isInputOpen = Boolean(STATE.promptModal || STATE.helpSearchModal);
-    const shouldDisable = isPausedOrPassthrough || isInputOpen;
+    const shouldDisable = isPausedOrPassthrough || isInputOpen || STATE.monitorLayoutMode;
     if (isPausedOrPassthrough && STATE.resizeMode) {
       exitResizeMode();
     }
@@ -15917,6 +16118,7 @@ ${pct}${padLine}`;
     if (!scr || !ss) return;
     activeMonitorDraft = createMonitorDraft(ss);
     STATE.monitorLayoutMode = true;
+    syncManagedHotkeysRegistration();
     const bindTemp = (key, mods, fn) => {
       const id = Key.on(key, mods, fn);
       if (id) STATE.monitorLayoutKeys.push(id);
@@ -15983,6 +16185,7 @@ ${pct}${padLine}`;
     bindTemp("up", ["alt", "shift"], () => runDraft((d) => draftAdjustPad(d, "top", -12)));
     bindTemp("right", ["alt", "shift"], () => runDraft((d) => draftAdjustPad(d, "right", -12)));
     bindTemp("escape", [], () => exitMonitorLayoutMode(false));
+    bindTemp("f8", ["ctrl", ...KEY_CONFIG.META], () => exitMonitorLayoutMode(false));
     bindTemp("return", [], () => exitMonitorLayoutMode(true));
     bindTemp("keypadEnter", [], () => exitMonitorLayoutMode(true));
     renderPersistentHUD(scr);
@@ -15996,6 +16199,7 @@ ${pct}${padLine}`;
     }
     STATE.monitorLayoutKeys = [];
     STATE.monitorLayoutMode = false;
+    syncManagedHotkeysRegistration();
     activeMonitorDraft = null;
     closeMonitorDesignerModal();
     if (draftToCommit) {

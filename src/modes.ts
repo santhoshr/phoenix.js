@@ -1,4 +1,4 @@
-import { ALTMETA_LABEL, CONFIG, META_LABEL, OFFSCREEN_ORIGIN } from './config';
+import { ALTMETA_LABEL, CONFIG, KEY_CONFIG, META_LABEL, OFFSCREEN_ORIGIN } from './config';
 import {
   centerFocusedFloatingWindow,
   getFocusedFloatingWindow,
@@ -62,7 +62,7 @@ let monitorDesignerModal: Modal | null = null;
 export function syncManagedHotkeysRegistration(): void {
   const isPausedOrPassthrough = STATE.wmPaused || STATE.hotkeysPassthrough;
   const isInputOpen = Boolean(STATE.promptModal || STATE.helpSearchModal);
-  const shouldDisable = isPausedOrPassthrough || isInputOpen;
+  const shouldDisable = isPausedOrPassthrough || isInputOpen || STATE.monitorLayoutMode;
 
   if (isPausedOrPassthrough && STATE.resizeMode) {
     exitResizeMode();
@@ -406,6 +406,7 @@ export function enterMonitorLayoutMode(): void {
 
   activeMonitorDraft = createMonitorDraft(ss);
   STATE.monitorLayoutMode = true;
+  syncManagedHotkeysRegistration();
 
   const bindTemp = (key: string, mods: ModifierKey[], fn: () => void) => {
     const id = Key.on(key, mods, fn);
@@ -488,6 +489,7 @@ export function enterMonitorLayoutMode(): void {
 
   // Cancel vs Commit
   bindTemp('escape', [], () => exitMonitorLayoutMode(false));
+  bindTemp('f8', ['ctrl', ...KEY_CONFIG.META], () => exitMonitorLayoutMode(false));
   bindTemp('return', [], () => exitMonitorLayoutMode(true));
   bindTemp('keypadEnter', [], () => exitMonitorLayoutMode(true));
 
@@ -504,6 +506,7 @@ export function exitMonitorLayoutMode(applyChanges = false): void {
   }
   STATE.monitorLayoutKeys = [];
   STATE.monitorLayoutMode = false;
+  syncManagedHotkeysRegistration();
   activeMonitorDraft = null;
   closeMonitorDesignerModal();
 

@@ -164,9 +164,94 @@ export function computeHudOrigin(modalFrame: Rectangle, screen: Screen): Point {
   }
 }
 
+let lastLiveHudJson = '';
+
+function publishLiveHudSnapshot(scr: Screen, ss: ReturnType<typeof getScreenState>): void {
+  if (!STATE.desktopBg) {
+    if (lastLiveHudJson !== '') {
+      lastLiveHudJson = '';
+      try {
+        Storage.remove('hlwm_hud_live_v1');
+      } catch (e) {}
+    }
+    return;
+  }
+  if (!scr || !ss) return;
+  try {
+    const ws = getActiveWorkspace(ss);
+    if (!ws) return;
+    const svf = scr.flippedVisibleFrame();
+    if (!svf || svf.width <= 0 || svf.height <= 0) return;
+    const bounds = getEffectivePhysicalBounds(ss, svf);
+    if (!bounds || bounds.width <= 0 || bounds.height <= 0) return;
+
+    const gap = Math.max(0, Number(CONFIG.GAP) || 0);
+    const rects = computeFrameRects(ws.root, bounds, gap);
+    const leafFrames = getLeafFrames(ws.root);
+    let activeTitle = '';
+    const frames = leafFrames.map((f) => {
+      const base = rects[f.id] || bounds;
+      const isFocused = f.id === ws.activeFrameId;
+      const r = isFocused ? getEffectiveFrameRect(f, base, bounds, gap) : base;
+      const activeHash = f.tabs[f.activeTab];
+      const title = activeHash ? getWindowShortName(activeHash) : '';
+      if (isFocused && title) activeTitle = title;
+      return {
+        id: f.id,
+        x: Math.max(0, Math.min(1, (r.x - svf.x) / svf.width)),
+        y: Math.max(0, Math.min(1, (r.y - svf.y) / svf.height)),
+        w: Math.max(0, Math.min(1, r.width / svf.width)),
+        h: Math.max(0, Math.min(1, r.height / svf.height)),
+        active: isFocused,
+        layout: f.layout || 'vertical',
+        count: f.tabs.length,
+        title,
+      };
+    });
+
+    const workspaces = ss.workspaces.map((w) => {
+      const count = getLeafFrames(w.root).reduce((acc, f) => acc + f.tabs.length, 0);
+      return {
+        index: w.index,
+        name: w.name,
+        count,
+        active: w.index === ss.activeWsIndex,
+      };
+    });
+
+    const statusParts: string[] = [];
+    if (STATE.lastNavLabel) statusParts.push(STATE.lastNavLabel);
+    if (STATE.lastActionLabel) statusParts.push(STATE.lastActionLabel);
+
+    const payload = {
+      screen: scr.identifier(),
+      activeWsIndex: ss.activeWsIndex,
+      activeWsName: ws.name,
+      activeTitle,
+      gap,
+      pad: ss.physicalPad || { top: 0, right: 0, bottom: 0, left: 0 },
+      floating: Boolean(ws.floating),
+      paused: Boolean(STATE.wmPaused),
+      workspaces,
+      frames,
+      status: statusParts.join(' | '),
+    };
+    const serialized = JSON.stringify(payload);
+    if (serialized !== lastLiveHudJson) {
+      lastLiveHudJson = serialized;
+      Storage.set('hlwm_hud_live_v1', payload);
+    }
+  } catch (e) {}
+}
+
 export function renderPersistentHUD(screen?: Screen): void {
   const scr = screen || currentScreen();
   if (!scr) return;
+
+  const ss = getScreenState(scr);
+  if (ss) {
+    publishLiveHudSnapshot(scr, ss);
+  }
 
   if (!STATE.hudVisible) {
     if (STATE.hudModal && STATE.hudShown) {
@@ -175,7 +260,6 @@ export function renderPersistentHUD(screen?: Screen): void {
     return;
   }
 
-  const ss = getScreenState(scr);
   if (!ss) return;
   const physWs = ss.workspaces[ss.activeWsIndex] || ss.workspaces[0];
   const focusedVm = getFocusedVirtualMonitor(ss);

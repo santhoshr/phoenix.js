@@ -1,4 +1,5 @@
 import { CONFIG } from './config';
+import { isLinux } from './platform';
 import type {
   FrameNode,
   LayoutNode,
@@ -81,6 +82,7 @@ export const STATE: WMState = {
   managedKeys: [],
   masterKeys: [],
   hudVisible: true,
+  desktopBg: isLinux(),
   hudModal: null,
   hudShown: false,
   frameBarPool: [],

@@ -463,6 +463,7 @@ export interface WMState {
   managedKeys: Key[];
   masterKeys: Key[];
   hudVisible: boolean;
+  desktopBg: boolean;
   hudModal: Modal | null;
   hudShown: boolean;
   frameBarPool: Modal[];

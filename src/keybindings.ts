@@ -28,6 +28,7 @@ import {
 } from './config';
 import {
   hlwmAdjustGap,
+  hlwmSetMonitorPadding,
   hlwmApplyLayoutPreset,
   hlwmCloseAndRemove,
   hlwmCloseOrKill,
@@ -1104,6 +1105,21 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     },
   },
   {
+    name: 'pad',
+    options: '<all|v h|t r b l|edge [+/-]px|focus|clear>',
+    defaultKeys: 'none',
+    desc: 'Set monitor edge padding (e.g. pad 24 0 0 0, pad left +40, pad focus, pad clear)',
+    resolve: (arg) => {
+      const a = (arg || '').trim();
+      if (!a) return () => hlwmSetMonitorPadding('clear');
+      return () => {
+        if (!hlwmSetMonitorPadding(a)) {
+          notifyToast(`Invalid pad args: ${a}`, 1.6);
+        }
+      };
+    },
+  },
+  {
     name: 'create_frame',
     defaultKeys: 'none',
     fakeNotionKeys: 'ALTMETA+X',
@@ -1607,6 +1623,22 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
       STATE.hudVisible = !STATE.hudVisible;
       saveUserPrefs();
       renderPersistentHUD();
+    },
+  },
+  {
+    name: 'desktop_bg',
+    options: '<toggle|on|off>',
+    defaultKeys: 'none',
+    desc: 'Toggle live herbstluftwm desktop background, top bar & live HUD publishing',
+    resolve: (arg) => {
+      const a = (arg || 'toggle').trim().toLowerCase();
+      if (a !== 'toggle' && a !== 'on' && a !== 'off' && a !== '') return null;
+      return () => {
+        STATE.desktopBg = a === 'on' ? true : a === 'off' ? false : !STATE.desktopBg;
+        saveUserPrefs();
+        renderPersistentHUD();
+        notifyToast(`Desktop BG: ${STATE.desktopBg ? 'ON' : 'OFF'}`, 1.0);
+      };
     },
   },
   {
