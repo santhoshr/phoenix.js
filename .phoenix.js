@@ -386,6 +386,7 @@
     masterKeys: [],
     hudVisible: true,
     desktopBg: isLinux(),
+    savedPhysicalPads: {},
     hudModal: null,
     hudShown: false,
     frameBarPool: [],
@@ -485,7 +486,7 @@
         activeVirtualMonitorId: null,
         lastVirtualMonitorId: null,
         physicalBox: null,
-        physicalPad: { top: 0, right: 0, bottom: 0, left: 0 },
+        physicalPad: STATE.savedPhysicalPads[id] ? { ...STATE.savedPhysicalPads[id] } : { top: 0, right: 0, bottom: 0, left: 0 },
         monitorTree: null
       };
     }
@@ -1362,11 +1363,12 @@
   }
   var lastLiveHudJson = "";
   function publishLiveHudSnapshot(scr, ss) {
+    if (typeof Phoenix === "undefined" || typeof Phoenix.publishHud !== "function") return;
     if (!STATE.desktopBg) {
       if (lastLiveHudJson !== "") {
         lastLiveHudJson = "";
         try {
-          Storage.remove("hlwm_hud_live_v1");
+          Phoenix.publishHud(null);
         } catch (e) {
         }
       }
@@ -1431,7 +1433,7 @@
       const serialized = JSON.stringify(payload);
       if (serialized !== lastLiveHudJson) {
         lastLiveHudJson = serialized;
-        Storage.set("hlwm_hud_live_v1", payload);
+        Phoenix.publishHud(payload);
       }
     } catch (e) {
     }
@@ -1912,6 +1914,7 @@
       })),
       hudVisible: STATE.hudVisible,
       desktopBg: STATE.desktopBg,
+      physicalPads: { ...STATE.savedPhysicalPads },
       showFrameTabBars: CONFIG.SHOW_FRAME_TAB_BARS,
       gap: CONFIG.GAP,
       fakeNotionWM: STATE.fakeNotionWM,
@@ -1945,6 +1948,19 @@
       if (typeof stored.desktopBg === "boolean") {
         STATE.desktopBg = stored.desktopBg;
       }
+      if (stored.physicalPads && typeof stored.physicalPads === "object") {
+        const pads = {};
+        for (const [sid, p] of Object.entries(stored.physicalPads)) {
+          if (!sid || !p || typeof p !== "object") continue;
+          pads[sid] = {
+            top: Math.max(0, Math.min(800, Math.round(Number(p.top) || 0))),
+            right: Math.max(0, Math.min(800, Math.round(Number(p.right) || 0))),
+            bottom: Math.max(0, Math.min(800, Math.round(Number(p.bottom) || 0))),
+            left: Math.max(0, Math.min(800, Math.round(Number(p.left) || 0)))
+          };
+        }
+        STATE.savedPhysicalPads = pads;
+      }
       if (typeof stored.showFrameTabBars === "boolean") {
         CONFIG.SHOW_FRAME_TAB_BARS = stored.showFrameTabBars;
       }
@@ -1972,6 +1988,7 @@
     STATE.commandHistory = [];
     STATE.hudVisible = true;
     STATE.desktopBg = isLinux();
+    STATE.savedPhysicalPads = {};
     STATE.fakeNotionWM = false;
     CONFIG.SHOW_FRAME_TAB_BARS = false;
     CONFIG.GAP = 4;
@@ -4297,6 +4314,8 @@
     const physPad = draft.pads[PHYSICAL_MONITOR_NODE_ID];
     if (physPad) {
       ss.physicalPad = { ...physPad };
+      STATE.savedPhysicalPads[ss.screenId] = { ...physPad };
+      saveUserPrefs();
     }
     for (const vm of ss.virtualMonitors) {
       if (findFrameById(finalRoot, vm.id)) {
@@ -9712,6 +9731,8 @@
       focusedVm.pad = next;
     } else {
       ss.physicalPad = next;
+      STATE.savedPhysicalPads[ss.screenId] = { ...next };
+      saveUserPrefs();
     }
     applyLayout(scr, { forceResize: true, raiseAll: false, raiseActive: true, focusActive: false });
     renderPersistentHUD(scr);

@@ -983,6 +983,8 @@ export function commitMonitorDraft(draft: MonitorLayoutDraft, scr?: Screen): voi
   const physPad = draft.pads[PHYSICAL_MONITOR_NODE_ID];
   if (physPad) {
     ss.physicalPad = { ...physPad };
+    STATE.savedPhysicalPads[ss.screenId] = { ...physPad };
+    saveUserPrefs();
   }
   for (const vm of ss.virtualMonitors) {
     if (findFrameById(finalRoot, vm.id)) {

@@ -8,7 +8,13 @@ import {
 } from './config';
 import { isLinux } from './platform';
 import { STATE } from './state';
-import type { KeyOverrideEntry, WindowKeybind, WindowRule, WorkspaceRule } from './types/wm';
+import type {
+  KeyOverrideEntry,
+  MonitorPadding,
+  WindowKeybind,
+  WindowRule,
+  WorkspaceRule,
+} from './types/wm';
 
 interface StoredUserPrefs {
   version: number;
@@ -21,6 +27,7 @@ interface StoredUserPrefs {
   keyOverrides?: KeyOverrideEntry[];
   hudVisible?: boolean;
   desktopBg?: boolean;
+  physicalPads?: Record<string, MonitorPadding>;
   showFrameTabBars?: boolean;
   gap?: number;
   fakeNotionWM?: boolean;
@@ -221,6 +228,7 @@ export function saveUserPrefs(): void {
     })),
     hudVisible: STATE.hudVisible,
     desktopBg: STATE.desktopBg,
+    physicalPads: { ...STATE.savedPhysicalPads },
     showFrameTabBars: CONFIG.SHOW_FRAME_TAB_BARS,
     gap: CONFIG.GAP,
     fakeNotionWM: STATE.fakeNotionWM,
@@ -259,6 +267,19 @@ export function loadUserPrefs(): void {
     if (typeof stored.desktopBg === 'boolean') {
       STATE.desktopBg = stored.desktopBg;
     }
+    if (stored.physicalPads && typeof stored.physicalPads === 'object') {
+      const pads: Record<string, MonitorPadding> = {};
+      for (const [sid, p] of Object.entries(stored.physicalPads)) {
+        if (!sid || !p || typeof p !== 'object') continue;
+        pads[sid] = {
+          top: Math.max(0, Math.min(800, Math.round(Number(p.top) || 0))),
+          right: Math.max(0, Math.min(800, Math.round(Number(p.right) || 0))),
+          bottom: Math.max(0, Math.min(800, Math.round(Number(p.bottom) || 0))),
+          left: Math.max(0, Math.min(800, Math.round(Number(p.left) || 0))),
+        };
+      }
+      STATE.savedPhysicalPads = pads;
+    }
     if (typeof stored.showFrameTabBars === 'boolean') {
       CONFIG.SHOW_FRAME_TAB_BARS = stored.showFrameTabBars;
     }
@@ -291,6 +312,7 @@ export function resetUserPrefs(): void {
   STATE.commandHistory = [];
   STATE.hudVisible = true;
   STATE.desktopBg = isLinux();
+  STATE.savedPhysicalPads = {};
   STATE.fakeNotionWM = false;
   CONFIG.SHOW_FRAME_TAB_BARS = false;
   CONFIG.GAP = 4;

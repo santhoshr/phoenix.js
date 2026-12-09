@@ -40,6 +40,9 @@
     },
     sleepDisplays: function () {
       __phoenix_sleep_displays();
+    },
+    publishHud: function (payload) {
+      __phoenix_publish_hud(payload === null || payload === undefined ? '' : JSON.stringify(payload));
     }
   };
 

@@ -51,6 +51,10 @@ const RESET = '\x1b[0m';
 const BOLD = '\x1b[1m';
 
 function defaultStoragePath() {
+  const rt = process.env.XDG_RUNTIME_DIR;
+  if (rt && rt.trim()) {
+    return path.join(rt, 'phoenix-river-hud.json');
+  }
   const xdg = process.env.XDG_CONFIG_HOME;
   if (xdg && xdg.trim()) {
     return path.join(xdg, 'phoenix-river', 'storage.json');
@@ -92,6 +96,9 @@ function readSnapshot(storagePath) {
   try {
     const raw = fs.readFileSync(storagePath, 'utf8');
     const json = JSON.parse(raw);
+    if (json && Array.isArray(json.frames)) {
+      return json;
+    }
     if (json && json.hlwm_hud_live_v1 && Array.isArray(json.hlwm_hud_live_v1.frames)) {
       return json.hlwm_hud_live_v1;
     }

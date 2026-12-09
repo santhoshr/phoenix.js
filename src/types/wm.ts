@@ -464,6 +464,7 @@ export interface WMState {
   masterKeys: Key[];
   hudVisible: boolean;
   desktopBg: boolean;
+  savedPhysicalPads: Record<string, MonitorPadding>;
   hudModal: Modal | null;
   hudShown: boolean;
   frameBarPool: Modal[];

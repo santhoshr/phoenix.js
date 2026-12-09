@@ -83,6 +83,7 @@ export const STATE: WMState = {
   masterKeys: [],
   hudVisible: true,
   desktopBg: isLinux(),
+  savedPhysicalPads: {},
   hudModal: null,
   hudShown: false,
   frameBarPool: [],
@@ -187,7 +188,9 @@ export function getScreenState(screen?: Screen): ScreenState | null {
       activeVirtualMonitorId: null,
       lastVirtualMonitorId: null,
       physicalBox: null,
-      physicalPad: { top: 0, right: 0, bottom: 0, left: 0 },
+      physicalPad: STATE.savedPhysicalPads[id]
+        ? { ...STATE.savedPhysicalPads[id] }
+        : { top: 0, right: 0, bottom: 0, left: 0 },
       monitorTree: null,
     };
   }

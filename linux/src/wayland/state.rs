@@ -65,6 +65,17 @@ impl ManageCtx {
     fn use_ssd(&self, win: &river_window_v1::RiverWindowV1) {
         win.use_ssd();
     }
+    fn set_tiled(&self, win: &river_window_v1::RiverWindowV1, tiled: bool) {
+        if tiled {
+            let all = river_window_v1::Edges::Top
+                | river_window_v1::Edges::Bottom
+                | river_window_v1::Edges::Left
+                | river_window_v1::Edges::Right;
+            win.set_tiled(all);
+        } else {
+            win.set_tiled(river_window_v1::Edges::None);
+        }
+    }
     fn set_fullscreen(
         &self,
         win: &river_window_v1::RiverWindowV1,
@@ -127,7 +138,10 @@ impl RenderOps for ManageCtx {
         }
     }
     fn set_window_clip(&self, win: &river_window_v1::RiverWindowV1, w: i32, h: i32) {
-        if win.version() >= 2 {
+        // Prefer set_content_clip_box (v3+) so borders are never clipped!
+        if win.version() >= 3 {
+            win.set_content_clip_box(0, 0, w.max(0), h.max(0));
+        } else if win.version() >= 2 {
             win.set_clip_box(0, 0, w.max(0), h.max(0));
         }
     }
@@ -164,7 +178,10 @@ impl RenderOps for RenderCtx {
         }
     }
     fn set_window_clip(&self, win: &river_window_v1::RiverWindowV1, w: i32, h: i32) {
-        if win.version() >= 2 {
+        // Prefer set_content_clip_box (v3+) so borders are never clipped!
+        if win.version() >= 3 {
+            win.set_content_clip_box(0, 0, w.max(0), h.max(0));
+        } else if win.version() >= 2 {
             win.set_clip_box(0, 0, w.max(0), h.max(0));
         }
     }
@@ -545,8 +562,11 @@ impl RiverAppState {
             let Some(h) = self.windows.get_mut(&snap.id) else {
                 continue;
             };
-            if snap.supports_ssd && !h.ssd_requested {
-                ctx.use_ssd(&h.win);
+            if !h.ssd_requested {
+                if snap.supports_ssd {
+                    ctx.use_ssd(&h.win);
+                }
+                ctx.set_tiled(&h.win, true);
                 h.ssd_requested = true;
             }
             if snap.fullscreen != h.last_fullscreen {
@@ -894,12 +914,7 @@ impl RiverAppState {
             }
         }
 
-        let live_hud_raw = self
-            .host_state
-            .borrow()
-            .storage
-            .get_json("hlwm_hud_live_v1")
-            .unwrap_or_default();
+        let live_hud_raw = self.host_state.borrow().live_hud_json.clone();
 
         // Create background surfaces for any new output
         let output_list: Vec<(u32, Option<u32>, u32, u32, f32)> = self
@@ -1224,7 +1239,9 @@ impl RiverAppState {
 
                 let target_w = (snap.frame.width.round() as i32 - bw * 2).max(1);
                 let target_h = (snap.frame.height.round() as i32 - bw * 2).max(1);
-                if snap.actual_width > target_w || snap.actual_height > target_h {
+                // Only clip content when the client exceeds its tile by >2px (e.g. shaded or
+                // min-size overflow), avoiding 1px fractional-scale rounding truncation.
+                if snap.actual_width > target_w + 2 || snap.actual_height > target_h + 2 {
                     ctx.set_window_clip(&h.win, target_w, target_h);
                 } else {
                     ctx.set_window_clip(&h.win, 0, 0);
@@ -2015,12 +2032,7 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, u32> for RiverAppState 
                             bg.height = height;
                         }
                     }
-                    let raw = state
-                        .host_state
-                        .borrow()
-                        .storage
-                        .get_json("hlwm_hud_live_v1")
-                        .unwrap_or_default();
+                    let raw = state.host_state.borrow().live_hud_json.clone();
                     state.render_desktop_bg(oid, &raw, qh);
                     return;
                 }
@@ -2190,12 +2202,7 @@ impl Dispatch<wp_fractional_scale_v1::WpFractionalScaleV1, u32> for RiverAppStat
                     false
                 };
                 if should_redraw {
-                    let raw = state
-                        .host_state
-                        .borrow()
-                        .storage
-                        .get_json("hlwm_hud_live_v1")
-                        .unwrap_or_default();
+                    let raw = state.host_state.borrow().live_hud_json.clone();
                     state.render_desktop_bg(oid, &raw, qh);
                 }
                 return;

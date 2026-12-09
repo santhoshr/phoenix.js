@@ -43,6 +43,7 @@ pub struct HostState {
     pub reload_requested: bool,
     pub quit_requested: bool,
     pub debug: bool,
+    pub live_hud_json: String,
     pub logs: Vec<String>,
     pub notifications: Vec<String>,
     next_timer_id: u32,
@@ -68,6 +69,7 @@ impl HostState {
             reload_requested: false,
             quit_requested: false,
             debug,
+            live_hud_json: String::new(),
             logs: Vec::new(),
             notifications: Vec::new(),
             next_timer_id: 1,
@@ -98,6 +100,7 @@ impl HostState {
         self.timers.clear();
         self.new_timers.clear();
         self.events.clear();
+        self.live_hud_json.clear();
         self.reload_requested = false;
     }
 
@@ -358,6 +361,25 @@ impl ScriptHost {
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
                     .spawn();
+            });
+
+            let s = self.state.clone();
+            bind!("__phoenix_publish_hud", move |raw: String| {
+                s.borrow_mut().live_hud_json = raw.clone();
+                // Mirror to RAM-backed $XDG_RUNTIME_DIR tmpfs (zero SSD writes) for external CLI tools
+                if let Ok(rt) = std::env::var("XDG_RUNTIME_DIR")
+                    && !rt.trim().is_empty()
+                {
+                    let p = std::path::PathBuf::from(rt).join("phoenix-river-hud.json");
+                    if raw.is_empty() {
+                        let _ = std::fs::remove_file(&p);
+                    } else {
+                        let tmp = p.with_extension("json.tmp");
+                        if std::fs::write(&tmp, &raw).is_ok() {
+                            let _ = std::fs::rename(&tmp, &p);
+                        }
+                    }
+                }
             });
 
             // --- Storage.* ---

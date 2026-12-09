@@ -12,6 +12,7 @@ declare namespace Phoenix {
   function reload(): void;
   const copy: ((text: string) => void) | undefined;
   const sleepDisplays: (() => void) | undefined;
+  const publishHud: ((payload: unknown) => void) | undefined;
 }
 
 interface Point {

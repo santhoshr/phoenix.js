@@ -167,11 +167,12 @@ export function computeHudOrigin(modalFrame: Rectangle, screen: Screen): Point {
 let lastLiveHudJson = '';
 
 function publishLiveHudSnapshot(scr: Screen, ss: ReturnType<typeof getScreenState>): void {
+  if (typeof Phoenix === 'undefined' || typeof Phoenix.publishHud !== 'function') return;
   if (!STATE.desktopBg) {
     if (lastLiveHudJson !== '') {
       lastLiveHudJson = '';
       try {
-        Storage.remove('hlwm_hud_live_v1');
+        Phoenix.publishHud(null);
       } catch (e) {}
     }
     return;
@@ -239,7 +240,7 @@ function publishLiveHudSnapshot(scr: Screen, ss: ReturnType<typeof getScreenStat
     const serialized = JSON.stringify(payload);
     if (serialized !== lastLiveHudJson) {
       lastLiveHudJson = serialized;
-      Storage.set('hlwm_hud_live_v1', payload);
+      Phoenix.publishHud(payload);
     }
   } catch (e) {}
 }

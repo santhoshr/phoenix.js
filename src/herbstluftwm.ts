@@ -3,6 +3,7 @@ import { CONFIG } from './config';
 import { notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
 import { applyLayout, cancelPendingFocusAssert, focusWindowReliably, parkWindow, unparkWindow } from './layout';
 import { resolveRuleFloatRectForHash, resolveRulePseudotileRectForHash } from './rules';
+import { saveUserPrefs } from './userPrefs';
 import {
   STATE,
   createFrameNode,
@@ -2449,6 +2450,8 @@ export function hlwmSetMonitorPadding(rawArg: string): boolean {
     focusedVm.pad = next;
   } else {
     ss.physicalPad = next;
+    STATE.savedPhysicalPads[ss.screenId] = { ...next };
+    saveUserPrefs();
   }
 
   applyLayout(scr, { forceResize: true, raiseAll: false, raiseActive: true, focusActive: false });
