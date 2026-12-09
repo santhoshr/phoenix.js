@@ -62,6 +62,32 @@ export function runLoginShell(cmd: string, cb?: (task: Task) => void): void {
   Task.run('/bin/zsh', ['-lc', cmd], cb);
 }
 
+/**
+ * Spawns a new terminal window on Windows (preferring Windows Terminal `-w new`,
+ * then WezTerm, Alacritty, PowerShell 7, and cmd.exe). Returns true if handled.
+ */
+export function launchNewTerminal(): boolean {
+  if (!isWindows()) return false;
+  const candidates: Array<{ exe: string; args: string[] }> = [
+    { exe: 'wt.exe', args: ['-w', 'new'] },
+    { exe: 'wezterm-gui.exe', args: [] },
+    { exe: 'alacritty.exe', args: [] },
+    { exe: 'pwsh.exe', args: [] },
+    { exe: 'cmd.exe', args: [] },
+  ];
+  const tryNext = (idx: number) => {
+    if (idx >= candidates.length) return;
+    const { exe, args } = candidates[idx];
+    Task.run(exe, args, (task) => {
+      if (task.status !== 0 && task.error) {
+        tryNext(idx + 1);
+      }
+    });
+  };
+  tryNext(0);
+  return true;
+}
+
 export function openApp(
   appName: string,
   bundleId?: string | null,

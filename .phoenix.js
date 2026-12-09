@@ -49,6 +49,27 @@
     }
     Task.run("/bin/zsh", ["-lc", cmd], cb);
   }
+  function launchNewTerminal() {
+    if (!isWindows()) return false;
+    const candidates = [
+      { exe: "wt.exe", args: ["-w", "new"] },
+      { exe: "wezterm-gui.exe", args: [] },
+      { exe: "alacritty.exe", args: [] },
+      { exe: "pwsh.exe", args: [] },
+      { exe: "cmd.exe", args: [] }
+    ];
+    const tryNext = (idx) => {
+      if (idx >= candidates.length) return;
+      const { exe, args } = candidates[idx];
+      Task.run(exe, args, (task) => {
+        if (task.status !== 0 && task.error) {
+          tryNext(idx + 1);
+        }
+      });
+    };
+    tryNext(0);
+    return true;
+  }
   function openApp(appName, bundleId, onDone) {
     if (isWindows()) {
       const target = appName || bundleId || "";
@@ -13913,6 +13934,7 @@
     });
   }
   function launchTerminal() {
+    if (launchNewTerminal()) return;
     for (const name of CONFIG.TERMINAL_APPS) {
       const app = App.get(name) || App.launch(name, { focus: true });
       if (app) {

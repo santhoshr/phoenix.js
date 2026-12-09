@@ -1,4 +1,4 @@
-import { copyText, quitHost, runShell, shellPromptTitle } from './platform';
+import { copyText, launchNewTerminal, quitHost, runShell, shellPromptTitle } from './platform';
 import {
   findPreviousTabInCurrentContext,
   getActiveContextWindow,
@@ -1791,6 +1791,7 @@ export function queryShellCommand(): void {
 }
 
 export function launchTerminal(): void {
+  if (launchNewTerminal()) return;
   for (const name of CONFIG.TERMINAL_APPS) {
     const app = App.get(name) || App.launch(name, { focus: true });
     if (app) {
