@@ -1,20 +1,19 @@
-//! Native pixel-exact `herbstluftwm` desktop background, hollow frame hairlines,
-//! and classic `panel.sh` slim `#101010` top bar for `zwlr_layer_shell_v1` (`Layer::Background`).
+//! Native pixel-exact `herbstluftwm` desktop background (hollow frame hairlines)
+//! and separate slim `#101010` `panel.sh` top bar for `zwlr_layer_shell_v1`.
 //!
-//! Matches `~/.config/herbstluftwm/autostart` + `panel.sh`:
-//! - Root background: `#5A8E3A` (monitor edge padding is pure boxless `#5A8E3A`)
-//! - Frame visibility:
-//!   - Focused frame: drawn even when empty (unless single frame with `gap == 0` and clients)
-//!   - Unfocused frame: drawn **only when it has clients** (`count > 0`); empty unfocused frames stay boxless `#5A8E3A`
-//! - Focused frame border: `#222222cc` outer + `#345F0Caa` inner hollow ring (moves cleanly as focus changes)
-//! - Unfocused frame border: `#101010cc` thin hairline
-//! - Slim top bar (`24px` logical): `#101010` bg, `#345F0C` active tag, `#ffffff` occupied, `#ababab` empty,
-//!   `#efefef` active window title, and `#efefef`/`#909090` `HH:MM, YYYY-MM-DD` clock.
+//! Performance design:
+//! - **Top bar** (`Layer::Top`, 24px logical height, ~0.5 MB at 4K): redraws on tag,
+//!   active title, or minute clock changes.
+//! - **Desktop background** (`Layer::Background`, full screen): redraws **only** when
+//!   frame geometry, gap, or active frame changes (ignores title & clock updates), and
+//!   writes directly into a single little-endian `Argb8888` buffer (zero RGBA->ARGB copy).
 
-use cosmic_text::{Attrs, Buffer, Color as TextColor, Family, FontSystem, Metrics, Shaping, SwashCache, Wrap};
+use cosmic_text::{
+    Attrs, Buffer, Color as TextColor, Family, FontSystem, Metrics, Shaping, SwashCache, Wrap,
+};
 use serde::Deserialize;
 use std::time::{SystemTime, UNIX_EPOCH};
-use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect as SkiaRect, Stroke, Transform};
+use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect as SkiaRect, Transform};
 
 pub const TOP_BAR_LOGICAL_HEIGHT: u32 = 24;
 
@@ -61,27 +60,250 @@ pub struct LiveHudSnapshot {
 }
 
 impl LiveHudSnapshot {
-    fn title(&self) -> &str {
+    pub fn title(&self) -> &str {
         if !self.active_title_camel.is_empty() {
             &self.active_title_camel
         } else {
             &self.active_title
         }
     }
+
+    /// Key capturing ONLY frame layout + gap + active frame (excludes title/clock/tags).
+    pub fn frames_render_key(&self) -> String {
+        let mut s = format!("g:{:.1}|", self.gap);
+        for f in &self.frames {
+            s.push_str(&format!(
+                "{}:{:.4},{:.4},{:.4},{:.4},{},{};",
+                f.id,
+                f.x,
+                f.y,
+                f.w,
+                f.h,
+                u8::from(f.active),
+                f.count
+            ));
+        }
+        s
+    }
+
+    /// Key capturing ONLY top-bar content (tags + title + flags).
+    pub fn bar_render_key(&self) -> String {
+        let mut s = format!(
+            "t:{}|f:{}|p:{}|",
+            self.title(),
+            u8::from(self.floating),
+            u8::from(self.paused)
+        );
+        for w in &self.workspaces {
+            s.push_str(&format!("{}:{}:{};", w.index, u8::from(w.active), w.count));
+        }
+        s
+    }
 }
 
-pub struct DesktopBgRenderer {
+/// Fast zero-extra-copy full-screen `#5A8E3A` backdrop + hollow frame hairlines directly
+/// in little-endian `Argb8888` (`[B, G, R, A]`) for `Layer::Background`.
+pub fn render_bg_frames_argb8888(
+    logical_w: u32,
+    logical_h: u32,
+    scale: f32,
+    snap: Option<&LiveHudSnapshot>,
+) -> Option<(u32, u32, Vec<u8>)> {
+    let scale = scale.max(1.0);
+    let px_w = ((logical_w as f32) * scale).ceil().max(1.0) as u32;
+    let px_h = ((logical_h as f32) * scale).ceil().max(1.0) as u32;
+    let total_pixels = (px_w as usize).checked_mul(px_h as usize)?;
+
+    // Fill #5A8E3A directly as little-endian ARGB8888 [B=0x3a, G=0x8e, R=0x5a, A=0xff]
+    let bg_px: [u8; 4] = [0x3a, 0x8e, 0x5a, 0xff];
+    let mut buf = vec![0u8; total_pixels * 4];
+    for chunk in buf.chunks_exact_mut(4) {
+        chunk.copy_from_slice(&bg_px);
+    }
+
+    if let Some(s) = snap {
+        let multiple = s.frames.len() > 1;
+        let gap = s.gap.max(0.0) as f32;
+        let frame_pad = if gap > 0.0 {
+            (gap * 0.45).clamp(2.0, 6.0)
+        } else {
+            0.0
+        };
+
+        let mut ordered: Vec<&LiveHudFrame> = s.frames.iter().collect();
+        ordered.sort_by_key(|f| f.active);
+
+        for f in ordered {
+            // Only frames with clients AND the focused frame (even when empty) get a border.
+            let show = if f.active {
+                multiple || gap > 0.0 || f.count == 0
+            } else {
+                f.count > 0
+            };
+            if !show {
+                continue;
+            }
+
+            let mut fx = (f.x as f32) * (logical_w as f32) - frame_pad;
+            let mut fy = (f.y as f32) * (logical_h as f32) - frame_pad;
+            let mut fw = (f.w as f32) * (logical_w as f32) + frame_pad * 2.0;
+            let mut fh = (f.h as f32) * (logical_h as f32) + frame_pad * 2.0;
+
+            if fx < 1.0 {
+                fw -= 1.0 - fx;
+                fx = 1.0;
+            }
+            if fy < 1.0 {
+                fh -= 1.0 - fy;
+                fy = 1.0;
+            }
+            fw = fw.min((logical_w as f32) - fx - 1.0).max(2.0);
+            fh = fh.min((logical_h as f32) - fy - 1.0).max(2.0);
+
+            let x0 = (fx * scale).round() as i32;
+            let y0 = (fy * scale).round() as i32;
+            let x1 = ((fx + fw) * scale).round() as i32;
+            let y1 = ((fy + fh) * scale).round() as i32;
+
+            if f.active {
+                let outer_t = (2.5 * scale).round().max(2.0) as i32;
+                let inner_t = (3.0 * scale).round().max(2.0) as i32;
+                // Inner #345F0Caa blended over #5A8E3A
+                blend_hollow_rect(
+                    &mut buf,
+                    px_w as i32,
+                    px_h as i32,
+                    x0 + outer_t,
+                    y0 + outer_t,
+                    x1 - outer_t,
+                    y1 - outer_t,
+                    inner_t,
+                    (0x34, 0x5f, 0x0c, 0xaa),
+                );
+                // Outer #222222cc hairline
+                blend_hollow_rect(
+                    &mut buf,
+                    px_w as i32,
+                    px_h as i32,
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    outer_t,
+                    (0x22, 0x22, 0x22, 0xcc),
+                );
+            } else {
+                let t = (2.0 * scale).round().max(1.0) as i32;
+                // Unfocused #101010cc hairline
+                blend_hollow_rect(
+                    &mut buf,
+                    px_w as i32,
+                    px_h as i32,
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    t,
+                    (0x10, 0x10, 0x10, 0xcc),
+                );
+            }
+        }
+    }
+
+    Some((px_w, px_h, buf))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn blend_hollow_rect(
+    buf: &mut [u8],
+    bw: i32,
+    bh: i32,
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+    thickness: i32,
+    (sr, sg, sb, sa): (u32, u32, u32, u32),
+) {
+    if x1 <= x0 || y1 <= y0 || thickness <= 0 {
+        return;
+    }
+    let t = thickness;
+    // Top edge
+    blend_solid_rect(buf, bw, bh, x0, y0, x1, (y0 + t).min(y1), (sr, sg, sb, sa));
+    // Bottom edge
+    blend_solid_rect(buf, bw, bh, x0, (y1 - t).max(y0 + t), x1, y1, (sr, sg, sb, sa));
+    // Left edge (between top and bottom)
+    blend_solid_rect(
+        buf,
+        bw,
+        bh,
+        x0,
+        y0 + t,
+        (x0 + t).min(x1),
+        (y1 - t).max(y0 + t),
+        (sr, sg, sb, sa),
+    );
+    // Right edge (between top and bottom)
+    blend_solid_rect(
+        buf,
+        bw,
+        bh,
+        (x1 - t).max(x0 + t),
+        y0 + t,
+        x1,
+        (y1 - t).max(y0 + t),
+        (sr, sg, sb, sa),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn blend_solid_rect(
+    buf: &mut [u8],
+    bw: i32,
+    bh: i32,
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+    (sr, sg, sb, sa): (u32, u32, u32, u32),
+) {
+    let rx0 = x0.max(0).min(bw);
+    let ry0 = y0.max(0).min(bh);
+    let rx1 = x1.max(0).min(bw);
+    let ry1 = y1.max(0).min(bh);
+    if rx1 <= rx0 || ry1 <= ry0 {
+        return;
+    }
+    let inv_a = 255 - sa;
+    // Pre-blended against opaque #5A8E3A background in little-endian [B, G, R, A]
+    for y in ry0..ry1 {
+        let row_off = (y as usize) * (bw as usize) * 4;
+        for x in rx0..rx1 {
+            let idx = row_off + (x as usize) * 4;
+            let db = buf[idx] as u32;
+            let dg = buf[idx + 1] as u32;
+            let dr = buf[idx + 2] as u32;
+            buf[idx] = ((sb * sa + db * inv_a) / 255) as u8;
+            buf[idx + 1] = ((sg * sa + dg * inv_a) / 255) as u8;
+            buf[idx + 2] = ((sr * sa + dr * inv_a) / 255) as u8;
+            buf[idx + 3] = 0xff;
+        }
+    }
+}
+
+pub struct TopBarRenderer {
     font_system: FontSystem,
     swash_cache: SwashCache,
 }
 
-impl Default for DesktopBgRenderer {
+impl Default for TopBarRenderer {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl DesktopBgRenderer {
+impl TopBarRenderer {
     pub fn new() -> Self {
         Self {
             font_system: FontSystem::new(),
@@ -89,138 +311,22 @@ impl DesktopBgRenderer {
         }
     }
 
-    /// Render `#5A8E3A` desktop backdrop + hollow frame borders + slim `#101010` top panel bar
+    /// Render the slim `24px` `#101010` classic `panel.sh` top bar (~0.5 MB at 4K)
     /// into a Wayland `wl_shm` little-endian `Argb8888` byte buffer.
     pub fn render_argb8888(
         &mut self,
         logical_w: u32,
-        logical_h: u32,
         scale: f32,
         snap: Option<&LiveHudSnapshot>,
     ) -> Option<(u32, u32, Vec<u8>)> {
         let scale = scale.max(1.0);
         let px_w = ((logical_w as f32) * scale).ceil().max(1.0) as u32;
-        let px_h = ((logical_h as f32) * scale).ceil().max(1.0) as u32;
+        let px_h = ((TOP_BAR_LOGICAL_HEIGHT as f32) * scale).ceil().max(16.0) as u32;
 
         let mut pixmap = Pixmap::new(px_w, px_h)?;
-        // Classic herbstluftwm root background: #5A8E3A
-        pixmap.fill(Color::from_rgba8(0x5a, 0x8e, 0x3a, 0xff));
+        pixmap.fill(Color::from_rgba8(0x10, 0x10, 0x10, 0xff));
 
-        // 1. Hollow frame decorations
-        if let Some(s) = snap {
-            let multiple = s.frames.len() > 1;
-            let gap = s.gap.max(0.0) as f32;
-            let frame_pad = if gap > 0.0 {
-                (gap * 0.45).clamp(2.0, 6.0)
-            } else {
-                0.0
-            };
-
-            // Draw inactive frames (with clients) first, focused frame on top
-            let mut ordered: Vec<&LiveHudFrame> = s.frames.iter().collect();
-            ordered.sort_by_key(|f| f.active);
-
-            for f in ordered {
-                // Only frames with clients AND the focused frame (even when empty) get a border.
-                // Empty unfocused frames stay pure boxless #5A8E3A.
-                let show = if f.active {
-                    multiple || gap > 0.0 || f.count == 0
-                } else {
-                    f.count > 0
-                };
-                if !show {
-                    continue;
-                }
-
-                let mut fx = (f.x as f32) * (logical_w as f32) - frame_pad;
-                let mut fy = (f.y as f32) * (logical_h as f32) - frame_pad;
-                let mut fw = (f.w as f32) * (logical_w as f32) + frame_pad * 2.0;
-                let mut fh = (f.h as f32) * (logical_h as f32) + frame_pad * 2.0;
-
-                if fx < 1.0 {
-                    fw -= 1.0 - fx;
-                    fx = 1.0;
-                }
-                if fy < 1.0 {
-                    fh -= 1.0 - fy;
-                    fy = 1.0;
-                }
-                fw = fw.min((logical_w as f32) - fx - 1.0).max(2.0);
-                fh = fh.min((logical_h as f32) - fy - 1.0).max(2.0);
-
-                let x0 = (fx * scale).round() + 0.5;
-                let y0 = (fy * scale).round() + 0.5;
-                let x1 = ((fx + fw) * scale).round() - 0.5;
-                let y1 = ((fy + fh) * scale).round() - 0.5;
-
-                // Focused frame: crisp outer #222222cc hairline + subtle inner #345F0Caa ring
-                if f.active {
-                    let inner_off = (2.5 * scale).max(2.0);
-                    if x1 - x0 > inner_off * 2.0 + 2.0 && y1 - y0 > inner_off * 2.0 + 2.0 {
-                        stroke_rect(
-                            &mut pixmap,
-                            x0 + inner_off,
-                            y0 + inner_off,
-                            x1 - inner_off,
-                            y1 - inner_off,
-                            (3.0 * scale).max(2.0),
-                            Color::from_rgba8(0x34, 0x5f, 0x0c, 0xaa),
-                        );
-                    }
-                    stroke_rect(
-                        &mut pixmap,
-                        x0,
-                        y0,
-                        x1,
-                        y1,
-                        (2.5 * scale).max(1.5),
-                        Color::from_rgba8(0x22, 0x22, 0x22, 0xcc),
-                    );
-                } else {
-                    stroke_rect(
-                        &mut pixmap,
-                        x0,
-                        y0,
-                        x1,
-                        y1,
-                        (2.0 * scale).max(1.0),
-                        Color::from_rgba8(0x10, 0x10, 0x10, 0xcc),
-                    );
-                }
-            }
-        }
-
-        // 2. Classic herbstluftwm slim #101010 top panel bar
-        self.draw_top_bar(&mut pixmap, px_w, scale, snap);
-
-        let src = pixmap.data();
-        let mut dst = Vec::with_capacity(src.len());
-        for px in src.chunks_exact(4) {
-            dst.push(px[2]);
-            dst.push(px[1]);
-            dst.push(px[0]);
-            dst.push(px[3]);
-        }
-        Some((px_w, px_h, dst))
-    }
-
-    fn draw_top_bar(
-        &mut self,
-        pixmap: &mut Pixmap,
-        px_w: u32,
-        scale: f32,
-        snap: Option<&LiveHudSnapshot>,
-    ) {
-        let bar_h = ((TOP_BAR_LOGICAL_HEIGHT as f32) * scale).round().max(16.0);
-        fill_rect(
-            pixmap,
-            0.0,
-            0.0,
-            px_w as f32,
-            bar_h,
-            Color::from_rgba8(0x10, 0x10, 0x10, 0xff),
-        );
-
+        let bar_h = px_h as f32;
         let font_size = (12.0 * scale).clamp(10.0, 48.0);
         let line_h = (font_size * 1.25).ceil();
         let text_y = ((bar_h - line_h) * 0.5).round().max(0.0) as i32;
@@ -239,7 +345,7 @@ impl DesktopBgRenderer {
                 }
                 if w.active {
                     fill_rect(
-                        pixmap,
+                        &mut pixmap,
                         cursor_x,
                         0.0,
                         pill_w,
@@ -247,7 +353,7 @@ impl DesktopBgRenderer {
                         Color::from_rgba8(0x34, 0x5f, 0x0c, 0xff),
                     );
                     self.draw_text(
-                        pixmap,
+                        &mut pixmap,
                         &label,
                         (cursor_x + pad_x).round() as i32,
                         text_y,
@@ -262,7 +368,7 @@ impl DesktopBgRenderer {
                         TextColor::rgb(0xab, 0xab, 0xab)
                     };
                     self.draw_text(
-                        pixmap,
+                        &mut pixmap,
                         &label,
                         (cursor_x + pad_x).round() as i32,
                         text_y,
@@ -280,16 +386,16 @@ impl DesktopBgRenderer {
                 let sep = " | ";
                 let sep_w = self.measure_text_width(sep, font_size, line_h);
                 self.draw_text(
-                    pixmap,
+                    &mut pixmap,
                     sep,
                     cursor_x.round() as i32,
                     text_y,
                     font_size,
                     line_h,
-                    TextColor::rgb(0x66, 0x66, 0x66),
+                    TextColor::rgb(0x55, 0x55, 0x55),
                 );
                 cursor_x += sep_w;
-                let max_title_w = ((px_w as f32) - cursor_x - (160.0 * scale)).max(0.0);
+                let max_title_w = ((px_w as f32) - cursor_x - (180.0 * scale)).max(0.0);
                 if max_title_w > 24.0 {
                     let clipped = if title.chars().count() > 64 {
                         let mut c: String = title.chars().take(63).collect();
@@ -299,7 +405,7 @@ impl DesktopBgRenderer {
                         title.to_string()
                     };
                     self.draw_text(
-                        pixmap,
+                        &mut pixmap,
                         &clipped,
                         cursor_x.round() as i32,
                         text_y,
@@ -324,7 +430,7 @@ impl DesktopBgRenderer {
             let mut rx = ((px_w as f32) - total_w - (10.0 * scale)).max(cursor_x + 8.0);
 
             self.draw_text(
-                pixmap,
+                &mut pixmap,
                 sep,
                 rx.round() as i32,
                 text_y,
@@ -334,7 +440,7 @@ impl DesktopBgRenderer {
             );
             rx += w_sep;
             self.draw_text(
-                pixmap,
+                &mut pixmap,
                 &hhmm,
                 rx.round() as i32,
                 text_y,
@@ -344,7 +450,7 @@ impl DesktopBgRenderer {
             );
             rx += w_hm;
             self.draw_text(
-                pixmap,
+                &mut pixmap,
                 &mid_date,
                 rx.round() as i32,
                 text_y,
@@ -354,7 +460,7 @@ impl DesktopBgRenderer {
             );
             rx += w_mid;
             self.draw_text(
-                pixmap,
+                &mut pixmap,
                 &dd,
                 rx.round() as i32,
                 text_y,
@@ -363,6 +469,16 @@ impl DesktopBgRenderer {
                 TextColor::rgb(0xef, 0xef, 0xef),
             );
         }
+
+        let src = pixmap.data();
+        let mut dst = Vec::with_capacity(src.len());
+        for px in src.chunks_exact(4) {
+            dst.push(px[2]);
+            dst.push(px[1]);
+            dst.push(px[0]);
+            dst.push(px[3]);
+        }
+        Some((px_w, px_h, dst))
     }
 
     fn measure_text_width(&mut self, text: &str, font_size: f32, line_h: f32) -> f32 {
@@ -457,33 +573,6 @@ fn fill_rect(pixmap: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, color: Color) 
         paint.anti_alias = false;
         let path = PathBuilder::from_rect(rect);
         pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
-    }
-}
-
-fn stroke_rect(
-    pixmap: &mut Pixmap,
-    x0: f32,
-    y0: f32,
-    x1: f32,
-    y1: f32,
-    width: f32,
-    color: Color,
-) {
-    let mut pb = PathBuilder::new();
-    pb.move_to(x0, y0);
-    pb.line_to(x1, y0);
-    pb.line_to(x1, y1);
-    pb.line_to(x0, y1);
-    pb.close();
-    if let Some(path) = pb.finish() {
-        let mut paint = Paint::default();
-        paint.set_color(color);
-        paint.anti_alias = false;
-        let stroke = Stroke {
-            width,
-            ..Default::default()
-        };
-        pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
     }
 }
 

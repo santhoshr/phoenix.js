@@ -12,7 +12,10 @@ use crate::host::keysyms::{
     xkb_mods_to_river_mods,
 };
 use crate::host::script_host::{HostState, ScriptHost};
-use crate::ui::desktop_bg::{DesktopBgRenderer, LiveHudSnapshot, clock_minute_bucket};
+use crate::ui::desktop_bg::{
+    LiveHudSnapshot, TOP_BAR_LOGICAL_HEIGHT, TopBarRenderer, clock_minute_bucket,
+    render_bg_frames_argb8888,
+};
 use crate::ui::shm::create_shm_file_with_bytes;
 use crate::wayland::protocols::{
     river_layer_shell_v1::{
@@ -214,6 +217,7 @@ struct RiverSeatHandle {
 }
 
 const BG_SURFACE_ID_BASE: u32 = 0x8000_0000;
+const BAR_SURFACE_ID_BASE: u32 = 0x4000_0000;
 
 struct DesktopBgSurface {
     surface: wl_surface::WlSurface,
@@ -292,10 +296,11 @@ pub struct RiverAppState {
     seats: Vec<RiverSeatHandle>,
     xkb_objects: BTreeMap<u32, river_xkb_binding_v1::RiverXkbBindingV1>,
 
-    // Layer-shell modal surfaces & native Layer::Background herbstluftwm frame canvas
+    // Layer-shell modal surfaces, native Layer::Background frames, & slim Layer::Top panel bar
     modal_surfaces: BTreeMap<u32, LayerModalSurface>,
     bg_surfaces: BTreeMap<u32, DesktopBgSurface>,
-    bg_renderer: DesktopBgRenderer,
+    bar_surfaces: BTreeMap<u32, DesktopBgSurface>,
+    bar_renderer: TopBarRenderer,
     wl_seat: Option<wl_seat::WlSeat>,
     wl_keyboard: Option<wl_keyboard::WlKeyboard>,
     focused_modal_id: Option<u32>,
@@ -344,7 +349,8 @@ impl RiverAppState {
             xkb_objects: BTreeMap::new(),
             modal_surfaces: BTreeMap::new(),
             bg_surfaces: BTreeMap::new(),
-            bg_renderer: DesktopBgRenderer::new(),
+            bar_surfaces: BTreeMap::new(),
+            bar_renderer: TopBarRenderer::new(),
             wl_seat: None,
             wl_keyboard: None,
             focused_modal_id: None,
@@ -883,9 +889,39 @@ impl RiverAppState {
             .unwrap_or(true);
 
         if !bg_enabled {
-            let all_oids: Vec<u32> = self.bg_surfaces.keys().copied().collect();
-            for oid in all_oids {
-                if let Some(bg) = self.bg_surfaces.remove(&oid) {
+            let destroy_map = |map: &mut BTreeMap<u32, DesktopBgSurface>| {
+                let all_oids: Vec<u32> = map.keys().copied().collect();
+                for oid in all_oids {
+                    if let Some(bg) = map.remove(&oid) {
+                        if let Some(buf) = bg.active_buffer {
+                            buf.destroy();
+                        }
+                        if let Some(fs) = bg.fractional_scale {
+                            fs.destroy();
+                        }
+                        if let Some(vp) = bg.viewport {
+                            vp.destroy();
+                        }
+                        bg.layer_surface.destroy();
+                        bg.surface.destroy();
+                    }
+                }
+            };
+            destroy_map(&mut self.bg_surfaces);
+            destroy_map(&mut self.bar_surfaces);
+            return;
+        }
+
+        // Remove stale surfaces for unplugged outputs
+        let live_oids: HashSet<u32> = self.outputs.keys().copied().collect();
+        for map in [&mut self.bg_surfaces, &mut self.bar_surfaces] {
+            let stale: Vec<u32> = map
+                .keys()
+                .copied()
+                .filter(|id| !live_oids.contains(id))
+                .collect();
+            for oid in stale {
+                if let Some(bg) = map.remove(&oid) {
                     if let Some(buf) = bg.active_buffer {
                         buf.destroy();
                     }
@@ -899,36 +935,20 @@ impl RiverAppState {
                     bg.surface.destroy();
                 }
             }
-            return;
-        }
-
-        // Remove stale background surfaces for unplugged outputs
-        let live_oids: HashSet<u32> = self.outputs.keys().copied().collect();
-        let stale: Vec<u32> = self
-            .bg_surfaces
-            .keys()
-            .copied()
-            .filter(|id| !live_oids.contains(id))
-            .collect();
-        for oid in stale {
-            if let Some(bg) = self.bg_surfaces.remove(&oid) {
-                if let Some(buf) = bg.active_buffer {
-                    buf.destroy();
-                }
-                if let Some(fs) = bg.fractional_scale {
-                    fs.destroy();
-                }
-                if let Some(vp) = bg.viewport {
-                    vp.destroy();
-                }
-                bg.layer_surface.destroy();
-                bg.surface.destroy();
-            }
         }
 
         let live_hud_raw = self.host_state.borrow().live_hud_json.clone();
+        let parsed_snap: Option<LiveHudSnapshot> = serde_json::from_str(&live_hud_raw).ok();
+        let frames_key_part = parsed_snap
+            .as_ref()
+            .map(|s| s.frames_render_key())
+            .unwrap_or_default();
+        let bar_key_part = parsed_snap
+            .as_ref()
+            .map(|s| s.bar_render_key())
+            .unwrap_or_default();
+        let minute = clock_minute_bucket();
 
-        // Create background surfaces for any new output
         let output_list: Vec<(u32, Option<u32>, u32, u32, f32)> = self
             .outputs
             .values()
@@ -949,8 +969,10 @@ impl RiverAppState {
             .collect();
 
         for (oid, wl_out_name, ow, oh, out_scale) in output_list {
+            let wl_out = wl_out_name.and_then(|n| self.wl_outputs.get(&n).cloned());
+
+            // 1. Full-screen Layer::Background (redraws ONLY on frame geometry/gap/focus change)
             if !self.bg_surfaces.contains_key(&oid) {
-                let wl_out = wl_out_name.and_then(|n| self.wl_outputs.get(&n));
                 let tag = BG_SURFACE_ID_BASE | oid;
                 let surface = compositor.create_surface(qh, tag);
                 let viewport = self.viewporter.as_ref().map(|vp| vp.get_viewport(&surface, qh, ()));
@@ -960,7 +982,7 @@ impl RiverAppState {
                     .map(|fsm| fsm.get_fractional_scale(&surface, qh, tag));
                 let layer_surface = layer_shell.get_layer_surface(
                     &surface,
-                    wl_out,
+                    wl_out.as_ref(),
                     zwlr_layer_shell_v1::Layer::Background,
                     "phoenix-river-bg".to_string(),
                     qh,
@@ -993,33 +1015,81 @@ impl RiverAppState {
                         active_buffer: None,
                     },
                 );
-                continue;
+            } else {
+                let needs_bg = self.bg_surfaces.get(&oid).is_some_and(|bg| {
+                    bg.configured
+                        && bg.last_render_key
+                            != format!("{}x{}@{:.2}|{}", bg.width, bg.height, bg.scale, frames_key_part)
+                });
+                if needs_bg {
+                    self.render_desktop_bg(oid, parsed_snap.as_ref(), &frames_key_part, qh);
+                }
             }
 
-            let needs_redraw = if let Some(bg) = self.bg_surfaces.get(&oid) {
-                if !bg.configured {
-                    false
-                } else {
-                    let key = format!(
-                        "{}x{}@{:.2}|{}|{}",
-                        bg.width,
-                        bg.height,
-                        bg.scale,
-                        clock_minute_bucket(),
-                        live_hud_raw
-                    );
-                    bg.last_render_key != key
-                }
+            // 2. Slim 24px Layer::Top bar (~0.5 MB at 4K; redraws on tag/title/clock change)
+            if !self.bar_surfaces.contains_key(&oid) {
+                let tag = BAR_SURFACE_ID_BASE | oid;
+                let surface = compositor.create_surface(qh, tag);
+                let viewport = self.viewporter.as_ref().map(|vp| vp.get_viewport(&surface, qh, ()));
+                let fractional_scale = self
+                    .fractional_scale_mgr
+                    .as_ref()
+                    .map(|fsm| fsm.get_fractional_scale(&surface, qh, tag));
+                let layer_surface = layer_shell.get_layer_surface(
+                    &surface,
+                    wl_out.as_ref(),
+                    zwlr_layer_shell_v1::Layer::Top,
+                    "phoenix-river-bar".to_string(),
+                    qh,
+                    tag,
+                );
+                layer_surface.set_anchor(
+                    zwlr_layer_surface_v1::Anchor::Top
+                        | zwlr_layer_surface_v1::Anchor::Left
+                        | zwlr_layer_surface_v1::Anchor::Right,
+                );
+                layer_surface.set_size(0, TOP_BAR_LOGICAL_HEIGHT);
+                layer_surface.set_exclusive_zone(-1);
+                layer_surface.set_keyboard_interactivity(
+                    zwlr_layer_surface_v1::KeyboardInteractivity::None,
+                );
+                surface.commit();
+
+                self.bar_surfaces.insert(
+                    oid,
+                    DesktopBgSurface {
+                        surface,
+                        layer_surface,
+                        viewport,
+                        fractional_scale,
+                        scale: out_scale,
+                        configured: false,
+                        width: ow,
+                        height: TOP_BAR_LOGICAL_HEIGHT,
+                        last_render_key: String::new(),
+                        active_buffer: None,
+                    },
+                );
             } else {
-                false
-            };
-            if needs_redraw {
-                self.render_desktop_bg(oid, &live_hud_raw, qh);
+                let needs_bar = self.bar_surfaces.get(&oid).is_some_and(|bar| {
+                    bar.configured
+                        && bar.last_render_key
+                            != format!("{}@{:.2}|{}|{}", bar.width, bar.scale, minute, bar_key_part)
+                });
+                if needs_bar {
+                    self.render_top_bar(oid, parsed_snap.as_ref(), &bar_key_part, minute, qh);
+                }
             }
         }
     }
 
-    fn render_desktop_bg(&mut self, oid: u32, live_hud_raw: &str, qh: &QueueHandle<Self>) {
+    fn render_desktop_bg(
+        &mut self,
+        oid: u32,
+        parsed: Option<&LiveHudSnapshot>,
+        frames_key_part: &str,
+        qh: &QueueHandle<Self>,
+    ) {
         let Some(shm) = &self.shm else {
             return;
         };
@@ -1041,14 +1111,78 @@ impl RiverAppState {
         } else {
             scale.round().max(1.0)
         };
-        let parsed: Option<LiveHudSnapshot> = serde_json::from_str(live_hud_raw).ok();
-        let snap_ref = parsed
-            .as_ref()
-            .filter(|s| s.screen.is_empty() || s.screen == connector_name);
+        let snap_ref = parsed.filter(|s| s.screen.is_empty() || s.screen == connector_name);
 
-        let Some((w, h, bytes)) = self
-            .bg_renderer
-            .render_argb8888(lw, lh, render_scale, snap_ref)
+        let Some((w, h, bytes)) = render_bg_frames_argb8888(lw, lh, render_scale, snap_ref) else {
+            return;
+        };
+        let Ok(file) = create_shm_file_with_bytes(&bytes) else {
+            return;
+        };
+        let stride = (w * 4) as i32;
+        let pool = shm.create_pool(file.as_fd(), bytes.len() as i32, qh, ());
+        let buffer = pool.create_buffer(
+            0,
+            w as i32,
+            h as i32,
+            stride,
+            wl_shm::Format::Argb8888,
+            qh,
+            (),
+        );
+        pool.destroy();
+
+        let key = format!("{}x{}@{:.2}|{}", lw, lh, scale, frames_key_part);
+        if let Some(bg) = self.bg_surfaces.get_mut(&oid) {
+            bg.last_render_key = key;
+            if let Some(old) = bg.active_buffer.replace(buffer) {
+                old.destroy();
+            }
+            if let Some(vp) = &bg.viewport {
+                bg.surface.set_buffer_scale(1);
+                vp.set_destination(lw as i32, lh as i32);
+            } else {
+                bg.surface.set_buffer_scale(render_scale as i32);
+            }
+            if let Some(buf) = &bg.active_buffer {
+                bg.surface.attach(Some(buf), 0, 0);
+                bg.surface.damage_buffer(0, 0, w as i32, h as i32);
+                bg.surface.commit();
+            }
+        }
+    }
+
+    fn render_top_bar(
+        &mut self,
+        oid: u32,
+        parsed: Option<&LiveHudSnapshot>,
+        bar_key_part: &str,
+        minute: u64,
+        qh: &QueueHandle<Self>,
+    ) {
+        let Some(shm) = &self.shm else {
+            return;
+        };
+        let (lw, scale, has_viewport, connector_name) = match self.bar_surfaces.get(&oid) {
+            Some(bar) => (
+                bar.width.max(1),
+                bar.scale.max(1.0),
+                bar.viewport.is_some(),
+                self.outputs
+                    .get(&oid)
+                    .map(|o| o.connector_name.clone())
+                    .unwrap_or_default(),
+            ),
+            None => return,
+        };
+        let render_scale = if has_viewport {
+            scale
+        } else {
+            scale.round().max(1.0)
+        };
+        let snap_ref = parsed.filter(|s| s.screen.is_empty() || s.screen == connector_name);
+
+        let Some((w, h, bytes)) = self.bar_renderer.render_argb8888(lw, render_scale, snap_ref)
         else {
             return;
         };
@@ -1068,29 +1202,22 @@ impl RiverAppState {
         );
         pool.destroy();
 
-        let key = format!(
-            "{}x{}@{:.2}|{}|{}",
-            lw,
-            lh,
-            scale,
-            clock_minute_bucket(),
-            live_hud_raw
-        );
-        if let Some(bg) = self.bg_surfaces.get_mut(&oid) {
-            bg.last_render_key = key;
-            if let Some(old) = bg.active_buffer.replace(buffer) {
+        let key = format!("{}@{:.2}|{}|{}", lw, scale, minute, bar_key_part);
+        if let Some(bar) = self.bar_surfaces.get_mut(&oid) {
+            bar.last_render_key = key;
+            if let Some(old) = bar.active_buffer.replace(buffer) {
                 old.destroy();
             }
-            if let Some(vp) = &bg.viewport {
-                bg.surface.set_buffer_scale(1);
-                vp.set_destination(lw as i32, lh as i32);
+            if let Some(vp) = &bar.viewport {
+                bar.surface.set_buffer_scale(1);
+                vp.set_destination(lw as i32, TOP_BAR_LOGICAL_HEIGHT as i32);
             } else {
-                bg.surface.set_buffer_scale(render_scale as i32);
+                bar.surface.set_buffer_scale(render_scale as i32);
             }
-            if let Some(buf) = &bg.active_buffer {
-                bg.surface.attach(Some(buf), 0, 0);
-                bg.surface.damage_buffer(0, 0, w as i32, h as i32);
-                bg.surface.commit();
+            if let Some(buf) = &bar.active_buffer {
+                bar.surface.attach(Some(buf), 0, 0);
+                bar.surface.damage_buffer(0, 0, w as i32, h as i32);
+                bar.surface.commit();
             }
         }
     }
@@ -2125,7 +2252,29 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, u32> for RiverAppState 
                         }
                     }
                     let raw = state.host_state.borrow().live_hud_json.clone();
-                    state.render_desktop_bg(oid, &raw, qh);
+                    let parsed: Option<LiveHudSnapshot> = serde_json::from_str(&raw).ok();
+                    let fkey = parsed
+                        .as_ref()
+                        .map(|s| s.frames_render_key())
+                        .unwrap_or_default();
+                    state.render_desktop_bg(oid, parsed.as_ref(), &fkey, qh);
+                    return;
+                }
+                if (modal_id & BAR_SURFACE_ID_BASE) != 0 {
+                    let oid = modal_id & !BAR_SURFACE_ID_BASE;
+                    if let Some(bar) = state.bar_surfaces.get_mut(&oid) {
+                        bar.configured = true;
+                        if width > 0 {
+                            bar.width = width;
+                        }
+                    }
+                    let raw = state.host_state.borrow().live_hud_json.clone();
+                    let parsed: Option<LiveHudSnapshot> = serde_json::from_str(&raw).ok();
+                    let bkey = parsed
+                        .as_ref()
+                        .map(|s| s.bar_render_key())
+                        .unwrap_or_default();
+                    state.render_top_bar(oid, parsed.as_ref(), &bkey, clock_minute_bucket(), qh);
                     return;
                 }
                 if let Some(ms) = state.modal_surfaces.get_mut(&modal_id) {
@@ -2148,6 +2297,23 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, u32> for RiverAppState 
                         }
                         bg.layer_surface.destroy();
                         bg.surface.destroy();
+                    }
+                    return;
+                }
+                if (modal_id & BAR_SURFACE_ID_BASE) != 0 {
+                    let oid = modal_id & !BAR_SURFACE_ID_BASE;
+                    if let Some(bar) = state.bar_surfaces.remove(&oid) {
+                        if let Some(buf) = bar.active_buffer {
+                            buf.destroy();
+                        }
+                        if let Some(fs) = bar.fractional_scale {
+                            fs.destroy();
+                        }
+                        if let Some(vp) = bar.viewport {
+                            vp.destroy();
+                        }
+                        bar.layer_surface.destroy();
+                        bar.surface.destroy();
                     }
                     return;
                 }
@@ -2324,7 +2490,35 @@ impl Dispatch<wp_fractional_scale_v1::WpFractionalScaleV1, u32> for RiverAppStat
                 };
                 if should_redraw {
                     let raw = state.host_state.borrow().live_hud_json.clone();
-                    state.render_desktop_bg(oid, &raw, qh);
+                    let parsed: Option<LiveHudSnapshot> = serde_json::from_str(&raw).ok();
+                    let fkey = parsed
+                        .as_ref()
+                        .map(|s| s.frames_render_key())
+                        .unwrap_or_default();
+                    state.render_desktop_bg(oid, parsed.as_ref(), &fkey, qh);
+                }
+                return;
+            }
+            if (modal_id & BAR_SURFACE_ID_BASE) != 0 {
+                let oid = modal_id & !BAR_SURFACE_ID_BASE;
+                let should_redraw = if let Some(bar) = state.bar_surfaces.get_mut(&oid) {
+                    if (bar.scale - next_scale).abs() > 0.01 {
+                        bar.scale = next_scale;
+                        bar.configured
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if should_redraw {
+                    let raw = state.host_state.borrow().live_hud_json.clone();
+                    let parsed: Option<LiveHudSnapshot> = serde_json::from_str(&raw).ok();
+                    let bkey = parsed
+                        .as_ref()
+                        .map(|s| s.bar_render_key())
+                        .unwrap_or_default();
+                    state.render_top_bar(oid, parsed.as_ref(), &bkey, clock_minute_bucket(), qh);
                 }
                 return;
             }
