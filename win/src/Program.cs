@@ -66,6 +66,7 @@ internal static class Program
         using var winEvents = new WinEvents(dispatcher, ledger);
         using var timers = new TimerService(dispatcher);
         using var modals = new ModalService(displays, dispatcher);
+        using var desktopBg = new DesktopBgService(displays);
 
         var storage = new StorageService();
         var batcher = new WindowOpBatcher(displays, ledger);
@@ -82,7 +83,8 @@ internal static class Program
         var phoenix = new PhoenixService(
             onReload: ReloadConfig,
             onNotify: msg => tray?.ShowNotification(msg),
-            onQuit: () => dispatcher.Post(() => Application.Exit()));
+            onQuit: () => dispatcher.Post(() => Application.Exit()),
+            onPublishHud: json => dispatcher.RunOrDefer(() => desktopBg.PublishHud(json)));
 
         host = new ScriptHost(
             dispatcher,
@@ -127,6 +129,7 @@ internal static class Program
                 displayDebounce.Tick += (_, _) =>
                 {
                     displayDebounce?.Stop();
+                    desktopBg.OnDisplaySettingsChanged();
                     events.EmitScreensChanged();
                 };
                 displayDebounce.Start();
@@ -176,6 +179,8 @@ internal static class Program
         bool hookOk = keyboardHook.Start();
         winEvents.Start();
         modals.DiagnosticLog += msg => phoenix.Log(msg);
+        desktopBg.DiagnosticLog += msg => phoenix.LogDebug(msg);
+        winEvents.ShellForeground += _ => desktopBg.OnShellForeground();
         keyboardHook.Trace = msg => phoenix.LogDebug(msg);
         winEvents.WindowOpened += h => phoenix.LogDebug($"windowDidOpen hwnd=0x{h:X} title='{WindowInfo.GetTitle(h)}' class={WindowInfo.GetClassName(h)}");
         winEvents.WindowClosed += h => phoenix.LogDebug($"windowDidClose hwnd=0x{h:X}");

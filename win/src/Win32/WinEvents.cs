@@ -29,6 +29,7 @@ public sealed class WinEvents : IDisposable
     public event Action<nint>? WindowFocused;
     public event Action<uint>? AppActivated;
     public event Action<uint>? AppLaunched;
+    public event Action<nint>? ShellForeground;
 
     public WinEvents(UiDispatcher dispatcher, ParkedLedger ledger)
     {
@@ -84,6 +85,14 @@ public sealed class WinEvents : IDisposable
         switch (eventType)
         {
             case PInvoke.EVENT_SYSTEM_FOREGROUND:
+                var fgClass = WindowInfo.GetClassName(hwnd);
+                if (string.Equals(fgClass, "Progman", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(fgClass, "WorkerW", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(fgClass, "Shell_TrayWnd", StringComparison.OrdinalIgnoreCase))
+                {
+                    ShellForeground?.Invoke(hwnd);
+                    return;
+                }
                 if (!WindowInfo.IsNormalManageableWindow(hwnd, allowParked: true)) return;
                 uint effPid = WindowInfo.GetEffectiveProcessId(hwnd);
                 if (effPid != 0 && effPid != _lastForegroundPid)

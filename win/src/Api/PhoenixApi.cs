@@ -13,16 +13,19 @@ public sealed class PhoenixService
     private readonly Action _onReload;
     private readonly Action<string> _onNotify;
     private readonly Action _onQuit;
+    private readonly Action<string?>? _onPublishHud;
 
     public PhoenixService(
         Action onReload,
         Action<string> onNotify,
         Action onQuit,
-        string? dataDir = null)
+        string? dataDir = null,
+        Action<string?>? onPublishHud = null)
     {
         _onReload = onReload;
         _onNotify = onNotify;
         _onQuit = onQuit;
+        _onPublishHud = onPublishHud;
         var dir = dataDir ?? Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
             "phoenix-win");
@@ -58,6 +61,8 @@ public sealed class PhoenixService
     public void Reload() => _onReload();
 
     public void Quit() => _onQuit();
+
+    public void PublishHud(string? json) => _onPublishHud?.Invoke(json);
 
     public void SetOpenAtLogin(bool enable)
     {

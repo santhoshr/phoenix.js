@@ -1,0 +1,299 @@
+using System.Globalization;
+using Windows.Win32;
+using Windows.Win32.Foundation;
+using Windows.Win32.Graphics.Dwm;
+using Windows.Win32.UI.WindowsAndMessaging;
+
+namespace PhoenixWin.UI;
+
+/// <summary>
+/// Slim 18px (logical) TopMost click-through herbstluftwm panel.sh top bar.
+/// Renders workspace tags (# active, + visible on another monitor/VM, : occupied, . empty),
+/// green #345F0C separators, active window title, and right-aligned HH:MM, YYYY-MM-DD clock.
+/// </summary>
+public sealed class TopBarForm : Form
+{
+    public const int LogicalHeight = 18;
+
+    private const int WmMouseActivate = 0x0021;
+    private const int WmNcHitTest = 0x0084;
+    private const int HtTransparent = -1;
+    private const int MaNoActivate = 3;
+
+    private static readonly Color BarBg = Color.FromArgb(0xFF, 0x10, 0x10, 0x10);
+    private static readonly Color ActiveTagBg = Color.FromArgb(0xFF, 0x34, 0x5F, 0x0C);
+    private static readonly Color VisibleTagBg = Color.FromArgb(0xFF, 0x9C, 0xA6, 0x68);
+    private static readonly Color VisibleTagFg = Color.FromArgb(0xFF, 0x14, 0x14, 0x14);
+    private static readonly Color OccupiedTagFg = Color.FromArgb(0xFF, 0xFF, 0xFF, 0xFF);
+    private static readonly Color EmptyTagFg = Color.FromArgb(0xFF, 0xAB, 0xAB, 0xAB);
+    private static readonly Color SepGreen = Color.FromArgb(0xFF, 0x34, 0x5F, 0x0C);
+    private static readonly Color TitleFg = Color.FromArgb(0xFF, 0xEF, 0xEF, 0xEF);
+    private static readonly Color DateMidFg = Color.FromArgb(0xFF, 0x90, 0x90, 0x90);
+
+    private const TextFormatFlags DrawFlags =
+        TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter;
+
+    private LiveHudSnapshot? _snapshot;
+    private Rectangle _targetBounds;
+    private Font _font;
+    private float _fontPixelSize;
+
+    public TopBarForm()
+    {
+        FormBorderStyle = FormBorderStyle.None;
+        StartPosition = FormStartPosition.Manual;
+        ShowInTaskbar = false;
+        TopMost = true;
+        BackColor = BarBg;
+
+        _fontPixelSize = 11.5f;
+        _font = CreateMonoFont(_fontPixelSize);
+
+        SetStyle(
+            ControlStyles.AllPaintingInWmPaint
+            | ControlStyles.UserPaint
+            | ControlStyles.Opaque
+            | ControlStyles.OptimizedDoubleBuffer,
+            true);
+    }
+
+    protected override bool ShowWithoutActivation => true;
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var cp = base.CreateParams;
+            cp.ExStyle |= (int)WINDOW_EX_STYLE.WS_EX_NOACTIVATE
+                        | (int)WINDOW_EX_STYLE.WS_EX_TOOLWINDOW
+                        | (int)WINDOW_EX_STYLE.WS_EX_TRANSPARENT
+                        | (int)WINDOW_EX_STYLE.WS_EX_TOPMOST;
+            return cp;
+        }
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        unsafe
+        {
+            // Sharp 0px corners (DWMWCP_DONOTROUND = 1)
+            int corner = 1;
+            PInvoke.DwmSetWindowAttribute(
+                new HWND(Handle),
+                DWMWINDOWATTRIBUTE.DWMWA_WINDOW_CORNER_PREFERENCE,
+                &corner,
+                (uint)sizeof(int));
+
+            int excludePeek = 1;
+            PInvoke.DwmSetWindowAttribute(
+                new HWND(Handle),
+                DWMWINDOWATTRIBUTE.DWMWA_EXCLUDED_FROM_PEEK,
+                &excludePeek,
+                (uint)sizeof(int));
+        }
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == WmNcHitTest)
+        {
+            m.Result = HtTransparent;
+            return;
+        }
+        if (m.Msg == WmMouseActivate)
+        {
+            m.Result = MaNoActivate;
+            return;
+        }
+        base.WndProc(ref m);
+    }
+
+    public static int ComputeBarHeight(uint dpi)
+    {
+        float scale = Math.Max(1.0f, dpi / 96.0f);
+        return Math.Max(16, (int)Math.Ceiling(LogicalHeight * scale));
+    }
+
+    public void UpdateSnapshot(LiveHudSnapshot snapshot, Rectangle monitorWorkArea, uint dpi, bool forceRepaint = false)
+    {
+        _snapshot = snapshot;
+        int barH = ComputeBarHeight(dpi);
+        var bounds = new Rectangle(monitorWorkArea.Left, monitorWorkArea.Top, monitorWorkArea.Width, barH);
+        bool boundsChanged = _targetBounds != bounds;
+        _targetBounds = bounds;
+
+        float scale = Math.Max(1.0f, dpi / 96.0f);
+        float nextFontPx = Math.Clamp(11.5f * scale, 9.0f, 48.0f);
+        if (Math.Abs(nextFontPx - _fontPixelSize) > 0.25f)
+        {
+            _fontPixelSize = nextFontPx;
+            var old = _font;
+            _font = CreateMonoFont(_fontPixelSize);
+            old.Dispose();
+        }
+
+        if (!IsHandleCreated)
+        {
+            Bounds = bounds;
+            CreateHandle();
+        }
+
+        if (!Visible || boundsChanged)
+        {
+            ShowTopMost(bounds);
+        }
+
+        if (forceRepaint || Visible)
+        {
+            Invalidate();
+        }
+    }
+
+    public void ReassertVisible()
+    {
+        if (_targetBounds.Width <= 0 || _targetBounds.Height <= 0) return;
+        ShowTopMost(_targetBounds);
+    }
+
+    private void ShowTopMost(Rectangle bounds)
+    {
+        if (!Visible)
+        {
+            PInvoke.ShowWindow(new HWND(Handle), SHOW_WINDOW_CMD.SW_SHOWNOACTIVATE);
+            Visible = true;
+        }
+        PInvoke.SetWindowPos(
+            new HWND(Handle),
+            new HWND(-1), // HWND_TOPMOST
+            bounds.Left,
+            bounds.Top,
+            bounds.Width,
+            bounds.Height,
+            SET_WINDOW_POS_FLAGS.SWP_NOACTIVATE | SET_WINDOW_POS_FLAGS.SWP_SHOWWINDOW);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.Clear(BarBg);
+
+        if (Width <= 0 || Height <= 0) return;
+
+        float scale = Math.Max(1.0f, DeviceDpi / 96.0f);
+        int padX = (int)Math.Round(5.0f * scale);
+        int cursorX = (int)Math.Round(2.0f * scale);
+
+        var snap = _snapshot;
+        if (snap is not null)
+        {
+            using var activeBrush = new SolidBrush(ActiveTagBg);
+            using var visibleBrush = new SolidBrush(VisibleTagBg);
+
+            int maxTagsRight = (int)(Width * 0.65f);
+            foreach (var w in snap.Workspaces)
+            {
+                string label = (w.Index + 1).ToString(CultureInfo.InvariantCulture);
+                int textW = MeasureWidth(g, label);
+                int pillW = textW + padX * 2;
+                if (cursorX + pillW > maxTagsRight) break;
+
+                if (w.Active)
+                {
+                    g.FillRectangle(activeBrush, cursorX, 0, pillW, Height);
+                    DrawSegment(g, label, cursorX + padX, textW, OccupiedTagFg);
+                }
+                else if (w.Visible)
+                {
+                    g.FillRectangle(visibleBrush, cursorX, 0, pillW, Height);
+                    DrawSegment(g, label, cursorX + padX, textW, VisibleTagFg);
+                }
+                else
+                {
+                    var fg = w.Count > 0 ? OccupiedTagFg : EmptyTagFg;
+                    DrawSegment(g, label, cursorX + padX, textW, fg);
+                }
+                cursorX += pillW;
+            }
+
+            // Green separator after tags
+            const string sep = "| ";
+            int sepW = MeasureWidth(g, sep);
+            DrawSegment(g, sep, cursorX, sepW, SepGreen);
+            cursorX += sepW;
+
+            // Active window title
+            string title = (snap.EffectiveTitle ?? string.Empty).Trim();
+            if (title.Length > 0)
+            {
+                int maxTitleW = Width - cursorX - (int)Math.Round(180.0f * scale);
+                if (maxTitleW > 24)
+                {
+                    string clipped = title.Length > 64 ? string.Concat(title.AsSpan(0, 63), "~") : title;
+                    DrawSegment(g, clipped, cursorX, maxTitleW, TitleFg);
+                }
+            }
+        }
+
+        // Right-aligned herbstluftwm panel.sh clock:
+        // '| ' (#345F0C) + 'HH:MM' (#efefef) + ', YYYY-MM-' (#909090) + 'DD' (#efefef) + ' |' (#345F0C)
+        var now = DateTime.Now;
+        string hhmm = now.ToString("HH:mm", CultureInfo.InvariantCulture);
+        string midDate = now.ToString(", yyyy-MM-", CultureInfo.InvariantCulture);
+        string dd = now.ToString("dd", CultureInfo.InvariantCulture);
+        const string sepL = "| ";
+        const string sepR = " |";
+
+        int wSepL = MeasureWidth(g, sepL);
+        int wHm = MeasureWidth(g, hhmm);
+        int wMid = MeasureWidth(g, midDate);
+        int wDd = MeasureWidth(g, dd);
+        int wSepR = MeasureWidth(g, sepR);
+        int totalW = wSepL + wHm + wMid + wDd + wSepR;
+
+        int rx = Math.Max(cursorX + 8, Width - totalW - (int)Math.Round(6.0f * scale));
+        DrawSegment(g, sepL, rx, wSepL, SepGreen); rx += wSepL;
+        DrawSegment(g, hhmm, rx, wHm, TitleFg); rx += wHm;
+        DrawSegment(g, midDate, rx, wMid, DateMidFg); rx += wMid;
+        DrawSegment(g, dd, rx, wDd, TitleFg); rx += wDd;
+        DrawSegment(g, sepR, rx, wSepR, SepGreen);
+    }
+
+    private int MeasureWidth(Graphics g, string text)
+    {
+        var sz = TextRenderer.MeasureText(
+            g,
+            text,
+            _font,
+            new Size(int.MaxValue, Height),
+            TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
+        return sz.Width;
+    }
+
+    private void DrawSegment(Graphics g, string text, int x, int width, Color fg)
+    {
+        var rect = new Rectangle(x, 0, Math.Max(1, width + 2), Height);
+        TextRenderer.DrawText(g, text, _font, rect, fg, DrawFlags);
+    }
+
+    private static Font CreateMonoFont(float pixelSize)
+    {
+        try
+        {
+            return new Font("Cascadia Mono", pixelSize, FontStyle.Regular, GraphicsUnit.Pixel);
+        }
+        catch
+        {
+            return new Font("Consolas", pixelSize, FontStyle.Regular, GraphicsUnit.Pixel);
+        }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _font.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+}

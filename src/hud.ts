@@ -1,5 +1,5 @@
 import { ALTMETA_SYM, CONFIG, META_SYM, OFFSCREEN_ORIGIN } from './config';
-import { isLinux } from './platform';
+import { isNonMac } from './platform';
 import {
   STATE,
   boxToRect,
@@ -468,7 +468,7 @@ export function renderFrameTabBars(screen?: Screen): void {
 
   const placeBar = (text: string, rect: Rectangle, isActive: boolean) => {
     const bar = getPooledFrameBarModal(slotIdx++);
-    if (isLinux()) {
+    if (isNonMac()) {
       bar.appearance = isActive ? 'hlwm-tab-active' : 'hlwm-tab-normal';
     }
     bar.text = text;

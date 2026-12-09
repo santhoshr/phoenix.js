@@ -160,7 +160,14 @@ public sealed class ScriptHost : IDisposable
     notify: function (msg) { __phoenix.Notify(String(msg)); },
     reload: function () { __phoenix.Reload(); },
     copy: function (text) { __phoenix.CopyToClipboard(String(text)); },
-    sleepDisplays: function () { __phoenix.SleepDisplays(); }
+    sleepDisplays: function () { __phoenix.SleepDisplays(); },
+    publishHud: function (payload) {
+      if (payload === null || payload === undefined) {
+        __phoenix.PublishHud(null);
+        return;
+      }
+      __phoenix.PublishHud(typeof payload === 'string' ? payload : JSON.stringify(payload));
+    }
   };
 
   global.Storage = {
@@ -446,7 +453,7 @@ public sealed class ScriptHost : IDisposable
     },
     appearance: {
       get: function () { return this._appearance; },
-      set: function (v) { this._appearance = String(v); }
+      set: function (v) { this._appearance = String(v || 'dark'); __modals.SetAppearance(this._id, this._appearance); }
     },
     hasShadow: {
       get: function () { return this._hasShadow; },

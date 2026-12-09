@@ -1,0 +1,338 @@
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using PhoenixWin.Win32;
+using WinFormsTimer = System.Windows.Forms.Timer;
+
+namespace PhoenixWin.UI;
+
+public sealed class LiveHudPad
+{
+    [JsonPropertyName("top")] public double Top { get; set; }
+    [JsonPropertyName("right")] public double Right { get; set; }
+    [JsonPropertyName("bottom")] public double Bottom { get; set; }
+    [JsonPropertyName("left")] public double Left { get; set; }
+}
+
+public sealed class LiveHudFrame
+{
+    [JsonPropertyName("id")] public string Id { get; set; } = string.Empty;
+    [JsonPropertyName("x")] public double X { get; set; }
+    [JsonPropertyName("y")] public double Y { get; set; }
+    [JsonPropertyName("w")] public double W { get; set; }
+    [JsonPropertyName("h")] public double H { get; set; }
+    [JsonPropertyName("active")] public bool Active { get; set; }
+    [JsonPropertyName("layout")] public string Layout { get; set; } = "vertical";
+    [JsonPropertyName("count")] public int Count { get; set; }
+    [JsonPropertyName("title")] public string Title { get; set; } = string.Empty;
+}
+
+public sealed class LiveHudWorkspace
+{
+    [JsonPropertyName("index")] public int Index { get; set; }
+    [JsonPropertyName("name")] public string Name { get; set; } = string.Empty;
+    [JsonPropertyName("count")] public int Count { get; set; }
+    [JsonPropertyName("active")] public bool Active { get; set; }
+    [JsonPropertyName("visible")] public bool Visible { get; set; }
+}
+
+public sealed class LiveHudSnapshot
+{
+    [JsonPropertyName("screen")] public string Screen { get; set; } = string.Empty;
+    [JsonPropertyName("activeWsIndex")] public int ActiveWsIndex { get; set; }
+    [JsonPropertyName("activeWsName")] public string ActiveWsName { get; set; } = string.Empty;
+    [JsonPropertyName("activeTitle")] public string ActiveTitle { get; set; } = string.Empty;
+    [JsonPropertyName("active_title")] public string ActiveTitleSnake { get; set; } = string.Empty;
+    [JsonPropertyName("gap")] public double Gap { get; set; }
+    [JsonPropertyName("pad")] public LiveHudPad? Pad { get; set; }
+    [JsonPropertyName("floating")] public bool Floating { get; set; }
+    [JsonPropertyName("paused")] public bool Paused { get; set; }
+    [JsonPropertyName("workspaces")] public List<LiveHudWorkspace> Workspaces { get; set; } = [];
+    [JsonPropertyName("frames")] public List<LiveHudFrame> Frames { get; set; } = [];
+    [JsonPropertyName("status")] public string Status { get; set; } = string.Empty;
+
+    public string EffectiveTitle =>
+        !string.IsNullOrEmpty(ActiveTitle) ? ActiveTitle : ActiveTitleSnake;
+
+    /// <summary>
+    /// Key capturing ONLY frame layout + gap + active frame + counts (excludes title/clock/tags).
+    /// Drives full-screen DesktopBgForm invalidation.
+    /// </summary>
+    public string ComputeFramesRenderKey()
+    {
+        var sb = new StringBuilder(128);
+        sb.Append(CultureInfo.InvariantCulture, $"g:{Gap:F1}|");
+        foreach (var f in Frames)
+        {
+            sb.Append(CultureInfo.InvariantCulture,
+                $"{f.Id}:{f.X:F4},{f.Y:F4},{f.W:F4},{f.H:F4},{(f.Active ? 1 : 0)},{f.Count};");
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// Key capturing ONLY top-bar content (tags + active title + flags + minute bucket).
+    /// Drives 18px TopBarForm invalidation.
+    /// </summary>
+    public string ComputeBarRenderKey(long minuteBucket)
+    {
+        var sb = new StringBuilder(128);
+        sb.Append(CultureInfo.InvariantCulture,
+            $"m:{minuteBucket}|t:{EffectiveTitle}|f:{(Floating ? 1 : 0)}|p:{(Paused ? 1 : 0)}|");
+        foreach (var w in Workspaces)
+        {
+            sb.Append(CultureInfo.InvariantCulture,
+                $"{w.Index}:{(w.Active ? 1 : 0)}:{(w.Visible ? 1 : 0)}:{w.Count};");
+        }
+        return sb.ToString();
+    }
+}
+
+/// <summary>
+/// Manages per-monitor native herbstluftwm DesktopBgForm (HWND_BOTTOM) and TopBarForm (18px TopMost),
+/// split render-key diffing, minute clock timer, display-change sync, Win+D recovery, and
+/// atomic %TEMP%\phoenix-win-hud.json mirror for third-party widgets (Rainmeter / Zebar).
+/// </summary>
+public sealed class DesktopBgService : IDisposable
+{
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true,
+    };
+
+    private sealed class MonitorSurfaces : IDisposable
+    {
+        public DesktopBgForm Bg { get; } = new();
+        public TopBarForm Bar { get; } = new();
+        public string LastFramesKey { get; set; } = string.Empty;
+        public string LastBarKey { get; set; } = string.Empty;
+        public LiveHudSnapshot? LastSnapshot { get; set; }
+
+        public void HideAll()
+        {
+            if (Bg.Visible) Bg.Hide();
+            if (Bar.Visible) Bar.Hide();
+            LastFramesKey = string.Empty;
+            LastBarKey = string.Empty;
+        }
+
+        public void Dispose()
+        {
+            Bg.Dispose();
+            Bar.Dispose();
+        }
+    }
+
+    private readonly Displays _displays;
+    private readonly Dictionary<string, MonitorSurfaces> _surfaces = new(StringComparer.OrdinalIgnoreCase);
+    private readonly string _mirrorPath;
+    private WinFormsTimer? _clockTimer;
+    private long _lastMinuteBucket = -1;
+    private bool _enabled;
+    private bool _disposed;
+
+    public event Action<string>? DiagnosticLog;
+
+    public DesktopBgService(Displays displays, string? mirrorPath = null)
+    {
+        _displays = displays;
+        _mirrorPath = mirrorPath ?? Path.Combine(Path.GetTempPath(), "phoenix-win-hud.json");
+    }
+
+    public static long CurrentMinuteBucket() => DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 60;
+
+    public void PublishHud(string? json)
+    {
+        if (_disposed) return;
+
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            DisableAll();
+            return;
+        }
+
+        LiveHudSnapshot? snap;
+        try
+        {
+            snap = JsonSerializer.Deserialize<LiveHudSnapshot>(json, JsonOptions);
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog?.Invoke($"DesktopBgService: invalid HUD JSON: {ex.Message}");
+            return;
+        }
+
+        if (snap is null) return;
+
+        WriteMirrorAtomic(json);
+
+        var allDisplays = _displays.All();
+        if (allDisplays.Count == 0) return;
+
+        var target = ResolveDisplay(allDisplays, snap.Screen);
+        if (target is null) return;
+
+        _enabled = true;
+        EnsureClockTimer();
+
+        if (!_surfaces.TryGetValue(target.Id, out var surf))
+        {
+            surf = new MonitorSurfaces();
+            _surfaces[target.Id] = surf;
+        }
+
+        surf.LastSnapshot = snap;
+
+        long minute = CurrentMinuteBucket();
+        _lastMinuteBucket = minute;
+
+        string framesKey = snap.ComputeFramesRenderKey();
+        string barKey = snap.ComputeBarRenderKey(minute);
+
+        bool framesChanged = !surf.Bg.Visible || !string.Equals(framesKey, surf.LastFramesKey, StringComparison.Ordinal);
+        bool barChanged = !surf.Bar.Visible || !string.Equals(barKey, surf.LastBarKey, StringComparison.Ordinal);
+
+        if (framesChanged)
+        {
+            surf.LastFramesKey = framesKey;
+            surf.Bg.UpdateSnapshot(snap, target.WorkArea);
+        }
+
+        if (barChanged)
+        {
+            surf.LastBarKey = barKey;
+            surf.Bar.UpdateSnapshot(snap, target.WorkArea, target.Dpi);
+        }
+
+        if (framesChanged || barChanged)
+        {
+            DiagnosticLog?.Invoke(
+                $"DesktopBgService: screen={target.Id} frames={snap.Frames.Count} ws={snap.ActiveWsIndex + 1} redrawBg={framesChanged} redrawBar={barChanged}");
+        }
+    }
+
+    public void OnDisplaySettingsChanged()
+    {
+        if (_disposed || !_enabled) return;
+
+        var all = _displays.All();
+        var byId = all.ToDictionary(d => d.Id, StringComparer.OrdinalIgnoreCase);
+
+        // Remove surfaces for disconnected monitors
+        var staleIds = _surfaces.Keys.Where(id => !byId.ContainsKey(id)).ToList();
+        foreach (var id in staleIds)
+        {
+            _surfaces[id].Dispose();
+            _surfaces.Remove(id);
+        }
+
+        // Re-sync bounds for active monitors
+        foreach (var (id, surf) in _surfaces)
+        {
+            if (!byId.TryGetValue(id, out var disp) || surf.LastSnapshot is null) continue;
+            surf.Bg.UpdateSnapshot(surf.LastSnapshot, disp.WorkArea, forceRepaint: true);
+            surf.Bar.UpdateSnapshot(surf.LastSnapshot, disp.WorkArea, disp.Dpi, forceRepaint: true);
+        }
+    }
+
+    /// <summary>
+    /// Re-asserts desktop background & top-bar visibility after Win+D ("Show Desktop")
+    /// activates Explorer / Progman / Shell_TrayWnd.
+    /// </summary>
+    public void OnShellForeground()
+    {
+        if (_disposed || !_enabled) return;
+        foreach (var surf in _surfaces.Values)
+        {
+            if (surf.LastSnapshot is null) continue;
+            surf.Bg.ReassertVisible();
+            surf.Bar.ReassertVisible();
+        }
+    }
+
+    private void DisableAll()
+    {
+        _enabled = false;
+        _clockTimer?.Stop();
+        foreach (var surf in _surfaces.Values)
+        {
+            surf.HideAll();
+        }
+        try
+        {
+            if (File.Exists(_mirrorPath)) File.Delete(_mirrorPath);
+        }
+        catch { }
+        DiagnosticLog?.Invoke("DesktopBgService: disabled (surfaces hidden).");
+    }
+
+    private void EnsureClockTimer()
+    {
+        if (_clockTimer is null)
+        {
+            _clockTimer = new WinFormsTimer { Interval = 15_000 };
+            _clockTimer.Tick += (_, _) => OnClockTick();
+        }
+        if (!_clockTimer.Enabled)
+        {
+            _clockTimer.Start();
+        }
+    }
+
+    private void OnClockTick()
+    {
+        if (_disposed || !_enabled) return;
+        long minute = CurrentMinuteBucket();
+        if (minute == _lastMinuteBucket) return;
+        _lastMinuteBucket = minute;
+
+        foreach (var surf in _surfaces.Values)
+        {
+            if (surf.LastSnapshot is null || !surf.Bar.Visible) continue;
+            surf.LastBarKey = surf.LastSnapshot.ComputeBarRenderKey(minute);
+            surf.Bar.Invalidate();
+        }
+    }
+
+    private static DisplayInfo? ResolveDisplay(IReadOnlyList<DisplayInfo> displays, string? screenId)
+    {
+        if (!string.IsNullOrWhiteSpace(screenId))
+        {
+            foreach (var d in displays)
+            {
+                if (string.Equals(d.Id, screenId, StringComparison.OrdinalIgnoreCase))
+                {
+                    return d;
+                }
+            }
+        }
+        return displays.Count > 0 ? displays[0] : null;
+    }
+
+    private void WriteMirrorAtomic(string json)
+    {
+        try
+        {
+            var tmp = _mirrorPath + ".tmp";
+            File.WriteAllText(tmp, json, Encoding.UTF8);
+            File.Move(tmp, _mirrorPath, overwrite: true);
+        }
+        catch { }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _enabled = false;
+        _clockTimer?.Stop();
+        _clockTimer?.Dispose();
+        _clockTimer = null;
+        foreach (var surf in _surfaces.Values)
+        {
+            surf.Dispose();
+        }
+        _surfaces.Clear();
+    }
+}

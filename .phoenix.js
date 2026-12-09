@@ -1620,7 +1620,7 @@
     let slotIdx = 0;
     const placeBar = (text, rect, isActive) => {
       const bar = getPooledFrameBarModal(slotIdx++);
-      if (isLinux()) {
+      if (isNonMac()) {
         bar.appearance = isActive ? "hlwm-tab-active" : "hlwm-tab-normal";
       }
       bar.text = text;

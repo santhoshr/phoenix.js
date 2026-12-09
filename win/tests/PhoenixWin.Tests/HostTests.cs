@@ -1,6 +1,7 @@
 using System.Drawing;
 using PhoenixWin.Api;
 using PhoenixWin.Host;
+using PhoenixWin.UI;
 using PhoenixWin.Win32;
 using Xunit;
 
@@ -209,6 +210,143 @@ public sealed class HostTests
 
         Assert.Null(captured);
         Assert.Equal("windows", platform);
+    }
+
+    [Fact]
+    public void LiveHudSnapshot_SplitRenderKeys_DecoupleFramesAndBar()
+    {
+        var s1 = new LiveHudSnapshot
+        {
+            Screen = @"\\.\DISPLAY1",
+            ActiveTitle = "Terminal",
+            Gap = 8,
+            Workspaces =
+            [
+                new LiveHudWorkspace { Index = 0, Name = "1", Count = 1, Active = true, Visible = false },
+                new LiveHudWorkspace { Index = 1, Name = "2", Count = 0, Active = false, Visible = true },
+            ],
+            Frames =
+            [
+                new LiveHudFrame { Id = "F0", X = 0, Y = 0, W = 0.5, H = 1.0, Active = true, Count = 1 },
+                new LiveHudFrame { Id = "F1", X = 0.5, Y = 0, W = 0.5, H = 1.0, Active = false, Count = 0 },
+            ],
+        };
+
+        var s2 = new LiveHudSnapshot
+        {
+            Screen = @"\\.\DISPLAY1",
+            ActiveTitle = "Different Title",
+            Gap = 8,
+            Workspaces =
+            [
+                new LiveHudWorkspace { Index = 0, Name = "1", Count = 1, Active = true, Visible = false },
+                new LiveHudWorkspace { Index = 1, Name = "2", Count = 2, Active = false, Visible = true },
+            ],
+            Frames =
+            [
+                new LiveHudFrame { Id = "F0", X = 0, Y = 0, W = 0.5, H = 1.0, Active = true, Count = 1 },
+                new LiveHudFrame { Id = "F1", X = 0.5, Y = 0, W = 0.5, H = 1.0, Active = false, Count = 0 },
+            ],
+        };
+
+        // Title and tag changes must NOT invalidate full-screen background frames key
+        Assert.Equal(s1.ComputeFramesRenderKey(), s2.ComputeFramesRenderKey());
+        // Bar key MUST change on title/tag change or minute rollover
+        Assert.NotEqual(s1.ComputeBarRenderKey(100), s2.ComputeBarRenderKey(100));
+        Assert.NotEqual(s1.ComputeBarRenderKey(100), s1.ComputeBarRenderKey(101));
+
+        // DPI scaling for 18px logical top bar
+        Assert.Equal(18, TopBarForm.ComputeBarHeight(96));
+        Assert.Equal(23, TopBarForm.ComputeBarHeight(120));
+        Assert.Equal(27, TopBarForm.ComputeBarHeight(144));
+        Assert.Equal(36, TopBarForm.ComputeBarHeight(192));
+    }
+
+    [Fact]
+    public void DesktopBgService_PublishHud_RendersMirrorsAndCleansUp()
+    {
+        Exception? captured = null;
+        string? receivedJson = null;
+        bool mirrorExistedOnEnable = false;
+        bool mirrorRemovedOnDisable = false;
+
+        var thread = new Thread(() =>
+        {
+            var tmpDir = Path.Combine(Path.GetTempPath(), "phoenix-win-hud-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tmpDir);
+            var mirrorPath = Path.Combine(tmpDir, "hud.json");
+            try
+            {
+                var displays = new Displays();
+                var ledger = new ParkedLedger(tmpDir);
+                using var dispatcher = new UiDispatcher();
+                using var hook = new KeyboardHook(dispatcher);
+                using var winEvents = new WinEvents(dispatcher, ledger);
+                using var timers = new TimerService(dispatcher);
+                using var modals = new ModalService(displays, dispatcher);
+                using var desktopBg = new DesktopBgService(displays, mirrorPath);
+                var storage = new StorageService(tmpDir);
+                var batcher = new WindowOpBatcher(displays, ledger);
+                var keys = new KeyService(hook);
+                var events = new EventService(winEvents);
+                var tasks = new TaskService(dispatcher);
+                var desktop = new DesktopService(displays, batcher, ledger);
+                var phoenix = new PhoenixService(
+                    () => { },
+                    _ => { },
+                    () => { },
+                    tmpDir,
+                    onPublishHud: json =>
+                    {
+                        receivedJson = json;
+                        desktopBg.PublishHud(json);
+                    });
+
+                dispatcher.JsError += ex => captured = ex;
+
+                using var host = new ScriptHost(
+                    dispatcher, phoenix, storage, timers, keys, events, tasks, modals, desktop, ledger, displays);
+
+                host.LoadCode("""
+                    var m = new Modal();
+                    m.appearance = 'hlwm-tab-active';
+                    m.text = 'F0 | 1:term';
+                    m.appearance = 'hlwm-tab-normal';
+                    Phoenix.publishHud({
+                        screen: Screen.main() ? Screen.main().identifier() : '',
+                        activeWsIndex: 0,
+                        activeWsName: '1',
+                        activeTitle: 'kitty',
+                        gap: 8,
+                        floating: false,
+                        paused: false,
+                        workspaces: [{ index: 0, name: '1', count: 1, active: true, visible: false }],
+                        frames: [{ id: 'F0', x: 0, y: 0, w: 1, h: 1, active: true, layout: 'vertical', count: 1, title: 'kitty' }]
+                    });
+                """, "hud-test.js");
+
+                mirrorExistedOnEnable = File.Exists(mirrorPath);
+
+                host.Evaluate("Phoenix.publishHud(null);");
+                mirrorRemovedOnDisable = !File.Exists(mirrorPath);
+            }
+            catch (Exception ex)
+            {
+                captured = ex;
+            }
+            finally
+            {
+                if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true);
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+
+        Assert.Null(captured);
+        Assert.True(mirrorExistedOnEnable);
+        Assert.True(mirrorRemovedOnDisable);
+        Assert.Null(receivedJson);
     }
 
     private static string FindUpward(params string[] relativeParts)

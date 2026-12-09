@@ -32,6 +32,7 @@ public sealed class ModalService : IDisposable
     public void SetFont(int id, string font) { if (_modals.TryGetValue(id, out var m)) m.FontName = font; }
     public void SetWeight(int id, double weight) { if (_modals.TryGetValue(id, out var m)) m.Weight = weight; }
     public void SetAlignment(int id, string align) { if (_modals.TryGetValue(id, out var m)) m.TextAlignment = align; }
+    public void SetAppearance(int id, string appearance) { if (_modals.TryGetValue(id, out var m)) m.Appearance = appearance; }
     public void SetDuration(int id, double duration) { if (_modals.TryGetValue(id, out var m)) m.Duration = duration; }
     public void SetIsInput(int id, bool isInput) { if (_modals.TryGetValue(id, out var m)) m.IsInput = isInput; }
     public void SetPlaceholder(int id, string ph) { if (_modals.TryGetValue(id, out var m)) m.InputPlaceholder = ph; }

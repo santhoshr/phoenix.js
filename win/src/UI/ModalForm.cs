@@ -17,12 +17,22 @@ public sealed class ModalForm : Form
 {
     private const int PadX = 14;
     private const int PadY = 10;
+    private const int TabPadX = 8;
+    private const int TabPadY = 3;
     private const int MinInputWidth = 520;
 
     private static readonly Color BgDark = Color.FromArgb(255, 26, 27, 34);
     private static readonly Color BorderDark = Color.FromArgb(255, 62, 65, 80);
     private static readonly Color FgDark = Color.FromArgb(255, 234, 236, 244);
     private static readonly Color InputBgDark = Color.FromArgb(255, 38, 40, 50);
+
+    private static readonly Color BgHlwmTabActive = Color.FromArgb(255, 0x2B, 0x4F, 0x0A);
+    private static readonly Color BorderHlwmTabActive = Color.FromArgb(255, 0x6C, 0x82, 0x57);
+    private static readonly Color FgHlwmTabActive = Color.FromArgb(255, 0xFF, 0xFF, 0xFF);
+
+    private static readonly Color BgHlwmTabNormal = Color.FromArgb(255, 0x1F, 0x1F, 0x1F);
+    private static readonly Color BorderHlwmTabNormal = Color.FromArgb(255, 0x60, 0x60, 0x60);
+    private static readonly Color FgHlwmTabNormal = Color.FromArgb(255, 0x89, 0x89, 0x89);
 
     private readonly Displays _displays;
     private readonly UiDispatcher _dispatcher;
@@ -33,6 +43,12 @@ public sealed class ModalForm : Form
     private string _fontName = "Cascadia Mono";
     private float _fontSize = 11f;
     private string _alignment = "left";
+    private string _appearance = "dark";
+    private Color _borderColor = BorderDark;
+    private Color _fgColor = FgDark;
+    private int _padX = PadX;
+    private int _padY = PadY;
+    private bool _sharpCorners;
     private bool _isInput;
     private string _placeholder = string.Empty;
     private double _duration;
@@ -124,6 +140,15 @@ public sealed class ModalForm : Form
         base.OnHandleCreated(e);
         unsafe
         {
+            ApplyDwmAttributes();
+        }
+    }
+
+    private void ApplyDwmAttributes()
+    {
+        if (!IsHandleCreated) return;
+        unsafe
+        {
             int dark = 1;
             PInvoke.DwmSetWindowAttribute(
                 new HWND(Handle),
@@ -131,8 +156,8 @@ public sealed class ModalForm : Form
                 &dark,
                 (uint)sizeof(int));
 
-            // Windows 11 rounded corners (DWMWCP_ROUNDSMALL = 3)
-            int corner = 3;
+            // Sharp corners (DWMWCP_DONOTROUND = 1) for hlwm tab bars; rounded (DWMWCP_ROUNDSMALL = 3) otherwise.
+            int corner = _sharpCorners ? 1 : 3;
             PInvoke.DwmSetWindowAttribute(
                 new HWND(Handle),
                 DWMWINDOWATTRIBUTE.DWMWA_WINDOW_CORNER_PREFERENCE,
@@ -192,6 +217,55 @@ public sealed class ModalForm : Form
         set
         {
             _alignment = value ?? "left";
+            Invalidate();
+        }
+    }
+
+    public string Appearance
+    {
+        get => _appearance;
+        set
+        {
+            var next = string.IsNullOrWhiteSpace(value) ? "dark" : value;
+            if (string.Equals(_appearance, next, StringComparison.Ordinal)) return;
+            _appearance = next;
+
+            if (string.Equals(next, "hlwm-tab-active", StringComparison.OrdinalIgnoreCase))
+            {
+                BackColor = BgHlwmTabActive;
+                ForeColor = FgHlwmTabActive;
+                _borderColor = BorderHlwmTabActive;
+                _fgColor = FgHlwmTabActive;
+                _padX = TabPadX;
+                _padY = TabPadY;
+                _sharpCorners = true;
+                Opacity = 0.87;
+            }
+            else if (string.Equals(next, "hlwm-tab-normal", StringComparison.OrdinalIgnoreCase))
+            {
+                BackColor = BgHlwmTabNormal;
+                ForeColor = FgHlwmTabNormal;
+                _borderColor = BorderHlwmTabNormal;
+                _fgColor = FgHlwmTabNormal;
+                _padX = TabPadX;
+                _padY = TabPadY;
+                _sharpCorners = true;
+                Opacity = 0.87;
+            }
+            else
+            {
+                BackColor = BgDark;
+                ForeColor = FgDark;
+                _borderColor = BorderDark;
+                _fgColor = FgDark;
+                _padX = PadX;
+                _padY = PadY;
+                _sharpCorners = false;
+                Opacity = 0.94;
+            }
+
+            ApplyDwmAttributes();
+            UpdateDimensions();
             Invalidate();
         }
     }
@@ -366,8 +440,8 @@ public sealed class ModalForm : Form
             var work = _displays.PrimaryWorkArea;
             int maxW = Math.Max(320, work.Width - 24);
             int maxH = Math.Max(200, work.Height - 24);
-            int w = Math.Clamp(measured.Width + PadX * 2, 40, maxW);
-            int h = Math.Clamp(measured.Height + PadY * 2, 24, maxH);
+            int w = Math.Clamp(measured.Width + _padX * 2, 40, maxW);
+            int h = Math.Clamp(measured.Height + _padY * 2, _sharpCorners ? 18 : 24, maxH);
             Size = new Size(w, h);
         }
 
@@ -380,7 +454,7 @@ public sealed class ModalForm : Form
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
-        using var pen = new Pen(BorderDark, 1);
+        using var pen = new Pen(_borderColor, 1);
         e.Graphics.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
 
         if (_isInput || string.IsNullOrEmpty(_text)) return;
@@ -391,8 +465,8 @@ public sealed class ModalForm : Form
         else if (string.Equals(_alignment, "right", StringComparison.OrdinalIgnoreCase))
             flags |= TextFormatFlags.Right;
 
-        var textRect = new Rectangle(PadX, PadY, Width - PadX * 2, Height - PadY * 2);
-        TextRenderer.DrawText(e.Graphics, _text, _renderFont, textRect, FgDark, flags);
+        var textRect = new Rectangle(_padX, _padY, Width - _padX * 2, Height - _padY * 2);
+        TextRenderer.DrawText(e.Graphics, _text, _renderFont, textRect, _fgColor, flags);
     }
 
     private static string ResolveFontName(string? name)
