@@ -259,7 +259,7 @@ impl DesktopBgRenderer {
                     let fg = if w.count > 0 {
                         TextColor::rgb(0xff, 0xff, 0xff)
                     } else {
-                        TextColor::rgb(0x88, 0x88, 0x88)
+                        TextColor::rgb(0xab, 0xab, 0xab)
                     };
                     self.draw_text(
                         pixmap,
@@ -311,19 +311,58 @@ impl DesktopBgRenderer {
             }
         }
 
-        // Right-aligned clock (UTC/local via libc localtime_r)
-        let clock = format_local_clock();
-        let clock_w = self.measure_text_width(&clock, font_size, line_h);
-        let right_x = ((px_w as f32) - clock_w - (10.0 * scale)).max(cursor_x + 8.0);
-        self.draw_text(
-            pixmap,
-            &clock,
-            right_x.round() as i32,
-            text_y,
-            font_size,
-            line_h,
-            TextColor::rgb(0xef, 0xef, 0xef),
-        );
+        // Right-aligned herbstluftwm panel.sh clock:
+        // '| ' (#555555) + 'HH:MM' (#efefef) + ', YYYY-MM-' (#909090) + 'DD' (#efefef)
+        let (hhmm, mid_date, dd) = format_local_clock_parts();
+        if !hhmm.is_empty() {
+            let sep = "| ";
+            let w_sep = self.measure_text_width(sep, font_size, line_h);
+            let w_hm = self.measure_text_width(&hhmm, font_size, line_h);
+            let w_mid = self.measure_text_width(&mid_date, font_size, line_h);
+            let w_dd = self.measure_text_width(&dd, font_size, line_h);
+            let total_w = w_sep + w_hm + w_mid + w_dd;
+            let mut rx = ((px_w as f32) - total_w - (10.0 * scale)).max(cursor_x + 8.0);
+
+            self.draw_text(
+                pixmap,
+                sep,
+                rx.round() as i32,
+                text_y,
+                font_size,
+                line_h,
+                TextColor::rgb(0x55, 0x55, 0x55),
+            );
+            rx += w_sep;
+            self.draw_text(
+                pixmap,
+                &hhmm,
+                rx.round() as i32,
+                text_y,
+                font_size,
+                line_h,
+                TextColor::rgb(0xef, 0xef, 0xef),
+            );
+            rx += w_hm;
+            self.draw_text(
+                pixmap,
+                &mid_date,
+                rx.round() as i32,
+                text_y,
+                font_size,
+                line_h,
+                TextColor::rgb(0x90, 0x90, 0x90),
+            );
+            rx += w_mid;
+            self.draw_text(
+                pixmap,
+                &dd,
+                rx.round() as i32,
+                text_y,
+                font_size,
+                line_h,
+                TextColor::rgb(0xef, 0xef, 0xef),
+            );
+        }
     }
 
     fn measure_text_width(&mut self, text: &str, font_size: f32, line_h: f32) -> f32 {
@@ -455,26 +494,23 @@ pub fn clock_minute_bucket() -> u64 {
         .unwrap_or(0)
 }
 
-fn format_local_clock() -> String {
+fn format_local_clock_parts() -> (String, String, String) {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    // SAFETY: localtime_r writes into our stack-allocated libc_tm struct.
+    // SAFETY: localtime_r writes into our stack-allocated LibcTm struct.
     unsafe {
         let mut tm = std::mem::zeroed::<LibcTm>();
         if !localtime_r(&secs, &mut tm).is_null() {
-            return format!(
-                "{:02}:{:02}, {:04}-{:02}-{:02}",
-                tm.tm_hour,
-                tm.tm_min,
-                tm.tm_year + 1900,
-                tm.tm_mon + 1,
-                tm.tm_mday
+            return (
+                format!("{:02}:{:02}", tm.tm_hour, tm.tm_min),
+                format!(", {:04}-{:02}-", tm.tm_year + 1900, tm.tm_mon + 1),
+                format!("{:02}", tm.tm_mday),
             );
         }
     }
-    String::new()
+    (String::new(), String::new(), String::new())
 }
 
 #[repr(C)]
