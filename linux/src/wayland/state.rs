@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::os::fd::AsFd;
 use std::process::{Command, Stdio};
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use wayland_client::protocol::{
     wl_buffer, wl_compositor, wl_keyboard, wl_output, wl_registry, wl_seat, wl_shm, wl_shm_pool,
     wl_surface,
@@ -242,6 +242,12 @@ struct LayerModalSurface {
 }
 
 #[derive(Debug, Clone)]
+struct HeldKey {
+    keycode: u32,
+    next_repeat: Instant,
+}
+
+#[derive(Debug, Clone)]
 enum PointerOpKind {
     Move { start_rect: Rect },
     Resize { start_rect: Rect, edges: u32 },
@@ -294,6 +300,9 @@ pub struct RiverAppState {
     wl_keyboard: Option<wl_keyboard::WlKeyboard>,
     focused_modal_id: Option<u32>,
     keyboard_mods: u32,
+    repeat_rate: i32,
+    repeat_delay: i32,
+    held_key: Option<HeldKey>,
 
     // Interactive floating pointer move/resize state
     pointer_op: Option<ActivePointerOp>,
@@ -340,6 +349,9 @@ impl RiverAppState {
             wl_keyboard: None,
             focused_modal_id: None,
             keyboard_mods: 0,
+            repeat_rate: 30,
+            repeat_delay: 300,
+            held_key: None,
             pointer_op: None,
             next_win_id: 1,
             next_output_id: 1,
@@ -1136,7 +1148,12 @@ impl RiverAppState {
             if keysym == Keysym::Return.raw() || keysym == Keysym::KP_Enter.raw() {
                 committed = Some(m.input.text().to_string());
             } else if keysym == Keysym::BackSpace.raw() {
-                if m.input.backspace() {
+                let ok = if ctrl {
+                    m.input.delete_word_backward()
+                } else {
+                    m.input.backspace()
+                };
+                if ok {
                     changed = Some(m.input.text().to_string());
                     m.invalidate();
                 }
@@ -1146,17 +1163,67 @@ impl RiverAppState {
                     m.invalidate();
                 }
             } else if keysym == Keysym::Left.raw() {
-                m.input.move_left();
+                if ctrl {
+                    m.input.move_word_left(shift);
+                } else {
+                    m.input.move_left(shift);
+                }
                 m.dirty = true;
             } else if keysym == Keysym::Right.raw() {
-                m.input.move_right();
+                if ctrl {
+                    m.input.move_word_right(shift);
+                } else {
+                    m.input.move_right(shift);
+                }
                 m.dirty = true;
             } else if keysym == Keysym::Home.raw() {
-                m.input.move_home();
+                m.input.move_home(shift);
                 m.dirty = true;
             } else if keysym == Keysym::End.raw() {
-                m.input.move_end();
+                m.input.move_end(shift);
                 m.dirty = true;
+            } else if ctrl && keysym == Keysym::a.raw() {
+                m.input.select_all();
+                m.dirty = true;
+            } else if ctrl && keysym == Keysym::c.raw() {
+                if let Some(sel) = m.input.selected_text()
+                    && let Ok(mut child) = Command::new("wl-copy")
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn()
+                    && let Some(mut stdin) = child.stdin.take()
+                {
+                    use std::io::Write;
+                    let _ = stdin.write_all(sel.as_bytes());
+                }
+            } else if ctrl && keysym == Keysym::x.raw() {
+                if let Some(sel) = m.input.selected_text().map(|s| s.to_string()) {
+                    if let Ok(mut child) = Command::new("wl-copy")
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn()
+                        && let Some(mut stdin) = child.stdin.take()
+                    {
+                        use std::io::Write;
+                        let _ = stdin.write_all(sel.as_bytes());
+                    }
+                    if m.input.delete_selection() {
+                        changed = Some(m.input.text().to_string());
+                        m.invalidate();
+                    }
+                }
+            } else if ctrl && keysym == Keysym::w.raw() {
+                if m.input.delete_word_backward() {
+                    changed = Some(m.input.text().to_string());
+                    m.invalidate();
+                }
+            } else if ctrl && keysym == Keysym::k.raw() {
+                if m.input.kill_to_end() {
+                    changed = Some(m.input.text().to_string());
+                    m.invalidate();
+                }
             } else if ctrl && keysym == Keysym::u.raw() {
                 m.input.clear();
                 changed = Some(String::new());
@@ -1198,6 +1265,31 @@ impl RiverAppState {
 
         self.sync_modals(qh);
         self.request_manage_dirty_if_needed();
+    }
+
+    /// Drive client-side Wayland key repeat for input modals on the 16ms tick.
+    pub fn tick_key_repeat(&mut self, qh: &QueueHandle<Self>) {
+        if self.repeat_rate <= 0 {
+            return;
+        }
+        let now = Instant::now();
+        let due_keycode = match self.held_key.as_mut() {
+            Some(held) if now >= held.next_repeat => {
+                let interval_ms = (1000 / self.repeat_rate.max(1)).max(16) as u64;
+                held.next_repeat = now + Duration::from_millis(interval_ms);
+                Some(held.keycode)
+            }
+            _ => None,
+        };
+        if let Some(kc) = due_keycode {
+            if self.focused_modal_id.is_none()
+                && self.host_state.borrow().modals.focused_input_modal_id().is_none()
+            {
+                self.held_key = None;
+                return;
+            }
+            self.handle_modal_key_press(0, kc, qh);
+        }
     }
 
     fn on_render_start(&mut self) {
@@ -2125,6 +2217,11 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for RiverAppState {
             }
             wl_keyboard::Event::Leave { .. } => {
                 state.focused_modal_id = None;
+                state.held_key = None;
+            }
+            wl_keyboard::Event::RepeatInfo { rate, delay } => {
+                state.repeat_rate = rate;
+                state.repeat_delay = delay.max(50);
             }
             wl_keyboard::Event::Modifiers { mods_depressed, .. } => {
                 state.keyboard_mods = xkb_mods_to_river_mods(mods_depressed);
@@ -2135,7 +2232,31 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for RiverAppState {
                 state: WEnum::Value(wl_keyboard::KeyState::Pressed),
                 ..
             } => {
+                // Arm client-side repeat for non-modifier keys while input modal is focused
+                if state.repeat_rate > 0
+                    && !matches!(key, 29 | 42 | 54 | 56 | 97 | 100 | 125 | 126)
+                {
+                    state.held_key = Some(HeldKey {
+                        keycode: key,
+                        next_repeat: Instant::now()
+                            + Duration::from_millis(state.repeat_delay.max(50) as u64),
+                    });
+                }
                 state.handle_modal_key_press(serial, key, qh);
+            }
+            wl_keyboard::Event::Key {
+                key,
+                state: WEnum::Value(wl_keyboard::KeyState::Released),
+                ..
+            } => {
+                if state
+                    .held_key
+                    .as_ref()
+                    .map(|h| h.keycode == key)
+                    .unwrap_or(false)
+                {
+                    state.held_key = None;
+                }
             }
             _ => {}
         }

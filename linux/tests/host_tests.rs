@@ -130,12 +130,24 @@ fn desktop_exec_and_input_box() {
     );
 
     let mut ib = InputBox::new();
-    ib.insert_str("hello");
-    ib.move_left();
+    ib.insert_str("hello world");
+    ib.move_left(false);
     ib.insert_char('!');
-    assert_eq!(ib.text(), "hell!o");
+    assert_eq!(ib.text(), "hello worl!d");
     ib.backspace();
-    assert_eq!(ib.text(), "hello");
+    assert_eq!(ib.text(), "hello world");
+
+    // Selection + replace-on-type + Home/End + word jump
+    ib.move_home(true);
+    assert_eq!(ib.selected_text(), Some("hello worl"));
+    ib.select_all();
+    assert_eq!(ib.selected_text(), Some("hello world"));
+    ib.insert_str("pad 24");
+    assert_eq!(ib.text(), "pad 24");
+    ib.move_word_left(true);
+    assert_eq!(ib.selected_text(), Some("24"));
+    ib.delete_selection();
+    assert_eq!(ib.text(), "pad ");
 }
 
 #[test]

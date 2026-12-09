@@ -330,6 +330,27 @@ impl ModalService {
         let pad_y = (PAD_Y * scale) as i32;
         let w_i = px_w as i32;
         let h_i = px_h as i32;
+
+        // Draw selection highlight rectangle behind input text
+        if m.is_input
+            && !is_placeholder
+            && let Some((sel_s, sel_e)) = m.input.selection_range()
+        {
+            let x_s = self.measure_prefix_x(&m.input.text()[..sel_s], font_size, line_height);
+            let x_e = self.measure_prefix_x(&m.input.text()[..sel_e], font_size, line_height);
+            let rx = (pad_x as f32) + x_s;
+            let rw = (x_e - x_s).max(2.0 * scale);
+            if let Some(rect) =
+                tiny_skia::Rect::from_xywh(rx, pad_y as f32, rw, line_height)
+            {
+                let mut sel_paint = Paint::default();
+                sel_paint.set_color(tiny_skia::Color::from_rgba8(0x34, 0x5f, 0x0c, 0xd8));
+                sel_paint.anti_alias = false;
+                let path = PathBuilder::from_rect(rect);
+                pixmap.fill_path(&path, &sel_paint, FillRule::Winding, Transform::identity(), None);
+            }
+        }
+
         let data = pixmap.data_mut();
 
         buffer.draw(
@@ -363,7 +384,60 @@ impl ModalService {
             },
         );
 
+        // Draw crisp vertical caret bar for input modals
+        if m.is_input {
+            let caret_x = if is_placeholder {
+                0.0
+            } else {
+                self.measure_prefix_x(
+                    &m.input.text()[..m.input.caret()],
+                    font_size,
+                    line_height,
+                )
+            };
+            let cx = ((pad_x as f32) + caret_x).round();
+            let cw = (2.0 * scale).max(1.5);
+            if let Some(rect) =
+                tiny_skia::Rect::from_xywh(cx, pad_y as f32, cw, line_height)
+            {
+                let mut caret_paint = Paint::default();
+                caret_paint.set_color(tiny_skia::Color::from_rgba8(0x9f, 0xbc, 0x00, 0xff));
+                caret_paint.anti_alias = false;
+                let path = PathBuilder::from_rect(rect);
+                pixmap.fill_path(&path, &caret_paint, FillRule::Winding, Transform::identity(), None);
+            }
+        }
+
         Some(pixmap)
+    }
+
+    fn measure_prefix_x(&mut self, prefix: &str, font_size: f32, line_height: f32) -> f32 {
+        if prefix.is_empty() {
+            return 0.0;
+        }
+        let mut buf = Buffer::new(&mut self.font_system, Metrics::new(font_size, line_height));
+        buf.set_wrap(&mut self.font_system, Wrap::None);
+        buf.set_size(&mut self.font_system, None, None);
+        let shaping = if prefix.is_ascii() {
+            Shaping::Basic
+        } else {
+            Shaping::Advanced
+        };
+        buf.set_text(
+            &mut self.font_system,
+            prefix,
+            &Attrs::new().family(Family::Monospace),
+            shaping,
+        );
+        buf.shape_until_scroll(&mut self.font_system, false);
+        let mut w = 0.0f32;
+        for run in buf.layout_runs() {
+            w = w.max(run.line_w);
+        }
+        if w < 1.0 {
+            w = (prefix.chars().count() as f32) * (font_size * 0.62);
+        }
+        w
     }
 }
 

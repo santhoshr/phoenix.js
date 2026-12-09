@@ -240,6 +240,7 @@ fn main() {
                 }
             }
 
+            state.tick_key_repeat(&tick_qh);
             state.sync_modals(&tick_qh);
             state.request_manage_dirty_if_needed();
             TimeoutAction::ToDuration(Duration::from_millis(16))

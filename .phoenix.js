@@ -12648,10 +12648,10 @@
       if (!parsed) {
         return { ok: false, message: `Invalid key spec "${rawTarget}" (e.g. altmeta-s, a-space)` };
       }
-      const resolveOvFrom = (ov) => (ov.fromRaw ? parseVimKeySpec(ov.fromRaw)?.spec : null) || ov.fromSpec;
-      const resolveOvTo = (ov) => (ov.toRaw ? parseVimKeySpec(ov.toRaw)?.spec : null) || ov.toSpec;
+      const resolveOvFrom2 = (ov) => (ov.fromRaw ? parseVimKeySpec(ov.fromRaw)?.spec : null) || ov.fromSpec;
+      const resolveOvTo2 = (ov) => (ov.toRaw ? parseVimKeySpec(ov.toRaw)?.spec : null) || ov.toSpec;
       const existingCustomIdx = STATE.keyOverrides.findIndex(
-        (ov) => (ov.op === "add" || ov.op === "rebind") && resolveOvTo(ov) === parsed.spec
+        (ov) => (ov.op === "add" || ov.op === "rebind") && resolveOvTo2(ov) === parsed.spec
       );
       if (existingCustomIdx >= 0) {
         STATE.keyOverrides.splice(existingCustomIdx, 1);
@@ -12663,7 +12663,7 @@
         return { ok: false, message: `No built-in shortcut found for "${rawTarget}" (${parsed.spec})` };
       }
       STATE.keyOverrides = STATE.keyOverrides.filter(
-        (ov) => !(ov.op === "remove" && resolveOvFrom(ov) === parsed.spec)
+        (ov) => !(ov.op === "remove" && resolveOvFrom2(ov) === parsed.spec)
       );
       STATE.keyOverrides.push({
         op: "remove",
@@ -12674,52 +12674,63 @@
       registerModeKeybindings();
       return { ok: true, message: `Disabled shortcut ${rawTarget} (${parsed.spec})` };
     }
+    const resolveOvFrom = (ov) => (ov.fromRaw ? parseVimKeySpec(ov.fromRaw)?.spec : null) || ov.fromSpec;
+    const resolveOvTo = (ov) => (ov.toRaw ? parseVimKeySpec(ov.toRaw)?.spec : null) || ov.toSpec;
+    const commitActionBinding = (effectiveOp, actionDef, actionArg, toRaw) => {
+      const toParsed = parseVimKeySpec(toRaw);
+      if (!toParsed) {
+        return { ok: false, message: `Invalid target key "${toRaw}" (e.g. meta-s, a-space, f12)` };
+      }
+      if (!actionDef.resolve(actionArg)) {
+        return {
+          ok: false,
+          message: actionDef.options ? `Action "${actionDef.name}" requires option ${actionDef.options}` : `Invalid option for action "${actionDef.name}"`
+        };
+      }
+      const actionLabel = actionArg ? `${actionDef.name} ${actionArg}` : actionDef.name;
+      STATE.keyOverrides = STATE.keyOverrides.filter((ov) => {
+        if (resolveOvTo(ov) === toParsed.spec) return false;
+        if (ov.op === "remove" && resolveOvFrom(ov) === toParsed.spec) return false;
+        return true;
+      });
+      STATE.keyOverrides.push({
+        op: effectiveOp,
+        fromSpec: actionLabel,
+        fromRaw: actionLabel,
+        toSpec: toParsed.spec,
+        toKey: toParsed.key,
+        toMods: toParsed.mods,
+        toRaw,
+        action: actionDef.name,
+        actionArg
+      });
+      saveUserPrefs();
+      registerModeKeybindings();
+      return {
+        ok: true,
+        message: `Bound ${toRaw} (${toParsed.spec}) → ${actionLabel}`
+      };
+    };
+    if (parts.length >= 2 && op !== "rebind" && op !== "add" && !findKeybindAction(op)) {
+      const keyFirst = parseVimKeySpec(parts[0]);
+      const actionSecond = findKeybindAction(parts[1]);
+      if (keyFirst && actionSecond) {
+        const actionArg = parts.length >= 3 ? parts.slice(2).join(" ") : void 0;
+        return commitActionBinding("add", actionSecond, actionArg, parts[0]);
+      }
+    }
     if (op === "rebind" || op === "add" || findKeybindAction(op)) {
       const isShorthandAction = op !== "rebind" && op !== "add";
       const effectiveOp = op === "rebind" ? "rebind" : "add";
       const args = isShorthandAction ? parts : parts.slice(1);
       if (args.length < 2) {
-        return { ok: false, message: `Usage: keybind ${effectiveOp} <action [opt] | srcKey> <newKey>` };
+        return { ok: false, message: `Usage: keybind <key> <action [args...]> | ${effectiveOp} <action [opt] | srcKey> <newKey>` };
       }
-      const resolveOvFrom = (ov) => (ov.fromRaw ? parseVimKeySpec(ov.fromRaw)?.spec : null) || ov.fromSpec;
-      const resolveOvTo = (ov) => (ov.toRaw ? parseVimKeySpec(ov.toRaw)?.spec : null) || ov.toSpec;
       const actionDef = findKeybindAction(args[0]);
       if (actionDef) {
-        const actionArg = args.length >= 3 ? args[1] : void 0;
-        const toRaw2 = args.length >= 3 ? args[2] : args[1];
-        const toParsed2 = parseVimKeySpec(toRaw2);
-        if (!toParsed2) {
-          return { ok: false, message: `Invalid target key "${toRaw2}" (e.g. meta-s, a-space, f12)` };
-        }
-        if (!actionDef.resolve(actionArg)) {
-          return {
-            ok: false,
-            message: actionDef.options ? `Action "${actionDef.name}" requires option ${actionDef.options}` : `Invalid option for action "${actionDef.name}"`
-          };
-        }
-        const actionLabel = actionArg ? `${actionDef.name} ${actionArg}` : actionDef.name;
-        STATE.keyOverrides = STATE.keyOverrides.filter((ov) => {
-          if (resolveOvTo(ov) === toParsed2.spec) return false;
-          if (ov.op === "remove" && resolveOvFrom(ov) === toParsed2.spec) return false;
-          return true;
-        });
-        STATE.keyOverrides.push({
-          op: effectiveOp,
-          fromSpec: actionLabel,
-          fromRaw: actionLabel,
-          toSpec: toParsed2.spec,
-          toKey: toParsed2.key,
-          toMods: toParsed2.mods,
-          toRaw: toRaw2,
-          action: actionDef.name,
-          actionArg
-        });
-        saveUserPrefs();
-        registerModeKeybindings();
-        return {
-          ok: true,
-          message: `Bound ${toRaw2} (${toParsed2.spec}) → ${actionLabel}`
-        };
+        const actionArg = args.length >= 3 ? args.slice(1, -1).join(" ") : void 0;
+        const toRaw2 = args[args.length - 1];
+        return commitActionBinding(effectiveOp, actionDef, actionArg, toRaw2);
       }
       const fromRaw = args[0];
       const toRaw = args[1];
