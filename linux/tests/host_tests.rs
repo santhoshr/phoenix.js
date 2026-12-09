@@ -1,12 +1,17 @@
 use phoenix_river::host::coords::{Rect, cocoa_to_flipped, flipped_to_cocoa};
 use phoenix_river::host::desired::{DesiredState, DesiredWindowState};
 use phoenix_river::host::keysyms::{
-    MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_SUPER, parse_modifiers_csv, parse_phoenix_key,
+    MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_SUPER, evdev_keycode_to_keysym_and_char, parse_modifiers_csv,
+    parse_phoenix_key, xkb_mods_to_river_mods,
 };
 use phoenix_river::host::storage::StorageService;
 use phoenix_river::ui::input_box::InputBox;
+use phoenix_river::ui::modal::ModalService;
+use phoenix_river::ui::shm::create_shm_file_with_bytes;
 use phoenix_river::wayland::apps::{parse_desktop_exec, short_app_name};
 use phoenix_river::wayland::bindings::KeyService;
+use std::io::{Read, Seek, SeekFrom};
+use std::time::{Duration, Instant};
 use tempfile::tempdir;
 
 #[test]
@@ -131,4 +136,62 @@ fn desktop_exec_and_input_box() {
     assert_eq!(ib.text(), "hell!o");
     ib.backspace();
     assert_eq!(ib.text(), "hello");
+}
+
+#[test]
+fn evdev_translation_and_xkb_mods() {
+    assert_eq!(
+        evdev_keycode_to_keysym_and_char(1, false),
+        (xkeysym::Keysym::Escape.raw(), None)
+    );
+    assert_eq!(
+        evdev_keycode_to_keysym_and_char(28, false),
+        (xkeysym::Keysym::Return.raw(), None)
+    );
+    assert_eq!(
+        evdev_keycode_to_keysym_and_char(96, false),
+        (xkeysym::Keysym::KP_Enter.raw(), None)
+    );
+    // Shift+A keeps base lowercase keysym for River binding match, emits 'A' text char
+    assert_eq!(
+        evdev_keycode_to_keysym_and_char(30, true),
+        (xkeysym::Keysym::a.raw(), Some('A'))
+    );
+    assert_eq!(
+        evdev_keycode_to_keysym_and_char(53, true),
+        (xkeysym::Keysym::slash.raw(), Some('?'))
+    );
+    assert_eq!(
+        xkb_mods_to_river_mods(1 | 4 | 8 | 64),
+        MOD_SHIFT | MOD_CTRL | MOD_ALT | MOD_SUPER
+    );
+}
+
+#[test]
+fn modal_argb8888_render_expiry_and_shm() {
+    let mut ms = ModalService::new();
+    let id = ms.create();
+    {
+        let m = ms.get_mut(id).unwrap();
+        m.text = "herbstluftwm loaded".to_string();
+        m.duration = 0.05;
+        m.mark_shown();
+    }
+    let (w, h, bytes) = ms.render_argb8888(id, 1.0).expect("render_argb8888");
+    assert!(w >= 48 && h >= 20);
+    assert_eq!(bytes.len(), (w * h * 4) as usize);
+    // Verify opaque/translucent background rendered (non-zero alpha)
+    assert!(bytes.iter().skip(3).step_by(4).any(|&a| a > 0));
+
+    // Verify anonymous shm file helper writes & reads back exact bytes
+    let mut f = create_shm_file_with_bytes(&bytes[..64]).expect("shm file");
+    f.seek(SeekFrom::Start(0)).unwrap();
+    let mut buf = Vec::new();
+    f.read_to_end(&mut buf).unwrap();
+    assert_eq!(buf, &bytes[..64]);
+
+    // Verify timed toast expiry
+    let expired = ms.expire_due(Instant::now() + Duration::from_secs(1));
+    assert_eq!(expired, vec![id]);
+    assert!(ms.get(id).is_none());
 }

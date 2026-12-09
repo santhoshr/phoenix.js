@@ -5,9 +5,14 @@
 //! (`ManageCtx`) and `on_render_start` (`RenderCtx`), enforcing River's two-phase
 //! protocol rules by construction.
 
-use crate::host::coords::Rect;
+use crate::host::coords::{Rect, cocoa_to_flipped};
 use crate::host::desired::{DesiredWindowState, OutputState};
+use crate::host::keysyms::{
+    MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_SUPER, evdev_keycode_to_keysym_and_char,
+    xkb_mods_to_river_mods,
+};
 use crate::host::script_host::{HostState, ScriptHost};
+use crate::ui::shm::create_shm_file_with_bytes;
 use crate::wayland::protocols::{
     river_layer_shell_v1::{
         river_layer_shell_output_v1, river_layer_shell_seat_v1, river_layer_shell_v1,
@@ -19,10 +24,17 @@ use crate::wayland::protocols::{
 };
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
+use std::os::fd::AsFd;
+use std::process::{Command, Stdio};
 use std::rc::Rc;
-use wayland_client::protocol::{wl_compositor, wl_output, wl_registry, wl_shm};
+use std::time::Instant;
+use wayland_client::protocol::{
+    wl_buffer, wl_compositor, wl_keyboard, wl_output, wl_registry, wl_seat, wl_shm, wl_shm_pool,
+    wl_surface,
+};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum};
-use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1;
+use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
+use xkeysym::Keysym;
 
 /// Rendering-phase operations are legal during either a manage sequence or a render sequence.
 trait RenderOps {
@@ -70,6 +82,12 @@ impl ManageCtx {
     }
     fn disable_binding(&self, b: &river_xkb_binding_v1::RiverXkbBindingV1) {
         b.disable();
+    }
+    fn op_start_pointer(&self, seat: &river_seat_v1::RiverSeatV1) {
+        seat.op_start_pointer();
+    }
+    fn op_end(&self, seat: &river_seat_v1::RiverSeatV1) {
+        seat.op_end();
     }
 }
 
@@ -173,6 +191,30 @@ struct RiverSeatHandle {
     layer_exclusive_focus: bool,
 }
 
+struct LayerModalSurface {
+    surface: wl_surface::WlSurface,
+    layer_surface: zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+    configured: bool,
+    last_margin: (i32, i32),
+    last_size: (u32, u32),
+    last_is_input: bool,
+    active_buffer: Option<wl_buffer::WlBuffer>,
+}
+
+#[derive(Debug, Clone)]
+enum PointerOpKind {
+    Move { start_rect: Rect },
+    Resize { start_rect: Rect, edges: u32 },
+}
+
+#[derive(Debug, Clone)]
+struct ActivePointerOp {
+    win_id: u32,
+    kind: PointerOpKind,
+    started: bool,
+    ending: bool,
+}
+
 pub enum QueuedJsEvent {
     WindowOpened(u32),
     WindowClosed(u32),
@@ -197,8 +239,19 @@ pub struct RiverAppState {
     windows: BTreeMap<u32, RiverWindowHandle>,
     outputs: BTreeMap<u32, RiverOutputHandle>,
     wl_output_names: BTreeMap<u32, String>,
+    wl_outputs: BTreeMap<u32, wl_output::WlOutput>,
     seats: Vec<RiverSeatHandle>,
     xkb_objects: BTreeMap<u32, river_xkb_binding_v1::RiverXkbBindingV1>,
+
+    // Layer-shell modal surfaces & wl_seat keyboard for isInput prompts
+    modal_surfaces: BTreeMap<u32, LayerModalSurface>,
+    wl_seat: Option<wl_seat::WlSeat>,
+    wl_keyboard: Option<wl_keyboard::WlKeyboard>,
+    focused_modal_id: Option<u32>,
+    keyboard_mods: u32,
+
+    // Interactive floating pointer move/resize state
+    pointer_op: Option<ActivePointerOp>,
 
     next_win_id: u32,
     next_output_id: u32,
@@ -227,8 +280,15 @@ impl RiverAppState {
             windows: BTreeMap::new(),
             outputs: BTreeMap::new(),
             wl_output_names: BTreeMap::new(),
+            wl_outputs: BTreeMap::new(),
             seats: Vec::new(),
             xkb_objects: BTreeMap::new(),
+            modal_surfaces: BTreeMap::new(),
+            wl_seat: None,
+            wl_keyboard: None,
+            focused_modal_id: None,
+            keyboard_mods: 0,
+            pointer_op: None,
             next_win_id: 1,
             next_output_id: 1,
             queued_events: Vec::new(),
@@ -420,21 +480,327 @@ impl RiverAppState {
             }
         }
 
-        // 3. Seat focus (do not fight exclusive layer-shell focus)
-        if let Some(seat_h) = self.seats.first()
-            && !seat_h.layer_exclusive_focus
-            && let Some(fid) = focused_win
-            && self.last_committed_focus != Some(fid)
-            && let Some(wh) = self.windows.get(&fid)
-        {
-            ctx.focus_window(&seat_h.seat, &wh.win);
-            self.last_committed_focus = Some(fid);
+        // 3. Seat focus & interactive pointer ops (do not fight exclusive layer-shell focus)
+        if let Some(seat_h) = self.seats.first() {
+            if !seat_h.layer_exclusive_focus
+                && let Some(fid) = focused_win
+                && self.last_committed_focus != Some(fid)
+                && let Some(wh) = self.windows.get(&fid)
+            {
+                ctx.focus_window(&seat_h.seat, &wh.win);
+                self.last_committed_focus = Some(fid);
+            }
+            if let Some(op) = self.pointer_op.as_mut() {
+                if !op.started && !op.ending {
+                    ctx.op_start_pointer(&seat_h.seat);
+                    op.started = true;
+                } else if op.ending {
+                    ctx.op_end(&seat_h.seat);
+                    self.pointer_op = None;
+                }
+            }
         }
 
         if let Some(wm) = &self.wm {
             wm.manage_finish();
         }
         self.in_manage = false;
+        self.sync_modals(qh);
+    }
+
+    /// Synchronize live `zwlr_layer_shell_v1` + `wl_shm` modal surfaces with `HostState::modals`.
+    pub fn sync_modals(&mut self, qh: &QueueHandle<Self>) {
+        // 1. Expire timed toasts
+        self.host_state.borrow_mut().modals.expire_due(Instant::now());
+
+        // 2. Collect visible, non-offscreen modal snapshots
+        let (primary_h, visible_ids, modal_meta) = {
+            let mut hs = self.host_state.borrow_mut();
+            let ph = hs.desired.primary_height();
+            let ids: Vec<u32> = hs.modals.all_visible().iter().map(|m| m.id).collect();
+            let mut meta = Vec::with_capacity(ids.len());
+            for id in &ids {
+                let frame = hs.modals.measure_frame(*id);
+                if let Some(m) = hs.modals.get(*id) {
+                    meta.push((*id, frame, m.is_input, m.dirty));
+                }
+            }
+            (ph, ids.into_iter().collect::<HashSet<u32>>(), meta)
+        };
+
+        // 3. Destroy layer surfaces for closed or offscreen-hidden modals
+        let stale: Vec<u32> = self
+            .modal_surfaces
+            .keys()
+            .copied()
+            .filter(|id| !visible_ids.contains(id))
+            .collect();
+        for id in stale {
+            if let Some(ms) = self.modal_surfaces.remove(&id) {
+                if let Some(buf) = ms.active_buffer {
+                    buf.destroy();
+                }
+                ms.layer_surface.destroy();
+                ms.surface.destroy();
+            }
+            if self.focused_modal_id == Some(id) {
+                self.focused_modal_id = None;
+            }
+        }
+
+        let (Some(compositor), Some(layer_shell)) =
+            (self.compositor.clone(), self.layer_shell.clone())
+        else {
+            return;
+        };
+
+        // 4. Create or update live layer surfaces
+        for (id, cocoa_frame, is_input, is_dirty) in modal_meta {
+            let flipped = cocoa_to_flipped(cocoa_frame, primary_h);
+            let w = (flipped.width.ceil() as u32).max(1);
+            let h = (flipped.height.ceil() as u32).max(1);
+
+            // Pick target output containing the modal origin (or primary output)
+            let target_out = self
+                .outputs
+                .values()
+                .find(|o| o.bounds.contains_point(flipped.center()))
+                .or_else(|| self.outputs.values().next());
+            let (out_x, out_y, wl_out) = match target_out {
+                Some(o) => (
+                    o.bounds.x,
+                    o.bounds.y,
+                    o.wl_output_name.and_then(|n| self.wl_outputs.get(&n)),
+                ),
+                None => (0.0, 0.0, None),
+            };
+            let margin_left = (flipped.x - out_x).round() as i32;
+            let margin_top = (flipped.y - out_y).round() as i32;
+
+            if !self.modal_surfaces.contains_key(&id) {
+                let surface = compositor.create_surface(qh, id);
+                let layer_surface = layer_shell.get_layer_surface(
+                    &surface,
+                    wl_out,
+                    zwlr_layer_shell_v1::Layer::Overlay,
+                    "phoenix-river".to_string(),
+                    qh,
+                    id,
+                );
+                layer_surface.set_anchor(
+                    zwlr_layer_surface_v1::Anchor::Top | zwlr_layer_surface_v1::Anchor::Left,
+                );
+                layer_surface.set_exclusive_zone(-1);
+                layer_surface.set_size(w, h);
+                layer_surface.set_margin(margin_top, 0, 0, margin_left);
+                layer_surface.set_keyboard_interactivity(if is_input {
+                    zwlr_layer_surface_v1::KeyboardInteractivity::Exclusive
+                } else {
+                    zwlr_layer_surface_v1::KeyboardInteractivity::None
+                });
+                surface.commit();
+
+                self.modal_surfaces.insert(
+                    id,
+                    LayerModalSurface {
+                        surface,
+                        layer_surface,
+                        configured: false,
+                        last_margin: (margin_left, margin_top),
+                        last_size: (w, h),
+                        last_is_input: is_input,
+                        active_buffer: None,
+                    },
+                );
+                continue;
+            }
+
+            let mut needs_redraw = is_dirty;
+            if let Some(ms) = self.modal_surfaces.get_mut(&id) {
+                if ms.last_margin != (margin_left, margin_top) {
+                    ms.layer_surface.set_margin(margin_top, 0, 0, margin_left);
+                    ms.last_margin = (margin_left, margin_top);
+                    needs_redraw = true;
+                }
+                if ms.last_size != (w, h) {
+                    ms.layer_surface.set_size(w, h);
+                    ms.last_size = (w, h);
+                    needs_redraw = true;
+                }
+                if ms.last_is_input != is_input {
+                    ms.layer_surface.set_keyboard_interactivity(if is_input {
+                        zwlr_layer_surface_v1::KeyboardInteractivity::Exclusive
+                    } else {
+                        zwlr_layer_surface_v1::KeyboardInteractivity::None
+                    });
+                    ms.last_is_input = is_input;
+                    needs_redraw = true;
+                }
+                if ms.configured && needs_redraw {
+                    self.render_modal_surface(id, qh);
+                }
+            }
+        }
+    }
+
+    fn render_modal_surface(&mut self, id: u32, qh: &QueueHandle<Self>) {
+        let Some(shm) = &self.shm else {
+            return;
+        };
+        let rendered = {
+            let mut hs = self.host_state.borrow_mut();
+            let res = hs.modals.render_argb8888(id, 1.0);
+            if let Some(m) = hs.modals.get_mut(id) {
+                m.dirty = false;
+            }
+            res
+        };
+        let Some((w, h, bytes)) = rendered else {
+            return;
+        };
+        let Ok(file) = create_shm_file_with_bytes(&bytes) else {
+            return;
+        };
+        let stride = (w * 4) as i32;
+        let pool = shm.create_pool(file.as_fd(), bytes.len() as i32, qh, ());
+        let buffer = pool.create_buffer(
+            0,
+            w as i32,
+            h as i32,
+            stride,
+            wl_shm::Format::Argb8888,
+            qh,
+            (),
+        );
+        pool.destroy();
+
+        if let Some(ms) = self.modal_surfaces.get_mut(&id) {
+            if let Some(old) = ms.active_buffer.replace(buffer) {
+                old.destroy();
+            }
+            if let Some(buf) = &ms.active_buffer {
+                ms.surface.attach(Some(buf), 0, 0);
+                ms.surface.damage_buffer(0, 0, w as i32, h as i32);
+                ms.surface.commit();
+            }
+        }
+    }
+
+    fn handle_modal_key_press(&mut self, serial: u32, keycode: u32, qh: &QueueHandle<Self>) {
+        if self.session_locked {
+            return;
+        }
+        let mods = self.keyboard_mods;
+        let shift = (mods & MOD_SHIFT) != 0;
+        let ctrl = (mods & MOD_CTRL) != 0;
+        let alt_or_super = (mods & (MOD_ALT | MOD_SUPER)) != 0;
+
+        let (keysym, maybe_char) = evdev_keycode_to_keysym_and_char(keycode, shift);
+
+        // 1. Hook-first: check enabled Phoenix Key bindings before text reaches InputBox
+        let matched_binding = if keysym != 0 {
+            self.host_state
+                .borrow_mut()
+                .keys
+                .match_modal_key(keysym, mods, serial)
+        } else {
+            None
+        };
+        if let Some(bid) = matched_binding {
+            if let Some(host) = &self.script_host
+                && let Err(e) = host.dispatch_key(bid, false)
+            {
+                eprintln!("[phoenix-river] modal keybinding {bid} error: {e}");
+            }
+            self.sync_modals(qh);
+            self.request_manage_dirty_if_needed();
+            return;
+        }
+
+        // 2. Route to focused isInput modal
+        let modal_id = self
+            .focused_modal_id
+            .or_else(|| self.host_state.borrow().modals.focused_input_modal_id());
+        let Some(mid) = modal_id else {
+            return;
+        };
+
+        let mut committed: Option<String> = None;
+        let mut changed: Option<String> = None;
+
+        {
+            let mut hs = self.host_state.borrow_mut();
+            let Some(m) = hs.modals.get_mut(mid) else {
+                return;
+            };
+            if !m.is_input {
+                return;
+            }
+            if keysym == Keysym::Return.raw() || keysym == Keysym::KP_Enter.raw() {
+                committed = Some(m.input.text().to_string());
+            } else if keysym == Keysym::BackSpace.raw() {
+                if m.input.backspace() {
+                    changed = Some(m.input.text().to_string());
+                    m.dirty = true;
+                }
+            } else if keysym == Keysym::Delete.raw() {
+                if m.input.delete_forward() {
+                    changed = Some(m.input.text().to_string());
+                    m.dirty = true;
+                }
+            } else if keysym == Keysym::Left.raw() {
+                m.input.move_left();
+                m.dirty = true;
+            } else if keysym == Keysym::Right.raw() {
+                m.input.move_right();
+                m.dirty = true;
+            } else if keysym == Keysym::Home.raw() {
+                m.input.move_home();
+                m.dirty = true;
+            } else if keysym == Keysym::End.raw() {
+                m.input.move_end();
+                m.dirty = true;
+            } else if ctrl && keysym == Keysym::u.raw() {
+                m.input.clear();
+                changed = Some(String::new());
+                m.dirty = true;
+            } else if ctrl && keysym == Keysym::v.raw() {
+                if let Ok(out) = Command::new("wl-paste")
+                    .arg("--no-newline")
+                    .stdin(Stdio::null())
+                    .output()
+                    && out.status.success()
+                {
+                    let pasted = String::from_utf8_lossy(&out.stdout);
+                    let single_line = pasted.replace(['\r', '\n'], " ");
+                    if !single_line.is_empty() {
+                        m.input.insert_str(&single_line);
+                        changed = Some(m.input.text().to_string());
+                        m.dirty = true;
+                    }
+                }
+            } else if !ctrl && !alt_or_super && let Some(ch) = maybe_char {
+                m.input.insert_char(ch);
+                changed = Some(m.input.text().to_string());
+                m.dirty = true;
+            }
+        }
+
+        if let Some(val) = committed {
+            if let Some(host) = &self.script_host
+                && let Err(e) = host.dispatch_modal_commit(mid, &val, None)
+            {
+                eprintln!("[phoenix-river] modal commit error: {e}");
+            }
+        } else if let Some(val) = changed
+            && let Some(host) = &self.script_host
+            && let Err(e) = host.dispatch_modal_change(mid, &val)
+        {
+            eprintln!("[phoenix-river] modal change error: {e}");
+        }
+
+        self.sync_modals(qh);
+        self.request_manage_dirty_if_needed();
     }
 
     fn on_render_start(&mut self) {
@@ -520,7 +886,18 @@ impl Dispatch<wl_registry::WlRegistry, ()> for RiverAppState {
                         Some(registry.bind::<wl_shm::WlShm, _, _>(name, version.min(1), qh, ()));
                 }
                 "wl_output" => {
-                    registry.bind::<wl_output::WlOutput, _, _>(name, version.min(4), qh, name);
+                    let out = registry.bind::<wl_output::WlOutput, _, _>(name, version.min(4), qh, name);
+                    state.wl_outputs.insert(name, out);
+                }
+                "wl_seat" => {
+                    if state.wl_seat.is_none() {
+                        state.wl_seat = Some(registry.bind::<wl_seat::WlSeat, _, _>(
+                            name,
+                            version.min(7),
+                            qh,
+                            (),
+                        ));
+                    }
                 }
                 "zwlr_layer_shell_v1" => {
                     state.layer_shell = Some(
@@ -845,6 +1222,37 @@ impl Dispatch<river_window_v1::RiverWindowV1, ()> for RiverAppState {
                     w.unreliable_pid = unreliable_pid.max(0) as u32;
                 }
             }
+            river_window_v1::Event::PointerMoveRequested { .. } => {
+                if let Some(w) = state.host_state.borrow().desired.windows.get(&win_id) {
+                    state.pointer_op = Some(ActivePointerOp {
+                        win_id,
+                        kind: PointerOpKind::Move {
+                            start_rect: w.frame,
+                        },
+                        started: false,
+                        ending: false,
+                    });
+                    state.host_state.borrow_mut().desired.dirty = true;
+                }
+            }
+            river_window_v1::Event::PointerResizeRequested { edges, .. } => {
+                if let Some(w) = state.host_state.borrow().desired.windows.get(&win_id) {
+                    let edge_bits = match edges {
+                        WEnum::Value(e) => e.bits(),
+                        WEnum::Unknown(raw) => raw,
+                    };
+                    state.pointer_op = Some(ActivePointerOp {
+                        win_id,
+                        kind: PointerOpKind::Resize {
+                            start_rect: w.frame,
+                            edges: edge_bits,
+                        },
+                        started: false,
+                        ending: false,
+                    });
+                    state.host_state.borrow_mut().desired.dirty = true;
+                }
+            }
             _ => {}
         }
     }
@@ -929,42 +1337,91 @@ impl Dispatch<river_seat_v1::RiverSeatV1, ()> for RiverAppState {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let river_seat_v1::Event::Removed = event {
-            if let Some(idx) = state.seats.iter().position(|s| s.seat == *proxy) {
-                let removed = state.seats.remove(idx);
-                if let Some(ls) = removed.layer_seat {
-                    ls.destroy();
+        match event {
+            river_seat_v1::Event::Removed => {
+                if let Some(idx) = state.seats.iter().position(|s| s.seat == *proxy) {
+                    let removed = state.seats.remove(idx);
+                    if let Some(ls) = removed.layer_seat {
+                        ls.destroy();
+                    }
+                    removed.seat.destroy();
                 }
-                removed.seat.destroy();
             }
-            return;
-        }
-        if let river_seat_v1::Event::WindowInteraction { window } = event
-            && let Some(win_id) = state
-                .windows
-                .iter()
-                .find(|(_, h)| h.win == window)
-                .map(|(&id, _)| id)
-        {
-            let changed = state.host_state.borrow().desired.focused_window != Some(win_id);
-            if changed {
-                state.host_state.borrow_mut().desired.focus_window(win_id);
-                state
-                    .queued_events
-                    .push(QueuedJsEvent::WindowFocused(win_id));
-                let app = state
-                    .host_state
-                    .borrow()
-                    .desired
+            river_seat_v1::Event::WindowInteraction { window } => {
+                if let Some(win_id) = state
                     .windows
-                    .get(&win_id)
-                    .map(|w| w.app_id.clone())
-                    .unwrap_or_default();
-                if !app.is_empty() && state.last_focused_app.as_deref() != Some(app.as_str()) {
-                    state.last_focused_app = Some(app.clone());
-                    state.queued_events.push(QueuedJsEvent::AppActivated(app));
+                    .iter()
+                    .find(|(_, h)| h.win == window)
+                    .map(|(&id, _)| id)
+                {
+                    let changed = state.host_state.borrow().desired.focused_window != Some(win_id);
+                    if changed {
+                        state.host_state.borrow_mut().desired.focus_window(win_id);
+                        state
+                            .queued_events
+                            .push(QueuedJsEvent::WindowFocused(win_id));
+                        let app = state
+                            .host_state
+                            .borrow()
+                            .desired
+                            .windows
+                            .get(&win_id)
+                            .map(|w| w.app_id.clone())
+                            .unwrap_or_default();
+                        if !app.is_empty() && state.last_focused_app.as_deref() != Some(app.as_str())
+                        {
+                            state.last_focused_app = Some(app.clone());
+                            state.queued_events.push(QueuedJsEvent::AppActivated(app));
+                        }
+                    }
                 }
             }
+            river_seat_v1::Event::OpDelta { dx, dy } => {
+                if let Some(op) = &state.pointer_op {
+                    let next_rect = match op.kind {
+                        PointerOpKind::Move { start_rect } => Rect::new(
+                            start_rect.x + dx as f64,
+                            start_rect.y + dy as f64,
+                            start_rect.width,
+                            start_rect.height,
+                        ),
+                        PointerOpKind::Resize { start_rect, edges } => {
+                            let mut r = start_rect;
+                            let top = (edges & river_window_v1::Edges::Top.bits()) != 0;
+                            let bottom = (edges & river_window_v1::Edges::Bottom.bits()) != 0;
+                            let left = (edges & river_window_v1::Edges::Left.bits()) != 0;
+                            let right = (edges & river_window_v1::Edges::Right.bits()) != 0;
+                            if right {
+                                r.width = (start_rect.width + dx as f64).max(120.0);
+                            } else if left {
+                                let nw = (start_rect.width - dx as f64).max(120.0);
+                                r.x = start_rect.x + (start_rect.width - nw);
+                                r.width = nw;
+                            }
+                            if bottom {
+                                r.height = (start_rect.height + dy as f64).max(80.0);
+                            } else if top {
+                                let nh = (start_rect.height - dy as f64).max(80.0);
+                                r.y = start_rect.y + (start_rect.height - nh);
+                                r.height = nh;
+                            }
+                            r
+                        }
+                    };
+                    state
+                        .host_state
+                        .borrow_mut()
+                        .desired
+                        .set_window_frame(op.win_id, next_rect);
+                }
+            }
+            river_seat_v1::Event::OpRelease => {
+                if let Some(op) = state.pointer_op.as_mut() {
+                    op.ending = true;
+                    state.host_state.borrow_mut().desired.dirty = true;
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -1054,6 +1511,140 @@ impl Dispatch<river_xkb_binding_v1::RiverXkbBindingV1, u32> for RiverAppState {
             state
                 .queued_events
                 .push(QueuedJsEvent::KeyPressed(binding_id));
+        }
+    }
+}
+
+impl Dispatch<wl_surface::WlSurface, u32> for RiverAppState {
+    fn event(
+        _: &mut Self,
+        _: &wl_surface::WlSurface,
+        _: wl_surface::Event,
+        _: &u32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<wl_shm_pool::WlShmPool, ()> for RiverAppState {
+    fn event(
+        _: &mut Self,
+        _: &wl_shm_pool::WlShmPool,
+        _: wl_shm_pool::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<wl_buffer::WlBuffer, ()> for RiverAppState {
+    fn event(
+        _: &mut Self,
+        buffer: &wl_buffer::WlBuffer,
+        event: wl_buffer::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_buffer::Event::Release = event {
+            buffer.destroy();
+        }
+    }
+}
+
+impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, u32> for RiverAppState {
+    fn event(
+        state: &mut Self,
+        proxy: &zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+        event: zwlr_layer_surface_v1::Event,
+        &modal_id: &u32,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwlr_layer_surface_v1::Event::Configure { serial, .. } => {
+                proxy.ack_configure(serial);
+                if let Some(ms) = state.modal_surfaces.get_mut(&modal_id) {
+                    ms.configured = true;
+                }
+                state.render_modal_surface(modal_id, qh);
+            }
+            zwlr_layer_surface_v1::Event::Closed => {
+                if let Some(ms) = state.modal_surfaces.remove(&modal_id) {
+                    if let Some(buf) = ms.active_buffer {
+                        buf.destroy();
+                    }
+                    ms.layer_surface.destroy();
+                    ms.surface.destroy();
+                }
+                if state.focused_modal_id == Some(modal_id) {
+                    state.focused_modal_id = None;
+                }
+                state.host_state.borrow_mut().modals.close(modal_id);
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<wl_seat::WlSeat, ()> for RiverAppState {
+    fn event(
+        state: &mut Self,
+        seat: &wl_seat::WlSeat,
+        event: wl_seat::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if let wl_seat::Event::Capabilities {
+            capabilities: WEnum::Value(caps),
+        } = event
+        {
+            if caps.contains(wl_seat::Capability::Keyboard) {
+                if state.wl_keyboard.is_none() {
+                    state.wl_keyboard = Some(seat.get_keyboard(qh, ()));
+                }
+            } else if let Some(kb) = state.wl_keyboard.take() {
+                kb.release();
+            }
+        }
+    }
+}
+
+impl Dispatch<wl_keyboard::WlKeyboard, ()> for RiverAppState {
+    fn event(
+        state: &mut Self,
+        _: &wl_keyboard::WlKeyboard,
+        event: wl_keyboard::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_keyboard::Event::Enter { surface, .. } => {
+                state.focused_modal_id = state
+                    .modal_surfaces
+                    .iter()
+                    .find(|(_, ms)| ms.surface == surface)
+                    .map(|(&id, _)| id);
+            }
+            wl_keyboard::Event::Leave { .. } => {
+                state.focused_modal_id = None;
+            }
+            wl_keyboard::Event::Modifiers { mods_depressed, .. } => {
+                state.keyboard_mods = xkb_mods_to_river_mods(mods_depressed);
+            }
+            wl_keyboard::Event::Key {
+                serial,
+                key,
+                state: WEnum::Value(wl_keyboard::KeyState::Pressed),
+                ..
+            } => {
+                state.handle_modal_key_press(serial, key, qh);
+            }
+            _ => {}
         }
     }
 }

@@ -5,6 +5,7 @@ use crate::host::coords::{Point, Rect, is_offscreen_point};
 use crate::ui::input_box::InputBox;
 use cosmic_text::{Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache, Wrap};
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Transform};
 
 const PAD_X: f32 = 14.0;
@@ -26,6 +27,7 @@ pub struct ModalRecord {
     pub placeholder: String,
     pub visible: bool,
     pub focused: bool,
+    pub expires_at: Option<Instant>,
     pub input: InputBox,
     pub dirty: bool,
 }
@@ -45,8 +47,19 @@ impl ModalRecord {
             placeholder: String::new(),
             visible: false,
             focused: false,
+            expires_at: None,
             input: InputBox::new(),
             dirty: true,
+        }
+    }
+
+    pub fn mark_shown(&mut self) {
+        self.visible = true;
+        self.dirty = true;
+        if self.duration > 0.0 {
+            self.expires_at = Some(Instant::now() + Duration::from_secs_f64(self.duration));
+        } else {
+            self.expires_at = None;
         }
     }
 
@@ -125,6 +138,38 @@ impl ModalService {
 
     pub fn clear_all(&mut self) {
         self.modals.clear();
+    }
+
+    /// Close any timed toast modals whose `duration` has elapsed. Returns IDs closed.
+    pub fn expire_due(&mut self, now: Instant) -> Vec<u32> {
+        let expired: Vec<u32> = self
+            .modals
+            .values()
+            .filter(|m| m.visible && m.expires_at.map(|t| now >= t).unwrap_or(false))
+            .map(|m| m.id)
+            .collect();
+        for id in &expired {
+            self.modals.remove(id);
+        }
+        expired
+    }
+
+    /// Render a modal directly to a Wayland `wl_shm` little-endian `Argb8888` byte buffer
+    /// along with its pixel dimensions `(width, height)`.
+    pub fn render_argb8888(&mut self, id: u32, scale: f32) -> Option<(u32, u32, Vec<u8>)> {
+        let pixmap = self.render_pixmap(id, scale)?;
+        let w = pixmap.width();
+        let h = pixmap.height();
+        let src = pixmap.data();
+        let mut dst = Vec::with_capacity(src.len());
+        // tiny-skia stores premultiplied [R, G, B, A]; Wayland Argb8888 on little-endian is [B, G, R, A].
+        for px in src.chunks_exact(4) {
+            dst.push(px[2]);
+            dst.push(px[1]);
+            dst.push(px[0]);
+            dst.push(px[3]);
+        }
+        Some((w, h, dst))
     }
 
     /// Synchronously measure the modal's bounding frame using `cosmic-text`

@@ -147,9 +147,10 @@ fn main() {
         .insert(loop_handle.clone())
         .expect("failed to insert WaylandSource");
 
-    // 16ms tick to drain JS timers, async Task completions, and debounced config reloads.
+    // 16ms tick to drain JS timers, async Task completions, modal surface updates, and debounced config reloads.
     let mut pending_reload_at: Option<Instant> = None;
     let config_path = args.config.clone();
+    let tick_qh = qh.clone();
     let tick_timer = Timer::from_duration(Duration::from_millis(16));
     let mut scheduled_timers: Vec<(u32, Instant, Duration, bool)> = Vec::new();
 
@@ -223,6 +224,7 @@ fn main() {
                 }
             }
 
+            state.sync_modals(&tick_qh);
             state.request_manage_dirty_if_needed();
             TimeoutAction::ToDuration(Duration::from_millis(16))
         })

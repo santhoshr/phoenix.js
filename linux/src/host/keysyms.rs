@@ -150,3 +150,125 @@ pub fn parse_phoenix_key(name: &str) -> Option<u32> {
         Some(sym.raw())
     }
 }
+
+/// Convert XKB `mods_depressed` bitmask from `wl_keyboard::Event::Modifiers`
+/// into `river_seat_v1.modifiers` (`MOD_SHIFT | MOD_CTRL | MOD_ALT | MOD_SUPER`).
+/// Standard XKB modifier indices: Shift=0 (1), Lock=1 (2), Ctrl=2 (4), Mod1/Alt=3 (8), Mod4/Super=6 (64).
+pub fn xkb_mods_to_river_mods(mods_depressed: u32) -> u32 {
+    let mut out = MOD_NONE;
+    if mods_depressed & 1 != 0 {
+        out |= MOD_SHIFT;
+    }
+    if mods_depressed & 4 != 0 {
+        out |= MOD_CTRL;
+    }
+    if mods_depressed & 8 != 0 {
+        out |= MOD_ALT;
+    }
+    if mods_depressed & 64 != 0 {
+        out |= MOD_SUPER;
+    }
+    out
+}
+
+/// Translate a Linux evdev keycode (from `wl_keyboard::Event::Key`) + Shift state
+/// into `(base_keysym, optional_text_char)` for input modal keybinding matching
+/// and single-line text entry.
+pub fn evdev_keycode_to_keysym_and_char(keycode: u32, shift: bool) -> (u32, Option<char>) {
+    // Non-printable / navigation / function keys
+    let special = match keycode {
+        1 => Some(Keysym::Escape),
+        14 => Some(Keysym::BackSpace),
+        15 => Some(Keysym::Tab),
+        28 => Some(Keysym::Return),
+        96 => Some(Keysym::KP_Enter),
+        102 => Some(Keysym::Home),
+        103 => Some(Keysym::Up),
+        104 => Some(Keysym::Page_Up),
+        105 => Some(Keysym::Left),
+        106 => Some(Keysym::Right),
+        107 => Some(Keysym::End),
+        108 => Some(Keysym::Down),
+        109 => Some(Keysym::Page_Down),
+        110 => Some(Keysym::Insert),
+        111 => Some(Keysym::Delete),
+        59 => Some(Keysym::F1),
+        60 => Some(Keysym::F2),
+        61 => Some(Keysym::F3),
+        62 => Some(Keysym::F4),
+        63 => Some(Keysym::F5),
+        64 => Some(Keysym::F6),
+        65 => Some(Keysym::F7),
+        66 => Some(Keysym::F8),
+        67 => Some(Keysym::F9),
+        68 => Some(Keysym::F10),
+        87 => Some(Keysym::F11),
+        88 => Some(Keysym::F12),
+        _ => None,
+    };
+    if let Some(sym) = special {
+        return (sym.raw(), None);
+    }
+
+    // Printable US-QWERTY keys: (unshifted_char, shifted_char)
+    let pair: Option<(char, char)> = match keycode {
+        2 => Some(('1', '!')),
+        3 => Some(('2', '@')),
+        4 => Some(('3', '#')),
+        5 => Some(('4', '$')),
+        6 => Some(('5', '%')),
+        7 => Some(('6', '^')),
+        8 => Some(('7', '&')),
+        9 => Some(('8', '*')),
+        10 => Some(('9', '(')),
+        11 => Some(('0', ')')),
+        12 => Some(('-', '_')),
+        13 => Some(('=', '+')),
+        16 => Some(('q', 'Q')),
+        17 => Some(('w', 'W')),
+        18 => Some(('e', 'E')),
+        19 => Some(('r', 'R')),
+        20 => Some(('t', 'T')),
+        21 => Some(('y', 'Y')),
+        22 => Some(('u', 'U')),
+        23 => Some(('i', 'I')),
+        24 => Some(('o', 'O')),
+        25 => Some(('p', 'P')),
+        26 => Some(('[', '{')),
+        27 => Some((']', '}')),
+        30 => Some(('a', 'A')),
+        31 => Some(('s', 'S')),
+        32 => Some(('d', 'D')),
+        33 => Some(('f', 'F')),
+        34 => Some(('g', 'G')),
+        35 => Some(('h', 'H')),
+        36 => Some(('j', 'J')),
+        37 => Some(('k', 'K')),
+        38 => Some(('l', 'L')),
+        39 => Some((';', ':')),
+        40 => Some(('\'', '"')),
+        41 => Some(('`', '~')),
+        43 => Some(('\\', '|')),
+        44 => Some(('z', 'Z')),
+        45 => Some(('x', 'X')),
+        46 => Some(('c', 'C')),
+        47 => Some(('v', 'V')),
+        48 => Some(('b', 'B')),
+        49 => Some(('n', 'N')),
+        50 => Some(('m', 'M')),
+        51 => Some((',', '<')),
+        52 => Some(('.', '>')),
+        53 => Some(('/', '?')),
+        57 => Some((' ', ' ')),
+        _ => None,
+    };
+
+    if let Some((base, shifted)) = pair {
+        // Base keysym matches River's xkb binding convention (lowercase base + Shift bit)
+        let base_sym = parse_phoenix_key(&base.to_string()).unwrap_or(0);
+        let ch = if shift { shifted } else { base };
+        return (base_sym, Some(ch));
+    }
+
+    (0, None)
+}

@@ -1027,8 +1027,7 @@ impl ScriptHost {
             let s = self.state.clone();
             bind!("__modal_show", move |id: u32| {
                 if let Some(m) = s.borrow_mut().modals.get_mut(id) {
-                    m.visible = true;
-                    m.dirty = true;
+                    m.mark_shown();
                 }
             });
 
