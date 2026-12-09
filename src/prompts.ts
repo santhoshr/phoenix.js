@@ -1,3 +1,4 @@
+import { copyText, quitHost, runShell, shellPromptTitle } from './platform';
 import {
   findPreviousTabInCurrentContext,
   getActiveContextWindow,
@@ -1780,8 +1781,8 @@ export function queryVirtualMonitor(): void {
 }
 
 export function queryShellCommand(): void {
-  openInputPrompt('Run command (/bin/zsh -c):', (cmd) => {
-    Task.run('/bin/zsh', ['-c', cmd], (task) => {
+  openInputPrompt(shellPromptTitle(), (cmd) => {
+    runShell(cmd, (task) => {
       if (task.output) {
         notifyToast(task.output.trim().slice(0, 200), 2.5);
       }
@@ -1938,9 +1939,7 @@ const HELP_PALETTE_COMMANDS: HelpPaletteCommand[] = [
     desc: 'Copy startup timing debug log to clipboard (pbcopy)',
     run: () => {
       const logText = STATE.startupDebugLog || '(No startup debug log captured yet)';
-      try {
-        Task.run('/bin/zsh', ['-c', 'printf %s "$1" | /usr/bin/pbcopy', '_', logText]);
-      } catch (e) {}
+      copyText(logText);
       notifyToast('📋 Copied startup debug log to clipboard', 1.8);
     },
   },
@@ -1962,16 +1961,7 @@ const HELP_PALETTE_COMMANDS: HelpPaletteCommand[] = [
     aliases: ['exit'],
     desc: 'Quit Phoenix application',
     run: () => {
-      try {
-        const app = App.get('Phoenix');
-        if (app) {
-          app.terminate({ force: false });
-          return;
-        }
-      } catch (e) {}
-      try {
-        Task.run('/usr/bin/killall', ['Phoenix']);
-      } catch (e) {}
+      quitHost();
     },
   },
   {

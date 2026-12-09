@@ -1,3 +1,4 @@
+import { openApp, runLoginShell } from './platform';
 import { CONFIG } from './config';
 import { applyLayout } from './layout';
 import {
@@ -2661,10 +2662,10 @@ export function execOnTagCommand(rawArgs: string): RuleCommandResult {
   const looksLikeShellCmd = /[\/|;&><$`~]|\s-/.test(cmdText) || /^open\s+/i.test(cmdText);
   try {
     if (looksLikeShellCmd) {
-      Task.run('/bin/zsh', ['-lc', cmdText]);
+      runLoginShell(cmdText);
     } else {
       const appName = cmdText.replace(/^["']|["']$/g, '');
-      Task.run('/usr/bin/open', ['-a', appName]);
+      openApp(appName);
     }
   } catch (e) {
     STATE.pendingSpawnOnTag = null;

@@ -5,10 +5,13 @@ declare namespace Phoenix {
     daemon?: boolean;
     openAtLogin?: boolean;
   }
+  const platform: 'windows' | 'macos' | undefined;
   function set(preferences: Preferences): void;
   function log(...args: unknown[]): void;
   function notify(message: string): void;
   function reload(): void;
+  const copy: ((text: string) => void) | undefined;
+  const sleepDisplays: (() => void) | undefined;
 }
 
 interface Point {
@@ -129,6 +132,7 @@ declare class Window {
   hash(): number;
   isEqual(other: Window): boolean;
   title(): string;
+  className?(): string;
   app(): App;
   screen(): Screen | undefined;
   spaces(): Space[];

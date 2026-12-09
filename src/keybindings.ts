@@ -1,3 +1,4 @@
+import { quitHost, sleepDisplays } from './platform';
 import {
   attachTaggedWindowsToActiveFrame,
   clearAllTags,
@@ -629,7 +630,7 @@ function registerNotionWMKeybindings(): void {
     'l',
     MOD,
     () => {
-      Task.run('/usr/bin/pmset', ['displaysleepnow']);
+      sleepDisplays();
     },
     'sleep_display'
   );
@@ -1652,7 +1653,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     fakeNotionKeys: 'META+L',
     desc: 'Put display to sleep (pmset displaysleepnow)',
     resolve: () => () => {
-      Task.run('/usr/bin/pmset', ['displaysleepnow']);
+      sleepDisplays();
     },
   },
   {
@@ -1807,16 +1808,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     defaultKeys: '<space>quit',
     desc: 'Quit Phoenix application',
     resolve: () => () => {
-      try {
-        const app = App.get('Phoenix');
-        if (app) {
-          app.terminate({ force: false });
-          return;
-        }
-      } catch (e) {}
-      try {
-        Task.run('/usr/bin/killall', ['Phoenix']);
-      } catch (e) {}
+      quitHost();
     },
   },
 ];

@@ -1,0 +1,83 @@
+// Window enumeration & metadata
+EnumWindows
+EnumChildWindows
+GetWindowTextW
+GetWindowTextLengthW
+GetClassNameW
+GetWindowLongW
+GetWindowLongPtrW
+SetWindowLongPtrW
+GetWindow
+GetAncestor
+GetWindowRect
+IsWindow
+IsWindowVisible
+IsIconic
+IsZoomed
+IsHungAppWindow
+GetForegroundWindow
+SetForegroundWindow
+BringWindowToTop
+AllowSetForegroundWindow
+AttachThreadInput
+GetWindowThreadProcessId
+GetCurrentThreadId
+ShowWindow
+PostMessageW
+SendNotifyMessageW
+BeginDeferWindowPos
+DeferWindowPos
+EndDeferWindowPos
+SetWindowPos
+GetTopWindow
+
+// DWM
+DwmGetWindowAttribute
+DwmSetWindowAttribute
+
+// DPI & Displays
+SetProcessDpiAwarenessContext
+GetDpiForMonitor
+GetDpiForWindow
+MonitorFromWindow
+MonitorFromPoint
+MonitorFromRect
+EnumDisplayMonitors
+GetMonitorInfoW
+GetSystemMetrics
+
+// Hooks & Input
+SetWindowsHookExW
+UnhookWindowsHookEx
+CallNextHookEx
+SendInput
+VkKeyScanExW
+GetKeyboardLayout
+GetModuleHandleW
+
+// WinEvents
+SetWinEventHook
+UnhookWinEvent
+
+// Processes & Elevation
+OpenProcess
+CloseHandle
+QueryFullProcessImageNameW
+OpenProcessToken
+GetTokenInformation
+
+// Structs, Enums & Constants
+MONITORINFOEXW
+WINDOW_STYLE
+WINDOW_EX_STYLE
+KBDLLHOOKSTRUCT
+KBDLLHOOKSTRUCT_FLAGS
+TOKEN_ELEVATION
+WM_*
+SC_*
+SW_*
+EVENT_*
+WINEVENT_*
+WH_*
+DWMWA_*
+DPI_AWARENESS_CONTEXT_*

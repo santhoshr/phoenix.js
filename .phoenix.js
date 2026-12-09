@@ -2,6 +2,159 @@
 
 "use strict";
 (() => {
+  // src/platform.ts
+  function isWindows() {
+    try {
+      return typeof Phoenix !== "undefined" && Phoenix.platform === "windows";
+    } catch (e) {
+      return false;
+    }
+  }
+  function defaultTerminalApps() {
+    if (isWindows()) {
+      return ["WindowsTerminal", "wezterm-gui", "alacritty", "pwsh", "cmd"];
+    }
+    return ["Ghostty", "iTerm", "Alacritty", "kitty", "WezTerm", "Terminal"];
+  }
+  function defaultHudFont() {
+    return isWindows() ? "Cascadia Mono" : "Menlo";
+  }
+  function desktopFallbackAppName() {
+    return isWindows() ? "explorer" : "Finder";
+  }
+  function shellPromptTitle() {
+    return isWindows() ? "Run command (cmd /c):" : "Run command (/bin/zsh -c):";
+  }
+  function parkPoint(scr) {
+    if (isWindows()) {
+      return { x: -25e3, y: -25e3 };
+    }
+    const svf = scr.flippedVisibleFrame();
+    return {
+      x: Math.round(svf.x + svf.width - 2),
+      y: Math.round(svf.y + svf.height - 2)
+    };
+  }
+  function runShell(cmd, cb) {
+    if (isWindows()) {
+      Task.run("cmd.exe", ["/d", "/c", cmd], cb);
+      return;
+    }
+    Task.run("/bin/zsh", ["-c", cmd], cb);
+  }
+  function runLoginShell(cmd, cb) {
+    if (isWindows()) {
+      Task.run("cmd.exe", ["/d", "/c", cmd], cb);
+      return;
+    }
+    Task.run("/bin/zsh", ["-lc", cmd], cb);
+  }
+  function openApp(appName, bundleId, onDone) {
+    if (isWindows()) {
+      const target = appName || bundleId || "";
+      if (!target) {
+        if (onDone) onDone(false);
+        return;
+      }
+      try {
+        const launched = App.launch(target, { focus: false });
+        if (launched) {
+          if (onDone) onDone(true);
+          return;
+        }
+        if (bundleId && bundleId !== target) {
+          const byId = App.launch(bundleId, { focus: false });
+          if (onDone) onDone(Boolean(byId));
+          return;
+        }
+        if (onDone) onDone(false);
+      } catch (e) {
+        if (onDone) onDone(false);
+      }
+      return;
+    }
+    const tryOpenByName = () => {
+      if (!appName) {
+        if (onDone) onDone(false);
+        return;
+      }
+      try {
+        Task.run("/usr/bin/open", ["-a", appName], (task) => {
+          if (onDone) onDone(task.status === 0);
+        });
+      } catch (e) {
+        if (onDone) onDone(false);
+      }
+    };
+    if (bundleId) {
+      try {
+        Task.run("/usr/bin/open", ["-b", bundleId], (task) => {
+          if (task.status === 0) {
+            if (onDone) onDone(true);
+          } else {
+            tryOpenByName();
+          }
+        });
+        return;
+      } catch (e) {
+        tryOpenByName();
+        return;
+      }
+    }
+    tryOpenByName();
+  }
+  function copyText(text) {
+    if (isWindows() && typeof Phoenix.copy === "function") {
+      try {
+        Phoenix.copy(text);
+      } catch (e) {
+      }
+      return;
+    }
+    try {
+      Task.run("/bin/zsh", ["-c", 'printf %s "$1" | /usr/bin/pbcopy', "_", text]);
+    } catch (e) {
+    }
+  }
+  function sleepDisplays() {
+    if (isWindows() && typeof Phoenix.sleepDisplays === "function") {
+      try {
+        Phoenix.sleepDisplays();
+      } catch (e) {
+      }
+      return;
+    }
+    try {
+      Task.run("/usr/bin/pmset", ["displaysleepnow"]);
+    } catch (e) {
+    }
+  }
+  function quitHost() {
+    if (isWindows()) {
+      try {
+        const app = App.get("phoenix-win") || App.get("PhoenixWin");
+        if (app) {
+          app.terminate({ force: false });
+          return;
+        }
+      } catch (e) {
+      }
+      return;
+    }
+    try {
+      const app = App.get("Phoenix");
+      if (app) {
+        app.terminate({ force: false });
+        return;
+      }
+    } catch (e) {
+    }
+    try {
+      Task.run("/usr/bin/killall", ["Phoenix"]);
+    } catch (e) {
+    }
+  }
+
   // src/config.ts
   var DEFAULT_META = ["alt"];
   var DEFAULT_ALTMETA = ["alt", "shift"];
@@ -10,13 +163,14 @@
     ALTMETA: [...DEFAULT_ALTMETA]
   };
   function formatModName(mods) {
+    const cmdLabel = isWindows() ? "Win" : "Cmd";
     const map = {
       ctrl: "Ctrl",
       control: "Ctrl",
       alt: "Alt",
       option: "Alt",
-      cmd: "Cmd",
-      command: "Cmd",
+      cmd: cmdLabel,
+      command: cmdLabel,
       shift: "Shift"
     };
     return (mods || []).map((m) => map[String(m).toLowerCase()] || m).join("+");
@@ -61,11 +215,11 @@
     // Pixel gap between splits and screen edges
     RESIZE_STEP: 0.05,
     // 5% split ratio increment
-    TERMINAL_APPS: ["Ghostty", "iTerm", "Alacritty", "kitty", "WezTerm", "Terminal"],
-    // 'park' moves hidden workspace/scratchpad windows to a 1px bottom-right corner
-    // (instant, no Dock minimize animation). 'minimize' uses macOS minimize().
+    TERMINAL_APPS: defaultTerminalApps(),
+    // 'park' moves hidden workspace/scratchpad windows off-screen
+    // (instant, no minimize animation). 'minimize' uses OS minimize().
     HIDE_STRATEGY: "park",
-    HUD_FONT: "Menlo",
+    HUD_FONT: defaultHudFont(),
     HUD_WEIGHT: 11,
     HUD_CORNER: "top-right",
     SHOW_FRAME_TAB_BARS: false,
@@ -675,7 +829,7 @@
     "com.electron."
   ];
   function appUsesNativeMacOSTabs(app) {
-    if (!app) return false;
+    if (isWindows() || !app) return false;
     try {
       const bid = (app.bundleIdentifier() || "").toLowerCase();
       if (bid && NON_NATIVE_TAB_BUNDLE_PREFIXES.some((p) => bid.startsWith(p))) {
@@ -1817,6 +1971,7 @@
     if (!app) return false;
     try {
       if (app.isTerminated() || app.isHidden()) return false;
+      if (isWindows()) return true;
       const bid = app.bundleIdentifier();
       if (!bid || IGNORED_BUNDLE_IDS.has(bid) || USER_IGNORED_BUNDLE_IDS_SET.has(bid)) return false;
       const lowerBid = bid.toLowerCase();
@@ -1835,7 +1990,7 @@
     }
   }
   function discoverUncachedFullScreenSpaces(scr, missingHashes, asyncChunked) {
-    if (!scr || !missingHashes || missingHashes.size === 0) return;
+    if (isWindows() || !scr || !missingHashes || missingHashes.size === 0) return;
     const now = nowMs();
     if (!asyncChunked && now - STATE.fullScreenScanAt < 5e3) return;
     STATE.fullScreenScanAt = now;
@@ -2187,8 +2342,8 @@
       }
       if (!leftFullScreen) {
         try {
-          const finder = App.get("Finder");
-          if (finder) finder.activate();
+          const desktop = App.get(desktopFallbackAppName());
+          if (desktop) desktop.activate();
         } catch (e) {
         }
       }
@@ -6648,10 +6803,10 @@
     const looksLikeShellCmd = /[\/|;&><$`~]|\s-/.test(cmdText) || /^open\s+/i.test(cmdText);
     try {
       if (looksLikeShellCmd) {
-        Task.run("/bin/zsh", ["-lc", cmdText]);
+        runLoginShell(cmdText);
       } else {
         const appName = cmdText.replace(/^["']|["']$/g, "");
-        Task.run("/usr/bin/open", ["-a", appName]);
+        openApp(appName);
       }
     } catch (e) {
       STATE.pendingSpawnOnTag = null;
@@ -6720,6 +6875,7 @@
   }
   function scheduleFinalFocusAssert(winHash) {
     cancelPendingFocusAssert();
+    if (isWindows()) return;
     pendingFocusAssertHash = winHash;
     if (!winHash) return;
     pendingFocusAssertTimer = Timer.after(0.065, () => {
@@ -6809,11 +6965,7 @@
       }
       const scr = screen || win.screen() || Screen.main();
       if (!scr) return;
-      const svf = scr.flippedVisibleFrame();
-      win.setTopLeft({
-        x: Math.round(svf.x + svf.width - 2),
-        y: Math.round(svf.y + svf.height - 2)
-      });
+      win.setTopLeft(parkPoint(scr));
       STATE.parked.add(h);
       meta.lastAppliedRect = null;
     } catch (e) {
@@ -10203,35 +10355,7 @@
     return out;
   }
   function launchAppForEntry(entry, onLaunchDone) {
-    const tryOpenByName = () => {
-      if (!entry.appName) {
-        onLaunchDone(false);
-        return;
-      }
-      try {
-        Task.run("/usr/bin/open", ["-a", entry.appName], (task) => {
-          onLaunchDone(task.status === 0);
-        });
-      } catch (e) {
-        onLaunchDone(false);
-      }
-    };
-    if (entry.bundleId) {
-      try {
-        Task.run("/usr/bin/open", ["-b", entry.bundleId], (task) => {
-          if (task.status === 0) {
-            onLaunchDone(true);
-          } else {
-            tryOpenByName();
-          }
-        });
-        return;
-      } catch (e) {
-        tryOpenByName();
-        return;
-      }
-    }
-    tryOpenByName();
+    openApp(entry.appName, entry.bundleId, onLaunchDone);
   }
   function restoreAndLaunchWindowAssignments(silent) {
     if (typeof Storage === "undefined") return false;
@@ -10949,7 +11073,7 @@
       "l",
       MOD,
       () => {
-        Task.run("/usr/bin/pmset", ["displaysleepnow"]);
+        sleepDisplays();
       },
       "sleep_display"
     );
@@ -11905,7 +12029,7 @@
       fakeNotionKeys: "META+L",
       desc: "Put display to sleep (pmset displaysleepnow)",
       resolve: () => () => {
-        Task.run("/usr/bin/pmset", ["displaysleepnow"]);
+        sleepDisplays();
       }
     },
     {
@@ -12061,18 +12185,7 @@
       defaultKeys: "<space>quit",
       desc: "Quit Phoenix application",
       resolve: () => () => {
-        try {
-          const app = App.get("Phoenix");
-          if (app) {
-            app.terminate({ force: false });
-            return;
-          }
-        } catch (e) {
-        }
-        try {
-          Task.run("/usr/bin/killall", ["Phoenix"]);
-        } catch (e) {
-        }
+        quitHost();
       }
     }
   ];
@@ -13791,8 +13904,8 @@
     );
   }
   function queryShellCommand() {
-    openInputPrompt("Run command (/bin/zsh -c):", (cmd) => {
-      Task.run("/bin/zsh", ["-c", cmd], (task) => {
+    openInputPrompt(shellPromptTitle(), (cmd) => {
+      runShell(cmd, (task) => {
         if (task.output) {
           notifyToast(task.output.trim().slice(0, 200), 2.5);
         }
@@ -13862,10 +13975,7 @@
       desc: "Copy startup timing debug log to clipboard (pbcopy)",
       run: () => {
         const logText = STATE.startupDebugLog || "(No startup debug log captured yet)";
-        try {
-          Task.run("/bin/zsh", ["-c", 'printf %s "$1" | /usr/bin/pbcopy', "_", logText]);
-        } catch (e) {
-        }
+        copyText(logText);
         notifyToast("📋 Copied startup debug log to clipboard", 1.8);
       }
     },
@@ -13888,18 +13998,7 @@
       aliases: ["exit"],
       desc: "Quit Phoenix application",
       run: () => {
-        try {
-          const app = App.get("Phoenix");
-          if (app) {
-            app.terminate({ force: false });
-            return;
-          }
-        } catch (e) {
-        }
-        try {
-          Task.run("/usr/bin/killall", ["Phoenix"]);
-        } catch (e) {
-        }
+        quitHost();
       }
     },
     {

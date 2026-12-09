@@ -1,4 +1,5 @@
 import { CONFIG } from './config';
+import { isWindows, parkPoint } from './platform';
 import { renderFrameTabBars, renderPersistentHUD } from './hud';
 import { resolveRulePseudotileRectForHash } from './rules';
 import {
@@ -90,6 +91,7 @@ export function cancelPendingFocusAssert(): void {
 
 function scheduleFinalFocusAssert(winHash: number | null): void {
   cancelPendingFocusAssert();
+  if (isWindows()) return;
   pendingFocusAssertHash = winHash;
   if (!winHash) return;
 
@@ -195,11 +197,7 @@ export function parkWindow(winHash: number, screen?: Screen): void {
     }
     const scr = screen || win.screen() || Screen.main();
     if (!scr) return;
-    const svf = scr.flippedVisibleFrame();
-    win.setTopLeft({
-      x: Math.round(svf.x + svf.width - 2),
-      y: Math.round(svf.y + svf.height - 2),
-    });
+    win.setTopLeft(parkPoint(scr));
     STATE.parked.add(h);
     meta.lastAppliedRect = null;
   } catch (e) {}

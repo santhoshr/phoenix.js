@@ -1,3 +1,4 @@
+import { openApp } from './platform';
 import {
   ALTMETA_LABEL,
   CONFIG,
@@ -996,37 +997,7 @@ function getAppWindowHashSet(app: App | undefined): Set<number> {
 }
 
 function launchAppForEntry(entry: SavedWindowEntry, onLaunchDone: (ok: boolean) => void): void {
-  const tryOpenByName = () => {
-    if (!entry.appName) {
-      onLaunchDone(false);
-      return;
-    }
-    try {
-      Task.run('/usr/bin/open', ['-a', entry.appName], (task) => {
-        onLaunchDone(task.status === 0);
-      });
-    } catch (e) {
-      onLaunchDone(false);
-    }
-  };
-
-  if (entry.bundleId) {
-    try {
-      Task.run('/usr/bin/open', ['-b', entry.bundleId], (task) => {
-        if (task.status === 0) {
-          onLaunchDone(true);
-        } else {
-          tryOpenByName();
-        }
-      });
-      return;
-    } catch (e) {
-      tryOpenByName();
-      return;
-    }
-  }
-
-  tryOpenByName();
+  openApp(entry.appName, entry.bundleId, onLaunchDone);
 }
 
 export function restoreAndLaunchWindowAssignments(silent?: boolean): boolean {

@@ -15,11 +15,12 @@ const args = new Set(rawArgs);
 const watch = args.has('--watch') || args.has('-w');
 const skipTypecheck = args.has('--no-typecheck');
 const minify = args.has('--minify');
+const sourcemap = args.has('--sourcemap');
 
 function runTypecheck() {
   if (skipTypecheck) return;
-  const tscBin = resolve(rootDir, 'node_modules/.bin/tsc');
-  execFileSync(tscBin, ['--noEmit'], { cwd: rootDir, stdio: 'inherit' });
+  const tscJs = resolve(rootDir, 'node_modules/typescript/bin/tsc');
+  execFileSync(process.execPath, [tscJs, '--noEmit'], { cwd: rootDir, stdio: 'inherit' });
 }
 
 /** @type {import('esbuild').BuildOptions} */
@@ -28,6 +29,7 @@ const buildOptions = {
   outfile: outFile,
   bundle: true,
   minify,
+  sourcemap: sourcemap ? 'inline' : false,
   format: 'iife',
   target: 'es2020',
   charset: 'utf8',

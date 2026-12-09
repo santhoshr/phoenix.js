@@ -1,3 +1,4 @@
+import { defaultHudFont, defaultTerminalApps, isWindows } from './platform';
 import type { HideStrategy, HudCorner } from './types/wm';
 
 // ============================================================================
@@ -21,13 +22,14 @@ export const KEY_CONFIG: { META: ModifierKey[]; ALTMETA: ModifierKey[] } = {
 };
 
 export function formatModName(mods: ModifierKey[]): string {
+  const cmdLabel = isWindows() ? 'Win' : 'Cmd';
   const map: Record<string, string> = {
     ctrl: 'Ctrl',
     control: 'Ctrl',
     alt: 'Alt',
     option: 'Alt',
-    cmd: 'Cmd',
-    command: 'Cmd',
+    cmd: cmdLabel,
+    command: cmdLabel,
     shift: 'Shift',
   };
   return (mods || []).map((m) => map[String(m).toLowerCase()] || m).join('+');
@@ -80,11 +82,11 @@ export const CONFIG = {
   NUM_WORKSPACES: 10,
   GAP: 4, // Pixel gap between splits and screen edges
   RESIZE_STEP: 0.05, // 5% split ratio increment
-  TERMINAL_APPS: ['Ghostty', 'iTerm', 'Alacritty', 'kitty', 'WezTerm', 'Terminal'],
-  // 'park' moves hidden workspace/scratchpad windows to a 1px bottom-right corner
-  // (instant, no Dock minimize animation). 'minimize' uses macOS minimize().
+  TERMINAL_APPS: defaultTerminalApps(),
+  // 'park' moves hidden workspace/scratchpad windows off-screen
+  // (instant, no minimize animation). 'minimize' uses OS minimize().
   HIDE_STRATEGY: 'park' as HideStrategy,
-  HUD_FONT: 'Menlo',
+  HUD_FONT: defaultHudFont(),
   HUD_WEIGHT: 11,
   HUD_CORNER: 'top-right' as HudCorner,
   SHOW_FRAME_TAB_BARS: false, // Optional per-split top tab bar overlays (Alt+B)
