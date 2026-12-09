@@ -363,8 +363,11 @@ public sealed class ModalForm : Form
                 _renderFont,
                 new Size(int.MaxValue, int.MaxValue),
                 TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
-            int w = Math.Max(40, measured.Width + PadX * 2);
-            int h = Math.Max(24, measured.Height + PadY * 2);
+            var work = _displays.PrimaryWorkArea;
+            int maxW = Math.Max(320, work.Width - 24);
+            int maxH = Math.Max(200, work.Height - 24);
+            int w = Math.Clamp(measured.Width + PadX * 2, 40, maxW);
+            int h = Math.Clamp(measured.Height + PadY * 2, 24, maxH);
             Size = new Size(w, h);
         }
 

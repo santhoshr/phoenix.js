@@ -2012,6 +2012,9 @@ const HELP_PALETTE_COMMANDS: HelpPaletteCommand[] = [
 
 let helpCommandMode = false;
 let helpRulesMode = false;
+let helpScrollOffset = 0;
+let helpLastPageSize = 20;
+let helpLastTotalLines = 0;
 let rulesPanelWinInfo: CurrentWindowInfo | null = null;
 let cmdHistoryIndex = -1;
 let cmdDraftBeforeHistory = '';
@@ -2672,6 +2675,15 @@ function filterHelpPaletteCommands(query: string): HelpPaletteCommand[] {
   });
 }
 
+function scrollHelpOverlay(delta: number): void {
+  if (!STATE.helpOpen) return;
+  const maxOffset = Math.max(0, helpLastTotalLines - Math.max(1, helpLastPageSize));
+  const next = Math.max(0, Math.min(maxOffset, helpScrollOffset + delta));
+  if (next === helpScrollOffset) return;
+  helpScrollOffset = next;
+  renderHelpOverlay();
+}
+
 function bindHelpKeys(includeSearchTriggers: boolean): void {
   clearHelpKeys();
   const bindTemp = (key: string, mods: ModifierKey[], fn: () => void) => {
@@ -2679,10 +2691,21 @@ function bindHelpKeys(includeSearchTriggers: boolean): void {
     if (id) STATE.helpKeys.push(id);
   };
   bindTemp('escape', [], () => closeHelpOverlay());
+  bindTemp('pageUp', [], () => scrollHelpOverlay(-Math.max(1, helpLastPageSize - 2)));
+  bindTemp('pageDown', [], () => scrollHelpOverlay(Math.max(1, helpLastPageSize - 2)));
+  bindTemp('u', ['ctrl'], () => scrollHelpOverlay(-Math.max(1, Math.floor(helpLastPageSize / 2))));
+  bindTemp('d', ['ctrl'], () => scrollHelpOverlay(Math.max(1, Math.floor(helpLastPageSize / 2))));
+  bindTemp('home', ['ctrl'], () => scrollHelpOverlay(-99999));
+  bindTemp('end', ['ctrl'], () => scrollHelpOverlay(99999));
   if ((helpCommandMode || helpRulesMode) && STATE.helpSearching) {
     bindTemp('tab', [], () => handleCommandTabCompletion());
     bindTemp('up', [], () => stepCommandHistory(1));
     bindTemp('down', [], () => stepCommandHistory(-1));
+  } else {
+    bindTemp('up', [], () => scrollHelpOverlay(-1));
+    bindTemp('down', [], () => scrollHelpOverlay(1));
+    bindTemp('k', ['ctrl'], () => scrollHelpOverlay(-1));
+    bindTemp('j', ['ctrl'], () => scrollHelpOverlay(1));
   }
   if (includeSearchTriggers) {
     bindTemp('/', [], () => openHelpSearchInput(false));
@@ -3193,7 +3216,11 @@ function renderHelpOverlay(filterQuery?: string): void {
   const scr = currentScreen();
   if (!scr) return;
   if (filterQuery !== undefined) {
-    STATE.helpFilter = String(filterQuery || '');
+    const nextFilter = String(filterQuery || '');
+    if (nextFilter !== STATE.helpFilter) {
+      helpScrollOffset = 0;
+    }
+    STATE.helpFilter = nextFilter;
   }
 
   const isRulesMode = helpRulesMode;
@@ -3215,7 +3242,7 @@ function renderHelpOverlay(filterQuery?: string): void {
   const wmTitle = STATE.fakeNotionWM ? 'herbstluftwm (fakeNotion)' : 'herbstluftwm';
   const tabBadge = tabCompStatus ? ` │ ${tabCompStatus}` : '';
   const autoBadge = `Auto-Apply: ${STATE.rulesAutoApply ? 'ON' : 'OFF'}`;
-  const header = isRulesMode
+  const baseHeader = isRulesMode
     ? `─── ${wmTitle} Window Rules (CTRL+${META_LABEL}+/) │ ${autoBadge}${tabBadge} ───`
     : isDebugCmd
     ? `─── ${wmTitle} Startup Debug (Press Enter to copy to clipboard) ───`
@@ -3228,7 +3255,7 @@ function renderHelpOverlay(filterQuery?: string): void {
     : hasFilter
     ? `─── ${wmTitle} Help │ Filter: "${STATE.helpFilter.trim()}" (${matched.length}/${helpResult.total}) ───`
     : `─── ${wmTitle} Configured Keys (META = ${META_LABEL}, ALTMETA = ${ALTMETA_LABEL}) ───`;
-  const body = isRulesMode
+  const rawBody = isRulesMode
     ? buildRulesPanelBodyLines(rawCmdText)
     : isDebugCmd
     ? (STATE.startupDebugLog || '(No startup debug log captured yet)').split('\n')
@@ -3241,21 +3268,6 @@ function renderHelpOverlay(filterQuery?: string): void {
     : matched.length > 0
     ? matched
     : [`  (No matching keybindings for "${STATE.helpFilter.trim()}")`];
-  const footer = isRulesMode
-    ? '─── Tab: complete  │  ↑/↓: history  │  Enter: run  │  Esc: close ───'
-    : isDebugCmd
-    ? '─── Enter: copy debug log to clipboard  │  Esc: close ───'
-    : isKeyCmd
-    ? '─── Tab: complete  │  ↑/↓: history  │  Enter: apply override  │  Esc: close ───'
-    : isMetaCmd
-    ? '─── Tab: complete  │  ↑/↓: history  │  Enter: remap modifiers  │  Esc: close ───'
-    : isCmdMode
-    ? '─── Tab: complete  │  ↑/↓: history  │  Enter: run  │  Esc: close ───'
-    : STATE.helpSearching
-    ? `─── Type to filter  │  Space or ${ALTMETA_LABEL}+/: Command Panel  │  Esc: close ───`
-    : `─── Press / to filter  │  Space or ${ALTMETA_LABEL}+/: Command Panel  │  Esc: close ───`;
-
-  const text = [header].concat(body, [footer]).join('\n');
 
   if (!STATE.helpModal) {
     const m = new Modal();
@@ -3270,21 +3282,93 @@ function renderHelpOverlay(filterQuery?: string): void {
     STATE.helpShown = false;
   }
 
-  STATE.helpModal.weight = !isCmdMode && body.length > 34 ? 11 : 12;
-  STATE.helpModal.text = text;
-  const hf = STATE.helpModal.frame();
   const vf = scr.visibleFrame();
+  const hasSearch = Boolean(STATE.helpSearching && STATE.helpSearchModal);
+  const sf = hasSearch ? STATE.helpSearchModal!.frame() : null;
+  const searchY = hasSearch && sf
+    ? Math.min(Math.round(vf.y + vf.height - sf.height - 16), Math.round(vf.y + vf.height * 0.88 - sf.height))
+    : 0;
+  const bottomMargin = 20;
+  const gapBetweenPanels = 10;
+  const availHeight = hasSearch
+    ? Math.max(160, searchY - (vf.y + bottomMargin) - gapBetweenPanels)
+    : Math.max(160, Math.round(vf.height * 0.84));
+  const availWidth = Math.max(360, Math.round(vf.width * 0.92));
 
-  if (STATE.helpSearching && STATE.helpSearchModal) {
-    const sf = STATE.helpSearchModal.frame();
-    const searchY = Math.round(vf.y + vf.height * 0.84 - sf.height);
+  const targetWeight = !isCmdMode && rawBody.length > 34 ? 11 : 12;
+  STATE.helpModal.weight = targetWeight;
+
+  // Estimate max visible body lines & characters from screen dimensions, then verify with modal.frame().
+  const approxCharPx = Math.max(6, Math.round(targetWeight * 0.68));
+  const maxLineChars = Math.max(48, Math.floor((availWidth - 36) / approxCharPx));
+  const body = rawBody.map((line) =>
+    line.length > maxLineChars ? line.slice(0, maxLineChars - 1) + '…' : line
+  );
+
+  // Measure actual line height from a 2-line probe to account for DPI scaling.
+  STATE.helpModal.text = 'X\nX';
+  const probe2 = STATE.helpModal.frame();
+  STATE.helpModal.text = 'X';
+  const probe1 = STATE.helpModal.frame();
+  const linePx = Math.max(12, probe2.height - probe1.height);
+  const chromePx = Math.max(16, probe1.height - linePx);
+  let maxVisibleLines = Math.max(4, Math.floor((availHeight - chromePx) / linePx) - 2);
+
+  helpLastTotalLines = body.length;
+
+  const buildRenderedText = (pageSize: number): string => {
+    const maxOff = Math.max(0, body.length - pageSize);
+    if (helpScrollOffset > maxOff) helpScrollOffset = maxOff;
+    if (helpScrollOffset < 0) helpScrollOffset = 0;
+    const isScrollable = body.length > pageSize;
+    const visibleBody = isScrollable
+      ? body.slice(helpScrollOffset, helpScrollOffset + pageSize)
+      : body;
+    const scrollTag = isScrollable
+      ? ` [${helpScrollOffset + 1}-${helpScrollOffset + visibleBody.length}/${body.length}]`
+      : '';
+    const scrollHint = isScrollable
+      ? isCmdMode || isRulesMode
+        ? '  │  PgUp/PgDn or Ctrl+U/D: scroll'
+        : '  │  ↑/↓ or PgUp/PgDn: scroll'
+      : '';
+    const header = `${baseHeader}${scrollTag}`;
+    const footer = isRulesMode
+      ? `─── Tab: complete  │  ↑/↓: history${scrollHint}  │  Enter: run  │  Esc: close ───`
+      : isDebugCmd
+      ? `─── Enter: copy debug log to clipboard${scrollHint}  │  Esc: close ───`
+      : isKeyCmd
+      ? `─── Tab: complete  │  ↑/↓: history${scrollHint}  │  Enter: apply override  │  Esc: close ───`
+      : isMetaCmd
+      ? `─── Tab: complete  │  ↑/↓: history${scrollHint}  │  Enter: remap modifiers  │  Esc: close ───`
+      : isCmdMode
+      ? `─── Tab: complete  │  ↑/↓: history${scrollHint}  │  Enter: run  │  Esc: close ───`
+      : STATE.helpSearching
+      ? `─── Type to filter${scrollHint}  │  Space or ${ALTMETA_LABEL}+/: Command Panel  │  Esc: close ───`
+      : `─── Press / to filter${scrollHint}  │  Space or ${ALTMETA_LABEL}+/: Command Panel  │  Esc: close ───`;
+    return [header].concat(visibleBody, [footer]).join('\n');
+  };
+
+  STATE.helpModal.text = buildRenderedText(maxVisibleLines);
+  let hf = STATE.helpModal.frame();
+
+  // Safety pass: if measured height still exceeds availHeight, trim visible lines until it fits cleanly.
+  if (hf.height > availHeight && maxVisibleLines > 4) {
+    const excessLines = Math.ceil((hf.height - availHeight) / linePx);
+    maxVisibleLines = Math.max(4, maxVisibleLines - excessLines);
+    STATE.helpModal.text = buildRenderedText(maxVisibleLines);
+    hf = STATE.helpModal.frame();
+  }
+  helpLastPageSize = maxVisibleLines;
+
+  if (hasSearch && STATE.helpSearchModal && sf) {
     STATE.helpSearchModal.origin = {
       x: Math.round(vf.x + (vf.width - sf.width) / 2),
       y: searchY,
     };
     STATE.helpModal.origin = {
       x: Math.round(vf.x + (vf.width - hf.width) / 2),
-      y: Math.max(Math.round(vf.y + 16), Math.round(searchY - hf.height - 10)),
+      y: Math.max(Math.round(vf.y + bottomMargin), Math.round(searchY - hf.height - gapBetweenPanels)),
     };
   } else {
     STATE.helpModal.origin = {
@@ -3320,6 +3404,7 @@ function openHelpSearchInput(asCommandMode = false, asRulesMode = false): void {
   STATE.helpSearching = true;
   helpCommandMode = asCommandMode;
   helpRulesMode = asRulesMode;
+  helpScrollOffset = 0;
   resetCommandInputNavigation();
 
   if (asCommandMode || asRulesMode) {
@@ -3496,7 +3581,7 @@ function openHelpSearchInput(asCommandMode = false, asRulesMode = false): void {
   syncManagedHotkeysRegistration();
   bindHelpKeys(false);
   const sf = m.frame();
-  const searchY = Math.round(vf.y + vf.height * 0.84 - sf.height);
+  const searchY = Math.min(Math.round(vf.y + vf.height - sf.height - 16), Math.round(vf.y + vf.height * 0.88 - sf.height));
   m.origin = {
     x: Math.round(vf.x + (vf.width - sf.width) / 2),
     y: searchY,
@@ -3511,6 +3596,8 @@ export function closeHelpOverlay(): void {
   closeHelpSearchInputOnly();
   STATE.helpOpen = false;
   STATE.helpFilter = '';
+  helpScrollOffset = 0;
+  helpLastTotalLines = 0;
   if (STATE.helpModal) {
     try {
       STATE.helpModal.origin = OFFSCREEN_ORIGIN;
