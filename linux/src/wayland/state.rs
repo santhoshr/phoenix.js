@@ -33,6 +33,10 @@ use wayland_client::protocol::{
     wl_surface,
 };
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum};
+use wayland_protocols::wp::fractional_scale::v1::client::{
+    wp_fractional_scale_manager_v1, wp_fractional_scale_v1,
+};
+use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
 use xkeysym::Keysym;
 
@@ -194,6 +198,9 @@ struct RiverSeatHandle {
 struct LayerModalSurface {
     surface: wl_surface::WlSurface,
     layer_surface: zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+    viewport: Option<wp_viewport::WpViewport>,
+    fractional_scale: Option<wp_fractional_scale_v1::WpFractionalScaleV1>,
+    scale: f32,
     configured: bool,
     last_margin: (i32, i32),
     last_size: (u32, u32),
@@ -232,6 +239,8 @@ pub struct RiverAppState {
     pub compositor: Option<wl_compositor::WlCompositor>,
     pub shm: Option<wl_shm::WlShm>,
     pub layer_shell: Option<zwlr_layer_shell_v1::ZwlrLayerShellV1>,
+    pub viewporter: Option<wp_viewporter::WpViewporter>,
+    pub fractional_scale_mgr: Option<wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1>,
     pub wm: Option<river_window_manager_v1::RiverWindowManagerV1>,
     pub xkb_bindings: Option<river_xkb_bindings_v1::RiverXkbBindingsV1>,
     pub river_layer_shell: Option<river_layer_shell_v1::RiverLayerShellV1>,
@@ -239,6 +248,7 @@ pub struct RiverAppState {
     windows: BTreeMap<u32, RiverWindowHandle>,
     outputs: BTreeMap<u32, RiverOutputHandle>,
     wl_output_names: BTreeMap<u32, String>,
+    wl_output_scales: BTreeMap<u32, i32>,
     wl_outputs: BTreeMap<u32, wl_output::WlOutput>,
     seats: Vec<RiverSeatHandle>,
     xkb_objects: BTreeMap<u32, river_xkb_binding_v1::RiverXkbBindingV1>,
@@ -274,12 +284,15 @@ impl RiverAppState {
             compositor: None,
             shm: None,
             layer_shell: None,
+            viewporter: None,
+            fractional_scale_mgr: None,
             wm: None,
             xkb_bindings: None,
             river_layer_shell: None,
             windows: BTreeMap::new(),
             outputs: BTreeMap::new(),
             wl_output_names: BTreeMap::new(),
+            wl_output_scales: BTreeMap::new(),
             wl_outputs: BTreeMap::new(),
             seats: Vec::new(),
             xkb_objects: BTreeMap::new(),
@@ -510,16 +523,31 @@ impl RiverAppState {
 
     /// Synchronize live `zwlr_layer_shell_v1` + `wl_shm` modal surfaces with `HostState::modals`.
     pub fn sync_modals(&mut self, qh: &QueueHandle<Self>) {
-        // 1. Expire timed toasts
-        self.host_state.borrow_mut().modals.expire_due(Instant::now());
+        let now = Instant::now();
+        // Fast O(1) idle check: avoid any text shaping or allocations on quiet 16ms ticks.
+        {
+            let hs = self.host_state.borrow();
+            let visible_count = hs.modals.all_visible().len();
+            if !hs.modals.has_pending_work(now) && visible_count == self.modal_surfaces.len() {
+                return;
+            }
+        }
 
-        // 2. Collect visible, non-offscreen modal snapshots
+        // 1. Expire timed toasts
+        self.host_state.borrow_mut().modals.expire_due(now);
+
+        // 2. Collect visible, non-offscreen modal snapshots (only measuring if dirty/unmapped)
         let (primary_h, visible_ids, modal_meta) = {
             let mut hs = self.host_state.borrow_mut();
             let ph = hs.desired.primary_height();
             let ids: Vec<u32> = hs.modals.all_visible().iter().map(|m| m.id).collect();
             let mut meta = Vec::with_capacity(ids.len());
             for id in &ids {
+                let needs_measure = !self.modal_surfaces.contains_key(id)
+                    || hs.modals.get(*id).map(|m| m.dirty).unwrap_or(false);
+                if !needs_measure {
+                    continue;
+                }
                 let frame = hs.modals.measure_frame(*id);
                 if let Some(m) = hs.modals.get(*id) {
                     meta.push((*id, frame, m.is_input, m.dirty));
@@ -539,6 +567,12 @@ impl RiverAppState {
             if let Some(ms) = self.modal_surfaces.remove(&id) {
                 if let Some(buf) = ms.active_buffer {
                     buf.destroy();
+                }
+                if let Some(fs) = ms.fractional_scale {
+                    fs.destroy();
+                }
+                if let Some(vp) = ms.viewport {
+                    vp.destroy();
                 }
                 ms.layer_surface.destroy();
                 ms.surface.destroy();
@@ -566,19 +600,28 @@ impl RiverAppState {
                 .values()
                 .find(|o| o.bounds.contains_point(flipped.center()))
                 .or_else(|| self.outputs.values().next());
-            let (out_x, out_y, wl_out) = match target_out {
+            let (out_x, out_y, wl_out, out_scale) = match target_out {
                 Some(o) => (
                     o.bounds.x,
                     o.bounds.y,
                     o.wl_output_name.and_then(|n| self.wl_outputs.get(&n)),
+                    o.wl_output_name
+                        .and_then(|n| self.wl_output_scales.get(&n).copied())
+                        .unwrap_or(1)
+                        .max(1) as f32,
                 ),
-                None => (0.0, 0.0, None),
+                None => (0.0, 0.0, None, 1.0),
             };
             let margin_left = (flipped.x - out_x).round() as i32;
             let margin_top = (flipped.y - out_y).round() as i32;
 
             if !self.modal_surfaces.contains_key(&id) {
                 let surface = compositor.create_surface(qh, id);
+                let viewport = self.viewporter.as_ref().map(|vp| vp.get_viewport(&surface, qh, ()));
+                let fractional_scale = self
+                    .fractional_scale_mgr
+                    .as_ref()
+                    .map(|fsm| fsm.get_fractional_scale(&surface, qh, id));
                 let layer_surface = layer_shell.get_layer_surface(
                     &surface,
                     wl_out,
@@ -605,6 +648,9 @@ impl RiverAppState {
                     LayerModalSurface {
                         surface,
                         layer_surface,
+                        viewport,
+                        fractional_scale,
+                        scale: out_scale,
                         configured: false,
                         last_margin: (margin_left, margin_top),
                         last_size: (w, h),
@@ -647,9 +693,23 @@ impl RiverAppState {
         let Some(shm) = &self.shm else {
             return;
         };
+        let (scale, logical_w, logical_h, has_viewport) = match self.modal_surfaces.get(&id) {
+            Some(ms) => (
+                ms.scale.max(1.0),
+                ms.last_size.0.max(1) as i32,
+                ms.last_size.1.max(1) as i32,
+                ms.viewport.is_some(),
+            ),
+            None => return,
+        };
+        let render_scale = if has_viewport {
+            scale
+        } else {
+            scale.round().max(1.0)
+        };
         let rendered = {
             let mut hs = self.host_state.borrow_mut();
-            let res = hs.modals.render_argb8888(id, 1.0);
+            let res = hs.modals.render_argb8888(id, render_scale);
             if let Some(m) = hs.modals.get_mut(id) {
                 m.dirty = false;
             }
@@ -677,6 +737,12 @@ impl RiverAppState {
         if let Some(ms) = self.modal_surfaces.get_mut(&id) {
             if let Some(old) = ms.active_buffer.replace(buffer) {
                 old.destroy();
+            }
+            if let Some(vp) = &ms.viewport {
+                ms.surface.set_buffer_scale(1);
+                vp.set_destination(logical_w, logical_h);
+            } else {
+                ms.surface.set_buffer_scale(render_scale as i32);
             }
             if let Some(buf) = &ms.active_buffer {
                 ms.surface.attach(Some(buf), 0, 0);
@@ -741,12 +807,12 @@ impl RiverAppState {
             } else if keysym == Keysym::BackSpace.raw() {
                 if m.input.backspace() {
                     changed = Some(m.input.text().to_string());
-                    m.dirty = true;
+                    m.invalidate();
                 }
             } else if keysym == Keysym::Delete.raw() {
                 if m.input.delete_forward() {
                     changed = Some(m.input.text().to_string());
-                    m.dirty = true;
+                    m.invalidate();
                 }
             } else if keysym == Keysym::Left.raw() {
                 m.input.move_left();
@@ -763,7 +829,7 @@ impl RiverAppState {
             } else if ctrl && keysym == Keysym::u.raw() {
                 m.input.clear();
                 changed = Some(String::new());
-                m.dirty = true;
+                m.invalidate();
             } else if ctrl && keysym == Keysym::v.raw() {
                 if let Ok(out) = Command::new("wl-paste")
                     .arg("--no-newline")
@@ -776,13 +842,13 @@ impl RiverAppState {
                     if !single_line.is_empty() {
                         m.input.insert_str(&single_line);
                         changed = Some(m.input.text().to_string());
-                        m.dirty = true;
+                        m.invalidate();
                     }
                 }
             } else if !ctrl && !alt_or_super && let Some(ch) = maybe_char {
                 m.input.insert_char(ch);
                 changed = Some(m.input.text().to_string());
-                m.dirty = true;
+                m.invalidate();
             }
         }
 
@@ -909,6 +975,24 @@ impl Dispatch<wl_registry::WlRegistry, ()> for RiverAppState {
                         ),
                     );
                 }
+                "wp_viewporter" => {
+                    state.viewporter = Some(registry.bind::<wp_viewporter::WpViewporter, _, _>(
+                        name,
+                        version.min(1),
+                        qh,
+                        (),
+                    ));
+                }
+                "wp_fractional_scale_manager_v1" => {
+                    state.fractional_scale_mgr = Some(
+                        registry.bind::<wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1, _, _>(
+                            name,
+                            version.min(1),
+                            qh,
+                            (),
+                        ),
+                    );
+                }
                 "river_window_manager_v1" => {
                     state.wm = Some(
                         registry.bind::<river_window_manager_v1::RiverWindowManagerV1, _, _>(
@@ -978,13 +1062,25 @@ impl Dispatch<wl_output::WlOutput, u32> for RiverAppState {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_output::Event::Name { name } = event {
-            state.wl_output_names.insert(global_name, name.clone());
-            for o in state.outputs.values_mut() {
-                if o.wl_output_name == Some(global_name) {
-                    o.connector_name = name.clone();
+        match event {
+            wl_output::Event::Name { name } => {
+                state.wl_output_names.insert(global_name, name.clone());
+                for o in state.outputs.values_mut() {
+                    if o.wl_output_name == Some(global_name) {
+                        o.connector_name = name.clone();
+                    }
                 }
             }
+            wl_output::Event::Scale { factor } => {
+                let scale = factor.max(1);
+                state.wl_output_scales.insert(global_name, scale);
+                for ms in state.modal_surfaces.values_mut() {
+                    if ms.fractional_scale.is_none() {
+                        ms.scale = scale as f32;
+                    }
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -1576,6 +1672,12 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, u32> for RiverAppState 
                     if let Some(buf) = ms.active_buffer {
                         buf.destroy();
                     }
+                    if let Some(fs) = ms.fractional_scale {
+                        fs.destroy();
+                    }
+                    if let Some(vp) = ms.viewport {
+                        vp.destroy();
+                    }
                     ms.layer_surface.destroy();
                     ms.surface.destroy();
                 }
@@ -1645,6 +1747,70 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for RiverAppState {
                 state.handle_modal_key_press(serial, key, qh);
             }
             _ => {}
+        }
+    }
+}
+
+impl Dispatch<wp_viewporter::WpViewporter, ()> for RiverAppState {
+    fn event(
+        _: &mut Self,
+        _: &wp_viewporter::WpViewporter,
+        _: wp_viewporter::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<wp_viewport::WpViewport, ()> for RiverAppState {
+    fn event(
+        _: &mut Self,
+        _: &wp_viewport::WpViewport,
+        _: wp_viewport::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1, ()> for RiverAppState {
+    fn event(
+        _: &mut Self,
+        _: &wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
+        _: wp_fractional_scale_manager_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<wp_fractional_scale_v1::WpFractionalScaleV1, u32> for RiverAppState {
+    fn event(
+        state: &mut Self,
+        _: &wp_fractional_scale_v1::WpFractionalScaleV1,
+        event: wp_fractional_scale_v1::Event,
+        &modal_id: &u32,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
+            let next_scale = (scale as f32 / 120.0).max(1.0);
+            let should_redraw = if let Some(ms) = state.modal_surfaces.get_mut(&modal_id) {
+                if (ms.scale - next_scale).abs() > 0.01 {
+                    ms.scale = next_scale;
+                    ms.configured
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if should_redraw {
+                state.render_modal_surface(modal_id, qh);
+            }
         }
     }
 }

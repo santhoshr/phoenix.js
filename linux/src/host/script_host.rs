@@ -959,7 +959,7 @@ impl ScriptHost {
                     } else {
                         m.text = text;
                     }
-                    m.dirty = true;
+                    m.invalidate();
                 }
             });
 
@@ -967,7 +967,7 @@ impl ScriptHost {
             bind!("__modal_set_font", move |id: u32, font: String| {
                 if let Some(m) = s.borrow_mut().modals.get_mut(id) {
                     m.font = font;
-                    m.dirty = true;
+                    m.invalidate();
                 }
             });
 
@@ -975,7 +975,7 @@ impl ScriptHost {
             bind!("__modal_set_weight", move |id: u32, weight: f64| {
                 if let Some(m) = s.borrow_mut().modals.get_mut(id) {
                     m.weight = weight as f32;
-                    m.dirty = true;
+                    m.invalidate();
                 }
             });
 
@@ -1006,7 +1006,7 @@ impl ScriptHost {
             bind!("__modal_set_is_input", move |id: u32, is_input: bool| {
                 if let Some(m) = s.borrow_mut().modals.get_mut(id) {
                     m.is_input = is_input;
-                    m.dirty = true;
+                    m.invalidate();
                 }
             });
 
@@ -1014,7 +1014,7 @@ impl ScriptHost {
             bind!("__modal_set_placeholder", move |id: u32, ph: String| {
                 if let Some(m) = s.borrow_mut().modals.get_mut(id) {
                     m.placeholder = ph;
-                    m.dirty = true;
+                    m.invalidate();
                 }
             });
 

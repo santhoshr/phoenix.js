@@ -142,6 +142,7 @@ fn main() {
     let mut event_loop: EventLoop<RiverAppState> =
         EventLoop::try_new().expect("failed to create calloop EventLoop");
     let loop_handle = event_loop.handle();
+    let wl_conn = conn.clone();
 
     WaylandSource::new(conn, event_queue)
         .insert(loop_handle.clone())
@@ -235,8 +236,19 @@ fn main() {
             eprintln!("[phoenix-river] event loop error: {e}");
             break;
         }
-        if app_state.unavailable || app_state.finished || app_state.host_state.borrow().quit_requested
-        {
+        if app_state.host_state.borrow().quit_requested {
+            if let Some(wm) = &app_state.wm {
+                if wayland_client::Proxy::version(wm) >= 4 {
+                    wm.exit_session();
+                } else {
+                    wm.stop();
+                }
+                let _ = wl_conn.flush();
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            break;
+        }
+        if app_state.unavailable || app_state.finished {
             break;
         }
     }

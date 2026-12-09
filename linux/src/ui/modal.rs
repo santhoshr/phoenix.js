@@ -30,6 +30,7 @@ pub struct ModalRecord {
     pub expires_at: Option<Instant>,
     pub input: InputBox,
     pub dirty: bool,
+    pub cached_frame: Option<Rect>,
 }
 
 impl ModalRecord {
@@ -50,7 +51,13 @@ impl ModalRecord {
             expires_at: None,
             input: InputBox::new(),
             dirty: true,
+            cached_frame: None,
         }
+    }
+
+    pub fn invalidate(&mut self) {
+        self.dirty = true;
+        self.cached_frame = None;
     }
 
     pub fn mark_shown(&mut self) {
@@ -172,25 +179,44 @@ impl ModalService {
         Some((w, h, dst))
     }
 
+    /// Fast O(1) check used on the 16ms tick so idle frames do zero text shaping.
+    pub fn has_pending_work(&self, now: Instant) -> bool {
+        self.modals.values().any(|m| {
+            m.dirty
+                || (m.visible && m.expires_at.map(|t| now >= t).unwrap_or(false))
+        })
+    }
+
     /// Synchronously measure the modal's bounding frame using `cosmic-text`
     /// so `Modal.frame()` works accurately **before** `show()`.
+    /// Results are cached until the modal's content/font/weight changes.
     pub fn measure_frame(&mut self, id: u32) -> Rect {
-        let Some(m) = self.modals.get(&id) else {
-            return Rect::default();
+        let (font_size, line_height, display, is_input, origin) = {
+            let Some(m) = self.modals.get(&id) else {
+                return Rect::default();
+            };
+            if let Some(mut cached) = m.cached_frame {
+                cached.x = m.origin.x;
+                cached.y = m.origin.y;
+                return cached;
+            }
+            let fs = m.weight.clamp(8.0, 72.0);
+            let lh = (fs * 1.38).ceil();
+            (fs, lh, m.display_text().to_string(), m.is_input, m.origin)
         };
-        let font_size = m.weight.clamp(8.0, 72.0);
-        let line_height = (font_size * 1.38).ceil();
-        let display = m.display_text().to_string();
-        let is_input = m.is_input;
-        let origin = m.origin;
 
         let metrics = Metrics::new(font_size, line_height);
         let mut buffer = Buffer::new(&mut self.font_system, metrics);
         buffer.set_wrap(&mut self.font_system, Wrap::None);
         buffer.set_size(&mut self.font_system, None, None);
 
+        let shaping = if display.is_ascii() {
+            Shaping::Basic
+        } else {
+            Shaping::Advanced
+        };
         let attrs = Attrs::new().family(Family::Monospace);
-        buffer.set_text(&mut self.font_system, &display, &attrs, Shaping::Advanced);
+        buffer.set_text(&mut self.font_system, &display, &attrs, shaping);
         buffer.shape_until_scroll(&mut self.font_system, false);
 
         let mut max_w: f32 = 0.0;
@@ -220,7 +246,11 @@ impl ModalService {
             .ceil()
             .max(line_height + PAD_Y * 2.0);
 
-        Rect::new(origin.x, origin.y, width as f64, height as f64)
+        let rect = Rect::new(origin.x, origin.y, width as f64, height as f64);
+        if let Some(m) = self.modals.get_mut(&id) {
+            m.cached_frame = Some(rect);
+        }
+        rect
     }
 
     /// Render a modal into a `tiny_skia::Pixmap` (premultiplied RGBA, convertible to
@@ -286,13 +316,14 @@ impl ModalService {
             Color::rgb(232, 236, 244)
         };
 
+        let display_str = m.display_text();
+        let shaping = if display_str.is_ascii() {
+            Shaping::Basic
+        } else {
+            Shaping::Advanced
+        };
         let attrs = Attrs::new().family(Family::Monospace);
-        buffer.set_text(
-            &mut self.font_system,
-            m.display_text(),
-            &attrs,
-            Shaping::Advanced,
-        );
+        buffer.set_text(&mut self.font_system, display_str, &attrs, shaping);
         buffer.shape_until_scroll(&mut self.font_system, false);
 
         let pad_x = (PAD_X * scale) as i32;
