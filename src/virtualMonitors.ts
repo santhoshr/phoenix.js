@@ -869,13 +869,27 @@ export function draftAdjustPad(
   draft.pads[draft.selectedId] = cur;
 }
 
-const PAD_PRESETS = [0, 16, 40, 80];
+const GAP_PRESETS = [0, 6, 12, 24];
+
+export function draftCycleGapPreset(draft: MonitorLayoutDraft): void {
+  const nextVal = GAP_PRESETS.find((g) => g > draft.gap) ?? GAP_PRESETS[0];
+  draft.gap = nextVal;
+}
+
+const PAD_PRESETS: MonitorPadding[] = [
+  { top: 40, right: 0, bottom: 0, left: 0 },
+  { top: 52, right: 12, bottom: 12, left: 12 },
+  { top: 64, right: 24, bottom: 24, left: 24 },
+  { top: 80, right: 40, bottom: 40, left: 40 },
+];
 
 export function draftCyclePadPreset(draft: MonitorLayoutDraft): void {
   const cur = draft.pads[draft.selectedId] || { top: 0, right: 0, bottom: 0, left: 0 };
-  const maxVal = Math.max(cur.top, cur.right, cur.bottom, cur.left);
-  const nextVal = PAD_PRESETS.find((p) => p > maxVal) ?? 0;
-  draft.pads[draft.selectedId] = { top: nextVal, right: nextVal, bottom: nextVal, left: nextVal };
+  const idx = PAD_PRESETS.findIndex(
+    (p) => p.top === cur.top && p.right === cur.right && p.bottom === cur.bottom && p.left === cur.left
+  );
+  const next = PAD_PRESETS[(idx + 1) % PAD_PRESETS.length];
+  draft.pads[draft.selectedId] = { ...next };
 }
 
 export function draftClearPad(draft: MonitorLayoutDraft): void {

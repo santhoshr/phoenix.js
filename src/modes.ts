@@ -26,9 +26,8 @@ import {
   PHYSICAL_MONITOR_NODE_ID,
   commitMonitorDraft,
   createMonitorDraft,
-  draftAdjustGap,
-  draftAdjustPad,
   draftClearPad,
+  draftCycleGapPreset,
   draftCyclePadPreset,
   draftCycleSelection,
   draftEqualizeAll,
@@ -356,8 +355,8 @@ function renderMonitorDesignerHUD(scr?: Screen, statusNote?: string | null): voi
     map,
     '  u : H-Split  │  o : V-Split  │  Space : Explode  │  r : Remove',
     '  HJKL/Arr : Focus  │  Shift+HJKL : Swap  │  Ctrl+HJKL : Resize  │  = : 50/50',
-    '  Alt+HJKL : +Pad  │  Alt+Shift+HJKL : -Pad  │  Shift+p : Preset  │  ⌫ : Clear',
-    '  [ / ] : Gap ±2px  │  p : Pin VM  │  t : Bind WS  │  f : Float  │  0 : Reset'
+    '  g : Cycle Gap (0/6/12/24)  │  Shift+p : Cycle Pad  │  ⌫ : Clear Pad',
+    '  p : Pin VM  │  t : Bind WS  │  f : Float  │  0 : Reset'
   );
 
   const text = lines.join('\n');
@@ -461,31 +460,10 @@ export function enterMonitorLayoutMode(): void {
   bindTemp('p', [], () => runDraft((d) => draftTogglePinSelected(d)));
   bindTemp('t', [], () => runDraft((d) => draftToggleBindTagSelected(d, ss.activeWsIndex, ss)));
   bindTemp('p', ['shift'], () => runDraft((d) => draftCyclePadPreset(d)));
+  bindTemp('g', [], () => runDraft((d) => draftCycleGapPreset(d)));
   bindTemp('delete', [], () => runDraft((d) => draftClearPad(d)));
   bindTemp('f', [], () => runDraft((d) => draftFloatSelected(d)));
   bindTemp('0', [], () => runDraft((d) => draftResetToPhysicalOnly(d)));
-
-  // Gap adjustment: [ / ] (±2px)
-  bindTemp('[', [], () => runDraft((d) => draftAdjustGap(d, -2)));
-  bindTemp(']', [], () => runDraft((d) => draftAdjustGap(d, 2)));
-
-  // Per-monitor padding: Alt+HJKL/Arrows (+12px), Alt+Shift+HJKL/Arrows (-12px)
-  bindTemp('h', ['alt'], () => runDraft((d) => draftAdjustPad(d, 'left', 12)));
-  bindTemp('j', ['alt'], () => runDraft((d) => draftAdjustPad(d, 'bottom', 12)));
-  bindTemp('k', ['alt'], () => runDraft((d) => draftAdjustPad(d, 'top', 12)));
-  bindTemp('l', ['alt'], () => runDraft((d) => draftAdjustPad(d, 'right', 12)));
-  bindTemp('left', ['alt'], () => runDraft((d) => draftAdjustPad(d, 'left', 12)));
-  bindTemp('down', ['alt'], () => runDraft((d) => draftAdjustPad(d, 'bottom', 12)));
-  bindTemp('up', ['alt'], () => runDraft((d) => draftAdjustPad(d, 'top', 12)));
-  bindTemp('right', ['alt'], () => runDraft((d) => draftAdjustPad(d, 'right', 12)));
-  bindTemp('h', ['alt', 'shift'], () => runDraft((d) => draftAdjustPad(d, 'left', -12)));
-  bindTemp('j', ['alt', 'shift'], () => runDraft((d) => draftAdjustPad(d, 'bottom', -12)));
-  bindTemp('k', ['alt', 'shift'], () => runDraft((d) => draftAdjustPad(d, 'top', -12)));
-  bindTemp('l', ['alt', 'shift'], () => runDraft((d) => draftAdjustPad(d, 'right', -12)));
-  bindTemp('left', ['alt', 'shift'], () => runDraft((d) => draftAdjustPad(d, 'left', -12)));
-  bindTemp('down', ['alt', 'shift'], () => runDraft((d) => draftAdjustPad(d, 'bottom', -12)));
-  bindTemp('up', ['alt', 'shift'], () => runDraft((d) => draftAdjustPad(d, 'top', -12)));
-  bindTemp('right', ['alt', 'shift'], () => runDraft((d) => draftAdjustPad(d, 'right', -12)));
 
   // Cancel vs Commit
   bindTemp('escape', [], () => exitMonitorLayoutMode(false));

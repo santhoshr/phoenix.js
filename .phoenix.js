@@ -4212,20 +4212,24 @@
     draft.boundWsById[draft.selectedId] = hostWsIndex;
     return null;
   }
-  function draftAdjustGap(draft, delta) {
-    draft.gap = Math.min(40, Math.max(0, draft.gap + delta));
+  var GAP_PRESETS = [0, 6, 12, 24];
+  function draftCycleGapPreset(draft) {
+    const nextVal = GAP_PRESETS.find((g) => g > draft.gap) ?? GAP_PRESETS[0];
+    draft.gap = nextVal;
   }
-  function draftAdjustPad(draft, side, delta) {
-    const cur = draft.pads[draft.selectedId] || { top: 0, right: 0, bottom: 0, left: 0 };
-    cur[side] = Math.min(400, Math.max(0, (cur[side] || 0) + delta));
-    draft.pads[draft.selectedId] = cur;
-  }
-  var PAD_PRESETS = [0, 16, 40, 80];
+  var PAD_PRESETS = [
+    { top: 40, right: 0, bottom: 0, left: 0 },
+    { top: 52, right: 12, bottom: 12, left: 12 },
+    { top: 64, right: 24, bottom: 24, left: 24 },
+    { top: 80, right: 40, bottom: 40, left: 40 }
+  ];
   function draftCyclePadPreset(draft) {
     const cur = draft.pads[draft.selectedId] || { top: 0, right: 0, bottom: 0, left: 0 };
-    const maxVal = Math.max(cur.top, cur.right, cur.bottom, cur.left);
-    const nextVal = PAD_PRESETS.find((p) => p > maxVal) ?? 0;
-    draft.pads[draft.selectedId] = { top: nextVal, right: nextVal, bottom: nextVal, left: nextVal };
+    const idx = PAD_PRESETS.findIndex(
+      (p) => p.top === cur.top && p.right === cur.right && p.bottom === cur.bottom && p.left === cur.left
+    );
+    const next = PAD_PRESETS[(idx + 1) % PAD_PRESETS.length];
+    draft.pads[draft.selectedId] = { ...next };
   }
   function draftClearPad(draft) {
     draft.pads[draft.selectedId] = { top: 0, right: 0, bottom: 0, left: 0 };
@@ -16094,8 +16098,8 @@ ${pct}${padLine}`;
       map,
       "  u : H-Split  │  o : V-Split  │  Space : Explode  │  r : Remove",
       "  HJKL/Arr : Focus  │  Shift+HJKL : Swap  │  Ctrl+HJKL : Resize  │  = : 50/50",
-      "  Alt+HJKL : +Pad  │  Alt+Shift+HJKL : -Pad  │  Shift+p : Preset  │  ⌫ : Clear",
-      "  [ / ] : Gap ±2px  │  p : Pin VM  │  t : Bind WS  │  f : Float  │  0 : Reset"
+      "  g : Cycle Gap (0/6/12/24)  │  Shift+p : Cycle Pad  │  ⌫ : Clear Pad",
+      "  p : Pin VM  │  t : Bind WS  │  f : Float  │  0 : Reset"
     );
     const text = lines.join("\n");
     if (!monitorDesignerModal) {
@@ -16184,27 +16188,10 @@ ${pct}${padLine}`;
     bindTemp("p", [], () => runDraft((d) => draftTogglePinSelected(d)));
     bindTemp("t", [], () => runDraft((d) => draftToggleBindTagSelected(d, ss.activeWsIndex, ss)));
     bindTemp("p", ["shift"], () => runDraft((d) => draftCyclePadPreset(d)));
+    bindTemp("g", [], () => runDraft((d) => draftCycleGapPreset(d)));
     bindTemp("delete", [], () => runDraft((d) => draftClearPad(d)));
     bindTemp("f", [], () => runDraft((d) => draftFloatSelected(d)));
     bindTemp("0", [], () => runDraft((d) => draftResetToPhysicalOnly(d)));
-    bindTemp("[", [], () => runDraft((d) => draftAdjustGap(d, -2)));
-    bindTemp("]", [], () => runDraft((d) => draftAdjustGap(d, 2)));
-    bindTemp("h", ["alt"], () => runDraft((d) => draftAdjustPad(d, "left", 12)));
-    bindTemp("j", ["alt"], () => runDraft((d) => draftAdjustPad(d, "bottom", 12)));
-    bindTemp("k", ["alt"], () => runDraft((d) => draftAdjustPad(d, "top", 12)));
-    bindTemp("l", ["alt"], () => runDraft((d) => draftAdjustPad(d, "right", 12)));
-    bindTemp("left", ["alt"], () => runDraft((d) => draftAdjustPad(d, "left", 12)));
-    bindTemp("down", ["alt"], () => runDraft((d) => draftAdjustPad(d, "bottom", 12)));
-    bindTemp("up", ["alt"], () => runDraft((d) => draftAdjustPad(d, "top", 12)));
-    bindTemp("right", ["alt"], () => runDraft((d) => draftAdjustPad(d, "right", 12)));
-    bindTemp("h", ["alt", "shift"], () => runDraft((d) => draftAdjustPad(d, "left", -12)));
-    bindTemp("j", ["alt", "shift"], () => runDraft((d) => draftAdjustPad(d, "bottom", -12)));
-    bindTemp("k", ["alt", "shift"], () => runDraft((d) => draftAdjustPad(d, "top", -12)));
-    bindTemp("l", ["alt", "shift"], () => runDraft((d) => draftAdjustPad(d, "right", -12)));
-    bindTemp("left", ["alt", "shift"], () => runDraft((d) => draftAdjustPad(d, "left", -12)));
-    bindTemp("down", ["alt", "shift"], () => runDraft((d) => draftAdjustPad(d, "bottom", -12)));
-    bindTemp("up", ["alt", "shift"], () => runDraft((d) => draftAdjustPad(d, "top", -12)));
-    bindTemp("right", ["alt", "shift"], () => runDraft((d) => draftAdjustPad(d, "right", -12)));
     bindTemp("escape", [], () => exitMonitorLayoutMode(false));
     bindTemp("f8", ["ctrl", ...KEY_CONFIG.META], () => exitMonitorLayoutMode(false));
     bindTemp("return", [], () => exitMonitorLayoutMode(true));
