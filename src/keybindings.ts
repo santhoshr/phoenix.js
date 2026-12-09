@@ -63,7 +63,7 @@ import {
   hlwmUnminimizeFifo,
   hlwmUnminimizeLastWindow,
 } from './herbstluftwm';
-import { notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
+import { notifyToast, renderFrameTabBars, renderPersistentHUD, syncMacDesktopBgDaemon } from './hud';
 import { applyLayout } from './layout';
 import {
   enterMonitorLayoutMode,
@@ -1636,6 +1636,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
       return () => {
         STATE.desktopBg = a === 'on' ? true : a === 'off' ? false : !STATE.desktopBg;
         saveUserPrefs();
+        syncMacDesktopBgDaemon(STATE.desktopBg);
         renderPersistentHUD();
         notifyToast(`Desktop BG: ${STATE.desktopBg ? 'ON' : 'OFF'}`, 1.0);
       };

@@ -230,7 +230,8 @@ export function isLikelyGuiApp(app: App | null | undefined): boolean {
     }
     const name = app.name();
     if (!name || name.trim().length === 0) return false;
-    if (USER_IGNORED_APP_NAMES_SET.has(name.trim().toLowerCase())) return false;
+    const lowerName = name.trim().toLowerCase();
+    if (lowerName === 'phoenix-hlwm-bg' || USER_IGNORED_APP_NAMES_SET.has(lowerName)) return false;
     return true;
   } catch (e) {
     return false;

@@ -839,6 +839,8 @@
       if (!app || app.isHidden() || app.isTerminated()) return false;
       const bid = app.bundleIdentifier();
       if (bid && IGNORED_BUNDLE_IDS.has(bid)) return false;
+      const appName = app.name();
+      if (appName && appName.trim().toLowerCase() === "phoenix-hlwm-bg") return false;
       const sz = win.size();
       if (!sz || sz.width < 100 || sz.height < 60) return false;
       if (!allowUntitled) {
@@ -1361,15 +1363,63 @@
         };
     }
   }
+  var MAC_LIVE_HUD_STORAGE_KEY = "hlwm_hud_live_v1";
   var lastLiveHudJson = "";
+  var macHudWriteTimer = null;
+  var pendingMacHudPayload = null;
+  var macHudHasWritten = false;
+  function clearMacLiveHudStorage(forceRemove) {
+    if (macHudWriteTimer !== null) {
+      try {
+        Timer.off(macHudWriteTimer);
+      } catch (e) {
+      }
+      macHudWriteTimer = null;
+    }
+    pendingMacHudPayload = null;
+    if (forceRemove || macHudHasWritten) {
+      macHudHasWritten = false;
+      try {
+        Storage.remove(MAC_LIVE_HUD_STORAGE_KEY);
+      } catch (e) {
+      }
+    }
+  }
+  function syncMacDesktopBgDaemon(enabled) {
+    if (isNonMac()) return;
+    if (typeof Phoenix !== "undefined" && typeof Phoenix.publishHud === "function") return;
+    if (enabled) {
+      try {
+        runShell(
+          'PIDFILE=/tmp/phoenix-hlwm-bg.pid; if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null; then exit 0; fi; for BIN in "$HOME/.local/bin/phoenix-hlwm-bg" /opt/homebrew/bin/phoenix-hlwm-bg /usr/local/bin/phoenix-hlwm-bg; do   if [ -x "$BIN" ]; then nohup "$BIN" >/dev/null 2>&1 & exit 0; fi; done; BIN=$(command -v phoenix-hlwm-bg 2>/dev/null || true); if [ -n "$BIN" ] && [ -x "$BIN" ]; then nohup "$BIN" >/dev/null 2>&1 & fi'
+        );
+      } catch (e) {
+      }
+    } else {
+      lastLiveHudJson = "";
+      clearMacLiveHudStorage(true);
+      try {
+        runShell(
+          'PIDFILE=/tmp/phoenix-hlwm-bg.pid; if [ -f "$PIDFILE" ]; then   PID=$(cat "$PIDFILE" 2>/dev/null);   if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then kill -TERM "$PID" 2>/dev/null || true; fi; fi'
+        );
+      } catch (e) {
+      }
+    }
+  }
   function publishLiveHudSnapshot(scr, ss) {
-    if (typeof Phoenix === "undefined" || typeof Phoenix.publishHud !== "function") return;
+    const hasNativePublish = typeof Phoenix !== "undefined" && typeof Phoenix.publishHud === "function";
+    const useMacStorage = !hasNativePublish && !isNonMac();
+    if (!hasNativePublish && !useMacStorage) return;
     if (!STATE.desktopBg) {
-      if (lastLiveHudJson !== "") {
+      if (lastLiveHudJson !== "" || macHudHasWritten || macHudWriteTimer !== null) {
         lastLiveHudJson = "";
-        try {
-          Phoenix.publishHud(null);
-        } catch (e) {
+        if (hasNativePublish) {
+          try {
+            Phoenix.publishHud(null);
+          } catch (e) {
+          }
+        } else if (useMacStorage) {
+          clearMacLiveHudStorage(true);
         }
       }
       return;
@@ -1441,7 +1491,30 @@
       const serialized = JSON.stringify(payload);
       if (serialized !== lastLiveHudJson) {
         lastLiveHudJson = serialized;
-        Phoenix.publishHud(payload);
+        if (hasNativePublish) {
+          Phoenix.publishHud(payload);
+        } else if (useMacStorage) {
+          pendingMacHudPayload = payload;
+          if (macHudWriteTimer !== null) {
+            try {
+              Timer.off(macHudWriteTimer);
+            } catch (e) {
+            }
+          }
+          macHudWriteTimer = Timer.after(0.03, () => {
+            macHudWriteTimer = null;
+            if (!STATE.desktopBg) return;
+            const toWrite = pendingMacHudPayload;
+            pendingMacHudPayload = null;
+            if (toWrite !== null && toWrite !== void 0) {
+              try {
+                Storage.set(MAC_LIVE_HUD_STORAGE_KEY, toWrite);
+                macHudHasWritten = true;
+              } catch (e) {
+              }
+            }
+          });
+        }
       }
     } catch (e) {
     }
@@ -2176,7 +2249,8 @@
       }
       const name = app.name();
       if (!name || name.trim().length === 0) return false;
-      if (USER_IGNORED_APP_NAMES_SET.has(name.trim().toLowerCase())) return false;
+      const lowerName = name.trim().toLowerCase();
+      if (lowerName === "phoenix-hlwm-bg" || USER_IGNORED_APP_NAMES_SET.has(lowerName)) return false;
       return true;
     } catch (e) {
       return false;
@@ -12298,6 +12372,7 @@
         return () => {
           STATE.desktopBg = a === "on" ? true : a === "off" ? false : !STATE.desktopBg;
           saveUserPrefs();
+          syncMacDesktopBgDaemon(STATE.desktopBg);
           renderPersistentHUD();
           notifyToast(`Desktop BG: ${STATE.desktopBg ? "ON" : "OFF"}`, 1);
         };
@@ -16396,6 +16471,9 @@ ${pct}${padLine}`;
     }
     if (STATE.rulesAutoApply && STATE.workspaceRules.length > 0) {
       applyAllWorkspaceRulesAcrossScreens();
+    }
+    if (!isNonMac() && STATE.desktopBg) {
+      syncMacDesktopBgDaemon(true);
     }
     const tApply0 = Date.now();
     for (const scr of allScreens) {

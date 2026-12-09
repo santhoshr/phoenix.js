@@ -1,5 +1,5 @@
 import { ALTMETA_SYM, CONFIG, META_SYM, OFFSCREEN_ORIGIN } from './config';
-import { isNonMac } from './platform';
+import { isNonMac, runShell } from './platform';
 import {
   STATE,
   boxToRect,
@@ -165,16 +165,74 @@ export function computeHudOrigin(modalFrame: Rectangle, screen: Screen): Point {
   }
 }
 
+const MAC_LIVE_HUD_STORAGE_KEY = 'hlwm_hud_live_v1';
 let lastLiveHudJson = '';
+let macHudWriteTimer: number | null = null;
+let pendingMacHudPayload: unknown = null;
+let macHudHasWritten = false;
+
+function clearMacLiveHudStorage(forceRemove?: boolean): void {
+  if (macHudWriteTimer !== null) {
+    try {
+      Timer.off(macHudWriteTimer);
+    } catch (e) {}
+    macHudWriteTimer = null;
+  }
+  pendingMacHudPayload = null;
+  if (forceRemove || macHudHasWritten) {
+    macHudHasWritten = false;
+    try {
+      Storage.remove(MAC_LIVE_HUD_STORAGE_KEY);
+    } catch (e) {}
+  }
+}
+
+export function syncMacDesktopBgDaemon(enabled: boolean): void {
+  if (isNonMac()) return;
+  if (typeof Phoenix !== 'undefined' && typeof Phoenix.publishHud === 'function') return;
+
+  if (enabled) {
+    try {
+      runShell(
+        'PIDFILE=/tmp/phoenix-hlwm-bg.pid; ' +
+          'if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null; then exit 0; fi; ' +
+          'for BIN in "$HOME/.local/bin/phoenix-hlwm-bg" /opt/homebrew/bin/phoenix-hlwm-bg /usr/local/bin/phoenix-hlwm-bg; do ' +
+          '  if [ -x "$BIN" ]; then nohup "$BIN" >/dev/null 2>&1 & exit 0; fi; ' +
+          'done; ' +
+          'BIN=$(command -v phoenix-hlwm-bg 2>/dev/null || true); ' +
+          'if [ -n "$BIN" ] && [ -x "$BIN" ]; then nohup "$BIN" >/dev/null 2>&1 & fi'
+      );
+    } catch (e) {}
+  } else {
+    lastLiveHudJson = '';
+    clearMacLiveHudStorage(true);
+    try {
+      runShell(
+        'PIDFILE=/tmp/phoenix-hlwm-bg.pid; ' +
+          'if [ -f "$PIDFILE" ]; then ' +
+          '  PID=$(cat "$PIDFILE" 2>/dev/null); ' +
+          '  if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then kill -TERM "$PID" 2>/dev/null || true; fi; ' +
+          'fi'
+      );
+    } catch (e) {}
+  }
+}
 
 function publishLiveHudSnapshot(scr: Screen, ss: ReturnType<typeof getScreenState>): void {
-  if (typeof Phoenix === 'undefined' || typeof Phoenix.publishHud !== 'function') return;
+  const hasNativePublish = typeof Phoenix !== 'undefined' && typeof Phoenix.publishHud === 'function';
+  const useMacStorage = !hasNativePublish && !isNonMac();
+  if (!hasNativePublish && !useMacStorage) return;
+
   if (!STATE.desktopBg) {
-    if (lastLiveHudJson !== '') {
+    if (lastLiveHudJson !== '' || macHudHasWritten || macHudWriteTimer !== null) {
       lastLiveHudJson = '';
-      try {
-        Phoenix.publishHud(null);
-      } catch (e) {}
+      if (hasNativePublish) {
+        try {
+          Phoenix.publishHud!(null);
+        } catch (e) {}
+      } else if (useMacStorage) {
+        clearMacLiveHudStorage(true);
+      }
     }
     return;
   }
@@ -250,7 +308,28 @@ function publishLiveHudSnapshot(scr: Screen, ss: ReturnType<typeof getScreenStat
     const serialized = JSON.stringify(payload);
     if (serialized !== lastLiveHudJson) {
       lastLiveHudJson = serialized;
-      Phoenix.publishHud(payload);
+      if (hasNativePublish) {
+        Phoenix.publishHud!(payload);
+      } else if (useMacStorage) {
+        pendingMacHudPayload = payload;
+        if (macHudWriteTimer !== null) {
+          try {
+            Timer.off(macHudWriteTimer);
+          } catch (e) {}
+        }
+        macHudWriteTimer = Timer.after(0.03, () => {
+          macHudWriteTimer = null;
+          if (!STATE.desktopBg) return;
+          const toWrite = pendingMacHudPayload;
+          pendingMacHudPayload = null;
+          if (toWrite !== null && toWrite !== undefined) {
+            try {
+              Storage.set(MAC_LIVE_HUD_STORAGE_KEY, toWrite);
+              macHudHasWritten = true;
+            } catch (e) {}
+          }
+        });
+      }
     }
   } catch (e) {}
 }

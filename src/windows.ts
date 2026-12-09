@@ -26,6 +26,8 @@ export function isManageableWindow(win: Window | null | undefined, allowUntitled
     if (!app || app.isHidden() || app.isTerminated()) return false;
     const bid = app.bundleIdentifier();
     if (bid && IGNORED_BUNDLE_IDS.has(bid)) return false;
+    const appName = app.name();
+    if (appName && appName.trim().toLowerCase() === 'phoenix-hlwm-bg') return false;
     const sz = win.size();
     if (!sz || sz.width < 100 || sz.height < 60) return false;
     // Filter out phantom/backdrop untitled AXStandardWindow elements (e.g. Finder desktop / helper layers)

@@ -1,4 +1,5 @@
-import { renderFrameTabBars, renderPersistentHUD } from './hud';
+import { renderFrameTabBars, renderPersistentHUD, syncMacDesktopBgDaemon } from './hud';
+import { isNonMac } from './platform';
 import { applyLayout } from './layout';
 import { syncManagedHotkeysRegistration } from './modes';
 import { applyAllWorkspaceRulesAcrossScreens, applyRulesToNewWindow } from './rules';
@@ -191,6 +192,10 @@ export function syncExistingWindows(): string {
 
   if (STATE.rulesAutoApply && STATE.workspaceRules.length > 0) {
     applyAllWorkspaceRulesAcrossScreens();
+  }
+
+  if (!isNonMac() && STATE.desktopBg) {
+    syncMacDesktopBgDaemon(true);
   }
 
   const tApply0 = Date.now();
