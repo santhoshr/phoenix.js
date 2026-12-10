@@ -14,7 +14,6 @@ use crate::host::keysyms::{
 use crate::host::script_host::{HostState, ScriptHost};
 use crate::ui::desktop_bg::{
     LiveHudSnapshot, TOP_BAR_LOGICAL_HEIGHT, TopBarRenderer, clock_minute_bucket,
-    render_bg_frames_argb8888,
 };
 use crate::ui::shm::create_shm_file_with_bytes;
 use crate::wayland::protocols::{
@@ -1113,7 +1112,10 @@ impl RiverAppState {
         };
         let snap_ref = parsed.filter(|s| s.screen.is_empty() || s.screen == connector_name);
 
-        let Some((w, h, bytes)) = render_bg_frames_argb8888(lw, lh, render_scale, snap_ref) else {
+        let Some((w, h, bytes)) = self
+            .top_bar_renderer
+            .render_bg_frames_argb8888(lw, lh, render_scale, snap_ref)
+        else {
             return;
         };
         let Ok(file) = create_shm_file_with_bytes(&bytes) else {

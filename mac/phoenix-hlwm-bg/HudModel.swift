@@ -22,6 +22,8 @@ struct LiveHudFrame: Codable, Equatable {
     var layout: String?
     var count: Int
     var title: String?
+    var activeTab: Int?
+    var tabs: [String]?
 }
 
 struct LiveHudWorkspace: Codable, Equatable {
@@ -38,6 +40,8 @@ struct LiveHudWorkspace: Codable, Equatable {
 
 struct LiveHudSnapshot: Codable, Equatable {
     var screen: String?
+    var mode: String?
+    var tabBarHeight: Double?
     var activeWsIndex: Int?
     var activeWsName: String?
     var activeTitle: String?
@@ -49,6 +53,15 @@ struct LiveHudSnapshot: Codable, Equatable {
     var workspaces: [LiveHudWorkspace]?
     var frames: [LiveHudFrame]?
     var status: String?
+
+    var isNotionMode: Bool {
+        mode == "notion"
+    }
+
+    var resolvedTabBarHeight: CGFloat {
+        let h = tabBarHeight ?? (isNotionMode ? 20.0 : 0.0)
+        return CGFloat(max(0.0, h))
+    }
 
     var resolvedTitle: String {
         if let t = activeTitle, !t.isEmpty { return t }
@@ -68,21 +81,30 @@ struct LiveHudSnapshot: Codable, Equatable {
         workspaces ?? []
     }
 
-    /// Key capturing ONLY frame layout + gap + active frame (excludes title/clock/tags).
+    /// Key capturing ONLY frame layout + gap + active frame (plus tabs in Notion mode).
     func framesRenderKey() -> String {
-        var s = String(format: "g:%.1f|", resolvedGap)
+        let notion = isNotionMode
+        var s = notion
+            ? String(format: "m:notion|tbh:%.0f|g:%.1f|", resolvedTabBarHeight, resolvedGap)
+            : String(format: "g:%.1f|", resolvedGap)
         for f in resolvedFrames {
             s += String(
                 format: "%@:%.4f,%.4f,%.4f,%.4f,%d,%d;",
                 f.id, f.x, f.y, f.w, f.h, f.active ? 1 : 0, f.count
             )
+            if notion {
+                let at = f.activeTab ?? 0
+                let tabList = (f.tabs ?? []).joined(separator: "\u{1f}")
+                s += "at:\(at)|tabs:\(tabList);"
+            }
         }
         return s
     }
 
     /// Key capturing ONLY top-bar content (tags + title + flags + minute bucket).
     func barRenderKey(minuteBucket: UInt64) -> String {
-        var s = "m:\(minuteBucket)|t:\(resolvedTitle)|f:\((floating ?? false) ? 1 : 0)|p:\((paused ?? false) ? 1 : 0)|"
+        let prefix = isNotionMode ? "mode:notion|" : ""
+        var s = "\(prefix)m:\(minuteBucket)|t:\(resolvedTitle)|f:\((floating ?? false) ? 1 : 0)|p:\((paused ?? false) ? 1 : 0)|"
         for w in resolvedWorkspaces {
             s += "\(w.index):\(w.isActive ? 1 : 0):\(w.isVisible ? 1 : 0):\(w.safeCount);"
         }
@@ -131,6 +153,36 @@ extension NSColor {
     static let hlwmSepFg = NSColor.srgbHex(0x34, 0x5f, 0x0c, 0xff)
     static let hlwmTitleFg = NSColor.srgbHex(0xef, 0xef, 0xef, 0xff)
     static let hlwmDateMidFg = NSColor.srgbHex(0x90, 0x90, 0x90, 0xff)
+
+    // NotionWM look_newviolet HiDPI palette (used ONLY when mode == "notion")
+    static let notionDesktopBg = NSColor.srgbHex(0x1c, 0x1c, 0x22, 0xff)
+    static let notionFrameBg = NSColor.srgbHex(0x14, 0x14, 0x1a, 0xff)
+    static let notionActiveHi = NSColor.srgbHex(0x99, 0x99, 0xcc, 0xff)
+    static let notionActiveMid = NSColor.srgbHex(0x66, 0x66, 0x99, 0xff)
+    static let notionActiveLo = NSColor.srgbHex(0x33, 0x33, 0x66, 0xff)
+    static let notionNormalHi = NSColor.srgbHex(0x55, 0x55, 0x66, 0xff)
+    static let notionNormalMid = NSColor.srgbHex(0x36, 0x36, 0x44, 0xff)
+    static let notionNormalLo = NSColor.srgbHex(0x1e, 0x1e, 0x26, 0xff)
+
+    static let notionTabActInactBg = NSColor.srgbHex(0x3f, 0x3f, 0x52, 0xff)
+    static let notionTabActInactHi = NSColor.srgbHex(0x5c, 0x5c, 0x78, 0xff)
+    static let notionTabActInactLo = NSColor.srgbHex(0x26, 0x26, 0x33, 0xff)
+    static let notionTabUnfActBg = NSColor.srgbHex(0x46, 0x46, 0x5c, 0xff)
+    static let notionTabUnfActHi = NSColor.srgbHex(0x66, 0x66, 0x80, 0xff)
+    static let notionTabUnfActLo = NSColor.srgbHex(0x2a, 0x2a, 0x38, 0xff)
+    static let notionTabUnfInactBg = NSColor.srgbHex(0x28, 0x28, 0x32, 0xff)
+    static let notionTabUnfInactHi = NSColor.srgbHex(0x3e, 0x3e, 0x4e, 0xff)
+    static let notionTabUnfInactLo = NSColor.srgbHex(0x18, 0x18, 0x20, 0xff)
+    static let notionTabEmptyActBg = NSColor.srgbHex(0x48, 0x48, 0x6c, 0xff)
+
+    static let notionBarBg = NSColor.srgbHex(0x1c, 0x1c, 0x22, 0xff)
+    static let notionTagActiveBg = NSColor.srgbHex(0x66, 0x66, 0x99, 0xff)
+    static let notionTagVisibleBg = NSColor.srgbHex(0x48, 0x48, 0x68, 0xff)
+    static let notionTagVisibleFg = NSColor.srgbHex(0xe0, 0xe0, 0xf0, 0xff)
+    static let notionTagEmptyFg = NSColor.srgbHex(0x7a, 0x7a, 0x8c, 0xff)
+    static let notionSepFg = NSColor.srgbHex(0x66, 0x66, 0x99, 0xff)
+    static let notionTitleFg = NSColor.srgbHex(0xe8, 0xe8, 0xf4, 0xff)
+    static let notionDateMidFg = NSColor.srgbHex(0x88, 0x88, 0xa0, 0xff)
 }
 
 extension NSScreen {

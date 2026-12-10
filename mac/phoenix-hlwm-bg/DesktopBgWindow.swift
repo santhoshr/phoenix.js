@@ -5,6 +5,10 @@ import Foundation
 final class DesktopBgView: NSView {
     private var snapshot: LiveHudSnapshot?
     private var visibleAreaInView: CGRect = .zero
+    private let tabFont: NSFont = NSFont(name: "Menlo", size: 11.0)
+        ?? NSFont.monospacedSystemFont(ofSize: 11.0, weight: .regular)
+    private let tabBoldFont: NSFont = NSFont(name: "Menlo-Bold", size: 11.0)
+        ?? NSFont.monospacedSystemFont(ofSize: 11.0, weight: .bold)
 
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { true }
@@ -17,6 +21,11 @@ final class DesktopBgView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+
+        if let snap = snapshot, snap.isNotionMode {
+            drawNotionLookNewviolet(ctx: ctx, snap: snap)
+            return
+        }
 
         // Opaque herbstluftwm #5A8E3A desktop backdrop
         ctx.setFillColor(NSColor.hlwmDesktopBg.cgColor)
@@ -136,6 +145,173 @@ final class DesktopBgView: NSView {
                 ctx.fill(CGRect(x: rightX, y: midY0, width: x1 - rightX, height: midY1 - midY0))
             }
         }
+    }
+
+    // MARK: - NotionWM look_newviolet HiDPI renderer
+
+    private func drawNotionLookNewviolet(ctx: CGContext, snap: LiveHudSnapshot) {
+        ctx.setFillColor(NSColor.notionDesktopBg.cgColor)
+        ctx.fill(bounds)
+
+        let frames = snap.resolvedFrames
+        guard !frames.isEmpty else { return }
+
+        let vis = visibleAreaInView.width > 0 && visibleAreaInView.height > 0
+            ? visibleAreaInView
+            : bounds
+        let scale = max(1.0, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 1.0)
+        let px = 1.0 / scale
+        let tabBarH = max(16.0, snap.resolvedTabBarHeight)
+
+        let ordered = frames.sorted { !$0.active && $1.active }
+        ctx.setShouldAntialias(false)
+
+        for f in ordered {
+            let fx = (vis.minX + CGFloat(f.x) * vis.width)
+            let fy = (vis.minY + CGFloat(f.y) * vis.height)
+            let fw = CGFloat(f.w) * vis.width
+            let fh = CGFloat(f.h) * vis.height
+
+            let x0 = (fx * scale).rounded() / scale
+            let y0 = (fy * scale).rounded() / scale
+            let x1 = ((fx + fw) * scale).rounded() / scale
+            let y1 = ((fy + fh) * scale).rounded() / scale
+            let w = x1 - x0
+            let h = y1 - y0
+            guard w >= 4.0, h >= 4.0 else { continue }
+
+            // Frame client well background (visible when frame is empty)
+            ctx.setFillColor(NSColor.notionFrameBg.cgColor)
+            ctx.fill(CGRect(x: x0, y: y0, width: w, height: h))
+
+            // 1pt outer beveled frame border around the frame
+            let borderT = max(px, (1.0 * scale).rounded() / scale)
+            drawBeveledBox(
+                ctx: ctx,
+                rect: CGRect(x: x0, y: y0, width: w, height: h),
+                fill: nil,
+                hi: f.active ? NSColor.notionActiveHi.cgColor : NSColor.notionNormalHi.cgColor,
+                lo: f.active ? NSColor.notionActiveLo.cgColor : NSColor.notionNormalLo.cgColor,
+                bevel: borderT
+            )
+
+            // Segmented look_newviolet tab strip along the top edge of the frame
+            let stripH = min(tabBarH, h)
+            let stripY = y0
+            let tabs = f.tabs ?? []
+            let activeIdx = max(0, min(f.activeTab ?? 0, max(0, tabs.count - 1)))
+
+            if tabs.isEmpty {
+                let segRect = CGRect(x: x0, y: stripY, width: w, height: stripH)
+                drawBeveledBox(
+                    ctx: ctx,
+                    rect: segRect,
+                    fill: f.active ? NSColor.notionTabEmptyActBg.cgColor : NSColor.notionTabUnfInactBg.cgColor,
+                    hi: f.active ? NSColor.notionActiveHi.cgColor : NSColor.notionTabUnfInactHi.cgColor,
+                    lo: f.active ? NSColor.notionActiveLo.cgColor : NSColor.notionTabUnfInactLo.cgColor,
+                    bevel: borderT
+                )
+                drawCenteredTabLabel(
+                    "<empty>",
+                    in: segRect,
+                    font: tabFont,
+                    color: f.active ? NSColor.srgbHex(0xd8, 0xd8, 0xf0) : NSColor.srgbHex(0x78, 0x78, 0x8c)
+                )
+            } else {
+                let count = tabs.count
+                let gap = count > 1 ? max(px, (1.0 * scale).rounded() / scale) : 0.0
+                let totalGaps = gap * CGFloat(count - 1)
+                let segW = max(12.0, (w - totalGaps) / CGFloat(count))
+
+                for i in 0..<count {
+                    let sx = ((x0 + CGFloat(i) * (segW + gap)) * scale).rounded() / scale
+                    let sxEnd = (i == count - 1) ? x1 : (((x0 + CGFloat(i) * (segW + gap) + segW) * scale).rounded() / scale)
+                    let segRect = CGRect(x: sx, y: stripY, width: max(4.0, sxEnd - sx), height: stripH)
+                    let isSel = (i == activeIdx)
+
+                    let bg: CGColor
+                    let hi: CGColor
+                    let lo: CGColor
+                    let fg: NSColor
+                    let font: NSFont
+
+                    if f.active && isSel {
+                        bg = NSColor.notionActiveMid.cgColor
+                        hi = NSColor.notionActiveHi.cgColor
+                        lo = NSColor.notionActiveLo.cgColor
+                        fg = NSColor.white
+                        font = tabBoldFont
+                    } else if f.active {
+                        bg = NSColor.notionTabActInactBg.cgColor
+                        hi = NSColor.notionTabActInactHi.cgColor
+                        lo = NSColor.notionTabActInactLo.cgColor
+                        fg = NSColor.srgbHex(0xc8, 0xc8, 0xdc)
+                        font = tabFont
+                    } else if isSel {
+                        bg = NSColor.notionTabUnfActBg.cgColor
+                        hi = NSColor.notionTabUnfActHi.cgColor
+                        lo = NSColor.notionTabUnfActLo.cgColor
+                        fg = NSColor.srgbHex(0xe0, 0xe0, 0xf0)
+                        font = tabFont
+                    } else {
+                        bg = NSColor.notionTabUnfInactBg.cgColor
+                        hi = NSColor.notionTabUnfInactHi.cgColor
+                        lo = NSColor.notionTabUnfInactLo.cgColor
+                        fg = NSColor.srgbHex(0x8a, 0x8a, 0x9e)
+                        font = tabFont
+                    }
+
+                    drawBeveledBox(ctx: ctx, rect: segRect, fill: bg, hi: hi, lo: lo, bevel: borderT)
+                    drawCenteredTabLabel(tabs[i], in: segRect, font: font, color: fg)
+                }
+            }
+        }
+    }
+
+    private func drawBeveledBox(
+        ctx: CGContext,
+        rect: CGRect,
+        fill: CGColor?,
+        hi: CGColor,
+        lo: CGColor,
+        bevel t: CGFloat
+    ) {
+        guard rect.width > 0, rect.height > 0 else { return }
+        if let fill {
+            ctx.setFillColor(fill)
+            ctx.fill(rect)
+        }
+        // Top & left highlight
+        ctx.setFillColor(hi)
+        ctx.fill(CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: min(t, rect.height)))
+        ctx.fill(CGRect(x: rect.minX, y: rect.minY, width: min(t, rect.width), height: rect.height))
+        // Bottom & right shadow
+        ctx.setFillColor(lo)
+        ctx.fill(CGRect(x: rect.minX, y: rect.maxY - t, width: rect.width, height: min(t, rect.height)))
+        ctx.fill(CGRect(x: rect.maxX - t, y: rect.minY, width: min(t, rect.width), height: rect.height))
+    }
+
+    private func drawCenteredTabLabel(_ rawText: String, in rect: CGRect, font: NSFont, color: NSColor) {
+        let pad: CGFloat = 6.0
+        let availW = rect.width - pad * 2.0
+        guard availW > 8.0 else { return }
+
+        let style = NSMutableParagraphStyle()
+        style.alignment = .center
+        style.lineBreakMode = .byTruncatingTail
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: color,
+            .paragraphStyle: style,
+        ]
+        let textH = (rawText as NSString).size(withAttributes: attrs).height
+        let textRect = CGRect(
+            x: rect.minX + pad,
+            y: rect.minY + max(0.0, ((rect.height - textH) * 0.5).rounded()),
+            width: availW,
+            height: min(rect.height, textH + 2.0)
+        )
+        (rawText as NSString).draw(in: textRect, withAttributes: attrs)
     }
 }
 

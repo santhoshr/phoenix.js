@@ -1,4 +1,5 @@
 import { ALTMETA_SYM, CONFIG, META_SYM, OFFSCREEN_ORIGIN } from './config';
+import { NOTION_TAB_STRIP_HEIGHT } from './layout';
 import { isNonMac, runShell } from './platform';
 import {
   STATE,
@@ -295,6 +296,7 @@ function publishLiveHudSnapshot(scr: Screen, ss: ReturnType<typeof getScreenStat
     if (!bounds || bounds.width <= 0 || bounds.height <= 0) return;
 
     const gap = Math.max(0, Number(CONFIG.GAP) || 0);
+    const isNotion = Boolean(STATE.fakeNotionWM);
     const rects = computeFrameRects(ws.root, bounds, gap);
     const leafFrames = getLeafFrames(ws.root);
     let activeTitle = '';
@@ -305,7 +307,7 @@ function publishLiveHudSnapshot(scr: Screen, ss: ReturnType<typeof getScreenStat
       const activeHash = f.tabs[f.activeTab];
       const title = activeHash ? getWindowShortName(activeHash) : '';
       if (isFocused && title) activeTitle = title;
-      return {
+      const baseFrame = {
         id: f.id,
         x: Math.max(0, Math.min(1, (r.x - svf.x) / svf.width)),
         y: Math.max(0, Math.min(1, (r.y - svf.y) / svf.height)),
@@ -316,6 +318,14 @@ function publishLiveHudSnapshot(scr: Screen, ss: ReturnType<typeof getScreenStat
         count: f.tabs.length,
         title,
       };
+      if (isNotion) {
+        return {
+          ...baseFrame,
+          activeTab: Math.max(0, Math.min(f.activeTab, Math.max(0, f.tabs.length - 1))),
+          tabs: f.tabs.map((h) => getWindowShortName(h) || 'Window'),
+        };
+      }
+      return baseFrame;
     });
 
     const visibleWsIndices = new Set<number>();
@@ -343,6 +353,8 @@ function publishLiveHudSnapshot(scr: Screen, ss: ReturnType<typeof getScreenStat
 
     const payload = {
       screen: scr.identifier(),
+      mode: isNotion ? 'notion' : 'hlwm',
+      tabBarHeight: isNotion ? NOTION_TAB_STRIP_HEIGHT : 0,
       activeWsIndex: ss.activeWsIndex,
       activeWsName: ws.name,
       activeTitle,

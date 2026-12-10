@@ -20,8 +20,18 @@ final class TopBarView: NSView {
 
         let barW = bounds.width
         let barH = bounds.height
+        let isNotion = snapshot?.isNotionMode ?? false
 
-        ctx.setFillColor(NSColor.hlwmBarBg.cgColor)
+        let barBg: NSColor = isNotion ? .notionBarBg : .hlwmBarBg
+        let activeTagBg: NSColor = isNotion ? .notionTagActiveBg : .hlwmTagActiveBg
+        let visibleTagBg: NSColor = isNotion ? .notionTagVisibleBg : .hlwmTagVisibleBg
+        let visibleTagFg: NSColor = isNotion ? .notionTagVisibleFg : .hlwmTagVisibleFg
+        let emptyTagFg: NSColor = isNotion ? .notionTagEmptyFg : .hlwmTagEmptyFg
+        let sepFg: NSColor = isNotion ? .notionSepFg : .hlwmSepFg
+        let titleFg: NSColor = isNotion ? .notionTitleFg : .hlwmTitleFg
+        let dateMidFg: NSColor = isNotion ? .notionDateMidFg : .hlwmDateMidFg
+
+        ctx.setFillColor(barBg.cgColor)
         ctx.fill(bounds)
 
         let padX: CGFloat = 5.0
@@ -40,24 +50,24 @@ final class TopBarView: NSView {
                     break
                 }
                 if w.isActive {
-                    ctx.setFillColor(NSColor.hlwmTagActiveBg.cgColor)
+                    ctx.setFillColor(activeTagBg.cgColor)
                     ctx.fill(CGRect(x: cursorX, y: 0, width: pillW, height: barH))
                     drawText(label, x: cursorX + padX, y: textY, color: .hlwmTagOccupiedFg)
                 } else if w.isVisible {
-                    ctx.setFillColor(NSColor.hlwmTagVisibleBg.cgColor)
+                    ctx.setFillColor(visibleTagBg.cgColor)
                     ctx.fill(CGRect(x: cursorX, y: 0, width: pillW, height: barH))
-                    drawText(label, x: cursorX + padX, y: textY, color: .hlwmTagVisibleFg)
+                    drawText(label, x: cursorX + padX, y: textY, color: visibleTagFg)
                 } else {
-                    let fg: NSColor = w.safeCount > 0 ? .hlwmTagOccupiedFg : .hlwmTagEmptyFg
+                    let fg: NSColor = w.safeCount > 0 ? .hlwmTagOccupiedFg : emptyTagFg
                     drawText(label, x: cursorX + padX, y: textY, color: fg)
                 }
                 cursorX += pillW
             }
 
-            // panel.sh green separator after tags + active window title
+            // Separator after tags + active window title
             let sep = "| "
             let sepW = measure(sep).width
-            drawText(sep, x: cursorX, y: textY, color: .hlwmSepFg)
+            drawText(sep, x: cursorX, y: textY, color: sepFg)
             cursorX += sepW
 
             let title = snap.resolvedTitle.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -70,13 +80,12 @@ final class TopBarView: NSView {
                     } else {
                         clipped = title
                     }
-                    drawText(clipped, x: cursorX, y: textY, color: .hlwmTitleFg)
+                    drawText(clipped, x: cursorX, y: textY, color: titleFg)
                 }
             }
         }
 
-        // Right-aligned herbstluftwm panel.sh clock:
-        // '| ' (#345F0C) + 'HH:MM' (#efefef) + ', YYYY-MM-' (#909090) + 'DD' (#efefef) + ' |' (#345F0C)
+        // Right-aligned clock
         let (hhmm, midDate, dd) = formatLocalClockParts()
         if !hhmm.isEmpty {
             let sepL = "| "
@@ -89,15 +98,15 @@ final class TopBarView: NSView {
             let totalW = wSepL + wHm + wMid + wDd + wSepR
             var rx = max(cursorX + 8.0, barW - totalW - 6.0)
 
-            drawText(sepL, x: rx, y: textY, color: .hlwmSepFg)
+            drawText(sepL, x: rx, y: textY, color: sepFg)
             rx += wSepL
-            drawText(hhmm, x: rx, y: textY, color: .hlwmTitleFg)
+            drawText(hhmm, x: rx, y: textY, color: titleFg)
             rx += wHm
-            drawText(midDate, x: rx, y: textY, color: .hlwmDateMidFg)
+            drawText(midDate, x: rx, y: textY, color: dateMidFg)
             rx += wMid
-            drawText(dd, x: rx, y: textY, color: .hlwmTitleFg)
+            drawText(dd, x: rx, y: textY, color: titleFg)
             rx += wDd
-            drawText(sepR, x: rx, y: textY, color: .hlwmSepFg)
+            drawText(sepR, x: rx, y: textY, color: sepFg)
         }
     }
 

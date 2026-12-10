@@ -26,6 +26,10 @@ pub struct LiveHudFrame {
     pub h: f64,
     pub active: bool,
     pub count: usize,
+    #[serde(rename = "activeTab", default)]
+    pub active_tab: usize,
+    #[serde(default)]
+    pub tabs: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -46,6 +50,10 @@ pub struct LiveHudSnapshot {
     #[serde(default)]
     pub screen: String,
     #[serde(default)]
+    pub mode: String,
+    #[serde(rename = "tabBarHeight", default)]
+    pub tab_bar_height: f64,
+    #[serde(default)]
     pub active_title: String,
     #[serde(rename = "activeTitle", default)]
     pub active_title_camel: String,
@@ -62,6 +70,20 @@ pub struct LiveHudSnapshot {
 }
 
 impl LiveHudSnapshot {
+    pub fn is_notion(&self) -> bool {
+        self.mode.eq_ignore_ascii_case("notion")
+    }
+
+    pub fn effective_tab_bar_height(&self) -> f32 {
+        if self.tab_bar_height > 0.0 {
+            self.tab_bar_height as f32
+        } else if self.is_notion() {
+            20.0
+        } else {
+            0.0
+        }
+    }
+
     pub fn title(&self) -> &str {
         if !self.active_title_camel.is_empty() {
             &self.active_title_camel
@@ -70,9 +92,18 @@ impl LiveHudSnapshot {
         }
     }
 
-    /// Key capturing ONLY frame layout + gap + active frame (excludes title/clock/tags).
+    /// Key capturing ONLY frame layout + gap + active frame (plus tabs in Notion mode).
     pub fn frames_render_key(&self) -> String {
-        let mut s = format!("g:{:.1}|", self.gap);
+        let notion = self.is_notion();
+        let mut s = if notion {
+            format!(
+                "m:notion|tbh:{:.0}|g:{:.1}|",
+                self.effective_tab_bar_height(),
+                self.gap
+            )
+        } else {
+            format!("g:{:.1}|", self.gap)
+        };
         for f in &self.frames {
             s.push_str(&format!(
                 "{}:{:.4},{:.4},{:.4},{:.4},{},{};",
@@ -84,14 +115,26 @@ impl LiveHudSnapshot {
                 u8::from(f.active),
                 f.count
             ));
+            if notion {
+                s.push_str(&format!("at:{}|tabs:", f.active_tab));
+                for (idx, t) in f.tabs.iter().enumerate() {
+                    if idx > 0 {
+                        s.push('\x1f');
+                    }
+                    s.push_str(t);
+                }
+                s.push(';');
+            }
         }
         s
     }
 
     /// Key capturing ONLY top-bar content (tags + title + flags).
     pub fn bar_render_key(&self) -> String {
+        let prefix = if self.is_notion() { "mode:notion|" } else { "" };
         let mut s = format!(
-            "t:{}|f:{}|p:{}|",
+            "{}t:{}|f:{}|p:{}|",
+            prefix,
             self.title(),
             u8::from(self.floating),
             u8::from(self.paused)
@@ -329,8 +372,232 @@ impl TopBarRenderer {
         }
     }
 
-    /// Render the slim `24px` `#101010` classic `panel.sh` top bar (~0.5 MB at 4K)
-    /// into a Wayland `wl_shm` little-endian `Argb8888` byte buffer.
+    /// Renders `Layer::Background`: delegates to the zero-copy herbstluftwm renderer when
+    /// `mode != "notion"`, or renders NotionWM `look_newviolet` HiDPI frames + segmented tab strips.
+    pub fn render_bg_frames_argb8888(
+        &mut self,
+        logical_w: u32,
+        logical_h: u32,
+        scale: f32,
+        snap: Option<&LiveHudSnapshot>,
+    ) -> Option<(u32, u32, Vec<u8>)> {
+        let Some(s) = snap else {
+            return render_bg_frames_argb8888(logical_w, logical_h, scale, None);
+        };
+        if !s.is_notion() {
+            return render_bg_frames_argb8888(logical_w, logical_h, scale, Some(s));
+        }
+
+        let scale = scale.max(1.0);
+        let px_w = ((logical_w as f32) * scale).ceil().max(1.0) as u32;
+        let px_h = ((logical_h as f32) * scale).ceil().max(1.0) as u32;
+        let total_pixels = (px_w as usize).checked_mul(px_h as usize)?;
+
+        // #1C1C22 backdrop in little-endian ARGB8888 [B=0x22, G=0x1c, R=0x1c, A=0xff]
+        let bg_px: [u8; 4] = [0x22, 0x1c, 0x1c, 0xff];
+        let mut buf = vec![0u8; total_pixels * 4];
+        for chunk in buf.chunks_exact_mut(4) {
+            chunk.copy_from_slice(&bg_px);
+        }
+
+        let bw = px_w as i32;
+        let bh = px_h as i32;
+        let bevel = (1.0 * scale).round().max(1.0) as i32;
+        let tab_bar_h = (s.effective_tab_bar_height() * scale).round().max(16.0) as i32;
+        let font_size = (11.0 * scale).clamp(9.0, 44.0);
+        let line_h = (font_size * 1.2).ceil();
+        let text_pad = (6.0 * scale).round().max(4.0) as i32;
+
+        let mut ordered: Vec<&LiveHudFrame> = s.frames.iter().collect();
+        ordered.sort_by_key(|f| f.active);
+
+        for f in ordered {
+            let x0 = ((f.x as f32) * (logical_w as f32) * scale).round() as i32;
+            let y0 = ((f.y as f32) * (logical_h as f32) * scale).round() as i32;
+            let x1 = (((f.x + f.w) as f32) * (logical_w as f32) * scale).round() as i32;
+            let y1 = (((f.y + f.h) as f32) * (logical_h as f32) * scale).round() as i32;
+            let fw = x1 - x0;
+            let fh = y1 - y0;
+            if fw < 4 || fh < 4 {
+                continue;
+            }
+
+            // Client well background (#14141A)
+            blend_solid_rect(&mut buf, bw, bh, x0, y0, x1, y1, (0x14, 0x14, 0x1a, 0xff));
+
+            // Outer beveled border around frame
+            let (f_hi, f_lo) = if f.active {
+                ((0x99, 0x99, 0xcc, 0xff), (0x33, 0x33, 0x66, 0xff))
+            } else {
+                ((0x55, 0x55, 0x66, 0xff), (0x1e, 0x1e, 0x26, 0xff))
+            };
+            draw_beveled_box_argb(&mut buf, bw, bh, x0, y0, x1, y1, None, f_hi, f_lo, bevel);
+
+            let strip_h = tab_bar_h.min(fh);
+            let sy1 = y0 + strip_h;
+
+            if f.tabs.is_empty() {
+                let (bg, hi, lo, fg) = if f.active {
+                    (
+                        (0x48, 0x48, 0x6c, 0xff),
+                        (0x99, 0x99, 0xcc, 0xff),
+                        (0x33, 0x33, 0x66, 0xff),
+                        TextColor::rgb(0xd8, 0xd8, 0xf0),
+                    )
+                } else {
+                    (
+                        (0x28, 0x28, 0x32, 0xff),
+                        (0x3e, 0x3e, 0x4e, 0xff),
+                        (0x18, 0x18, 0x20, 0xff),
+                        TextColor::rgb(0x78, 0x78, 0x8c),
+                    )
+                };
+                draw_beveled_box_argb(&mut buf, bw, bh, x0, y0, x1, sy1, Some(bg), hi, lo, bevel);
+                self.draw_centered_tab_text_argb(
+                    &mut buf, bw, bh, "<empty>", x0, y0, x1, sy1, text_pad, font_size, line_h, fg,
+                );
+            } else {
+                let count = f.tabs.len();
+                let active_idx = f.active_tab.min(count - 1);
+                let gap = if count > 1 { bevel } else { 0 };
+                let total_gaps = gap * ((count as i32) - 1);
+                let seg_w = ((fw - total_gaps) as f32 / (count as f32)).max(12.0);
+
+                for (i, label) in f.tabs.iter().enumerate() {
+                    let sx0 = x0 + ((i as f32) * (seg_w + (gap as f32))).round() as i32;
+                    let sx1 = if i + 1 == count {
+                        x1
+                    } else {
+                        x0 + ((i as f32) * (seg_w + (gap as f32)) + seg_w).round() as i32
+                    };
+                    if sx1 <= sx0 {
+                        continue;
+                    }
+                    let is_sel = i == active_idx;
+                    let (bg, hi, lo, fg) = if f.active && is_sel {
+                        (
+                            (0x66, 0x66, 0x99, 0xff),
+                            (0x99, 0x99, 0xcc, 0xff),
+                            (0x33, 0x33, 0x66, 0xff),
+                            TextColor::rgb(0xff, 0xff, 0xff),
+                        )
+                    } else if f.active {
+                        (
+                            (0x3f, 0x3f, 0x52, 0xff),
+                            (0x5c, 0x5c, 0x78, 0xff),
+                            (0x26, 0x26, 0x33, 0xff),
+                            TextColor::rgb(0xc8, 0xc8, 0xdc),
+                        )
+                    } else if is_sel {
+                        (
+                            (0x46, 0x46, 0x5c, 0xff),
+                            (0x66, 0x66, 0x80, 0xff),
+                            (0x2a, 0x2a, 0x38, 0xff),
+                            TextColor::rgb(0xe0, 0xe0, 0xf0),
+                        )
+                    } else {
+                        (
+                            (0x28, 0x28, 0x32, 0xff),
+                            (0x3e, 0x3e, 0x4e, 0xff),
+                            (0x18, 0x18, 0x20, 0xff),
+                            TextColor::rgb(0x8a, 0x8a, 0x9e),
+                        )
+                    };
+                    draw_beveled_box_argb(&mut buf, bw, bh, sx0, y0, sx1, sy1, Some(bg), hi, lo, bevel);
+                    self.draw_centered_tab_text_argb(
+                        &mut buf, bw, bh, label, sx0, y0, sx1, sy1, text_pad, font_size, line_h, fg,
+                    );
+                }
+            }
+        }
+
+        Some((px_w, px_h, buf))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_centered_tab_text_argb(
+        &mut self,
+        buf: &mut [u8],
+        bw: i32,
+        bh: i32,
+        raw_text: &str,
+        x0: i32,
+        y0: i32,
+        x1: i32,
+        y1: i32,
+        pad: i32,
+        font_size: f32,
+        line_h: f32,
+        color: TextColor,
+    ) {
+        let avail_w = (x1 - x0 - pad * 2).max(0);
+        if avail_w < 8 {
+            return;
+        }
+        let mut text = raw_text.trim().to_string();
+        let mut tw = self.measure_text_width(&text, font_size, line_h);
+        if tw > avail_w as f32 {
+            let max_chars = ((avail_w as f32) / (font_size * 0.62)).floor().max(1.0) as usize;
+            if text.chars().count() > max_chars {
+                let mut clipped: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+                clipped.push('~');
+                text = clipped;
+                tw = self.measure_text_width(&text, font_size, line_h);
+            }
+        }
+        let origin_x = x0 + pad + (((avail_w as f32) - tw).max(0.0) * 0.5).round() as i32;
+        let origin_y = y0 + ((((y1 - y0) as f32) - line_h).max(0.0) * 0.5).round() as i32;
+
+        let mut text_buf = Buffer::new(&mut self.font_system, Metrics::new(font_size, line_h));
+        text_buf.set_wrap(&mut self.font_system, Wrap::None);
+        text_buf.set_size(&mut self.font_system, None, None);
+        let shaping = if text.is_ascii() {
+            Shaping::Basic
+        } else {
+            Shaping::Advanced
+        };
+        text_buf.set_text(
+            &mut self.font_system,
+            &text,
+            &Attrs::new().family(Family::Monospace),
+            shaping,
+        );
+        text_buf.shape_until_scroll(&mut self.font_system, false);
+
+        let clip_x0 = (x0 + pad).max(0);
+        let clip_x1 = (x1 - pad).min(bw);
+        let clip_y0 = y0.max(0);
+        let clip_y1 = y1.min(bh);
+
+        text_buf.draw(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            color,
+            |x, y, _w, _h, c| {
+                let gx = origin_x + x;
+                let gy = origin_y + y;
+                if gx < clip_x0 || gy < clip_y0 || gx >= clip_x1 || gy >= clip_y1 {
+                    return;
+                }
+                let a = c.a() as u32;
+                if a == 0 {
+                    return;
+                }
+                let idx = ((gy as usize) * (bw as usize) + (gx as usize)) * 4;
+                let inv_a = 255 - a;
+                let db = buf[idx] as u32;
+                let dg = buf[idx + 1] as u32;
+                let dr = buf[idx + 2] as u32;
+                buf[idx] = ((c.b() as u32 * a + db * inv_a) / 255) as u8;
+                buf[idx + 1] = ((c.g() as u32 * a + dg * inv_a) / 255) as u8;
+                buf[idx + 2] = ((c.r() as u32 * a + dr * inv_a) / 255) as u8;
+                buf[idx + 3] = 0xff;
+            },
+        );
+    }
+
+    /// Render the slim `18px` top bar (~0.5 MB at 4K) into a Wayland `wl_shm`
+    /// little-endian `Argb8888` byte buffer (`herbstluftwm` or `notion` look_newviolet).
     pub fn render_argb8888(
         &mut self,
         logical_w: u32,
@@ -341,15 +608,56 @@ impl TopBarRenderer {
         let px_w = ((logical_w as f32) * scale).ceil().max(1.0) as u32;
         let px_h = ((TOP_BAR_LOGICAL_HEIGHT as f32) * scale).ceil().max(16.0) as u32;
 
+        let is_notion = snap.is_some_and(|s| s.is_notion());
+        let bar_bg = if is_notion {
+            Color::from_rgba8(0x1c, 0x1c, 0x22, 0xff)
+        } else {
+            Color::from_rgba8(0x10, 0x10, 0x10, 0xff)
+        };
+        let active_tag_bg = if is_notion {
+            Color::from_rgba8(0x66, 0x66, 0x99, 0xff)
+        } else {
+            Color::from_rgba8(0x34, 0x5f, 0x0c, 0xff)
+        };
+        let visible_tag_bg = if is_notion {
+            Color::from_rgba8(0x48, 0x48, 0x68, 0xff)
+        } else {
+            Color::from_rgba8(0x9c, 0xa6, 0x68, 0xff)
+        };
+        let visible_tag_fg = if is_notion {
+            TextColor::rgb(0xe0, 0xe0, 0xf0)
+        } else {
+            TextColor::rgb(0x14, 0x14, 0x14)
+        };
+        let empty_tag_fg = if is_notion {
+            TextColor::rgb(0x7a, 0x7a, 0x8c)
+        } else {
+            TextColor::rgb(0xab, 0xab, 0xab)
+        };
+        let sep_color = if is_notion {
+            TextColor::rgb(0x66, 0x66, 0x99)
+        } else {
+            TextColor::rgb(0x34, 0x5f, 0x0c)
+        };
+        let title_fg = if is_notion {
+            TextColor::rgb(0xe8, 0xe8, 0xf4)
+        } else {
+            TextColor::rgb(0xef, 0xef, 0xef)
+        };
+        let date_mid_fg = if is_notion {
+            TextColor::rgb(0x88, 0x88, 0xa0)
+        } else {
+            TextColor::rgb(0x90, 0x90, 0x90)
+        };
+
         let mut pixmap = Pixmap::new(px_w, px_h)?;
-        pixmap.fill(Color::from_rgba8(0x10, 0x10, 0x10, 0xff));
+        pixmap.fill(bar_bg);
 
         let bar_h = px_h as f32;
         let font_size = (11.5 * scale).clamp(9.0, 48.0);
         let line_h = (font_size * 1.2).ceil();
         let text_y = ((bar_h - line_h) * 0.5).round().max(0.0) as i32;
         let pad_x = (5.0 * scale).round();
-        let sep_color = TextColor::rgb(0x34, 0x5f, 0x0c); // panel.sh $selbg
 
         let mut cursor_x = (2.0 * scale).round();
 
@@ -363,14 +671,7 @@ impl TopBarRenderer {
                     break;
                 }
                 if w.active {
-                    fill_rect(
-                        &mut pixmap,
-                        cursor_x,
-                        0.0,
-                        pill_w,
-                        bar_h,
-                        Color::from_rgba8(0x34, 0x5f, 0x0c, 0xff),
-                    );
+                    fill_rect(&mut pixmap, cursor_x, 0.0, pill_w, bar_h, active_tag_bg);
                     self.draw_text(
                         &mut pixmap,
                         &label,
@@ -381,15 +682,7 @@ impl TopBarRenderer {
                         TextColor::rgb(0xff, 0xff, 0xff),
                     );
                 } else if w.visible {
-                    // panel.sh '+' state: visible on another monitor/VM
-                    fill_rect(
-                        &mut pixmap,
-                        cursor_x,
-                        0.0,
-                        pill_w,
-                        bar_h,
-                        Color::from_rgba8(0x9c, 0xa6, 0x68, 0xff),
-                    );
+                    fill_rect(&mut pixmap, cursor_x, 0.0, pill_w, bar_h, visible_tag_bg);
                     self.draw_text(
                         &mut pixmap,
                         &label,
@@ -397,13 +690,13 @@ impl TopBarRenderer {
                         text_y,
                         font_size,
                         line_h,
-                        TextColor::rgb(0x14, 0x14, 0x14),
+                        visible_tag_fg,
                     );
                 } else {
                     let fg = if w.count > 0 {
                         TextColor::rgb(0xff, 0xff, 0xff)
                     } else {
-                        TextColor::rgb(0xab, 0xab, 0xab)
+                        empty_tag_fg
                     };
                     self.draw_text(
                         &mut pixmap,
@@ -418,7 +711,7 @@ impl TopBarRenderer {
                 cursor_x += pill_w;
             }
 
-            // panel.sh green separator after tags + active window title
+            // Separator after tags + active window title
             let sep = "| ";
             let sep_w = self.measure_text_width(sep, font_size, line_h);
             self.draw_text(
@@ -450,14 +743,13 @@ impl TopBarRenderer {
                         text_y,
                         font_size,
                         line_h,
-                        TextColor::rgb(0xef, 0xef, 0xef),
+                        title_fg,
                     );
                 }
             }
         }
 
-        // Right-aligned herbstluftwm panel.sh clock:
-        // '| ' (#345F0C) + 'HH:MM' (#efefef) + ', YYYY-MM-' (#909090) + 'DD' (#efefef) + ' |' (#345F0C)
+        // Right-aligned clock
         let (hhmm, mid_date, dd) = format_local_clock_parts();
         if !hhmm.is_empty() {
             let sep_l = "| ";
@@ -470,55 +762,15 @@ impl TopBarRenderer {
             let total_w = w_sep_l + w_hm + w_mid + w_dd + w_sep_r;
             let mut rx = ((px_w as f32) - total_w - (6.0 * scale)).max(cursor_x + 8.0);
 
-            self.draw_text(
-                &mut pixmap,
-                sep_l,
-                rx.round() as i32,
-                text_y,
-                font_size,
-                line_h,
-                sep_color,
-            );
+            self.draw_text(&mut pixmap, sep_l, rx.round() as i32, text_y, font_size, line_h, sep_color);
             rx += w_sep_l;
-            self.draw_text(
-                &mut pixmap,
-                &hhmm,
-                rx.round() as i32,
-                text_y,
-                font_size,
-                line_h,
-                TextColor::rgb(0xef, 0xef, 0xef),
-            );
+            self.draw_text(&mut pixmap, &hhmm, rx.round() as i32, text_y, font_size, line_h, title_fg);
             rx += w_hm;
-            self.draw_text(
-                &mut pixmap,
-                &mid_date,
-                rx.round() as i32,
-                text_y,
-                font_size,
-                line_h,
-                TextColor::rgb(0x90, 0x90, 0x90),
-            );
+            self.draw_text(&mut pixmap, &mid_date, rx.round() as i32, text_y, font_size, line_h, date_mid_fg);
             rx += w_mid;
-            self.draw_text(
-                &mut pixmap,
-                &dd,
-                rx.round() as i32,
-                text_y,
-                font_size,
-                line_h,
-                TextColor::rgb(0xef, 0xef, 0xef),
-            );
+            self.draw_text(&mut pixmap, &dd, rx.round() as i32, text_y, font_size, line_h, title_fg);
             rx += w_dd;
-            self.draw_text(
-                &mut pixmap,
-                sep_r,
-                rx.round() as i32,
-                text_y,
-                font_size,
-                line_h,
-                sep_color,
-            );
+            self.draw_text(&mut pixmap, sep_r, rx.round() as i32, text_y, font_size, line_h, sep_color);
         }
 
         let src = pixmap.data();
@@ -615,6 +867,35 @@ impl TopBarRenderer {
             },
         );
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_beveled_box_argb(
+    buf: &mut [u8],
+    bw: i32,
+    bh: i32,
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+    fill: Option<(u32, u32, u32, u32)>,
+    hi: (u32, u32, u32, u32),
+    lo: (u32, u32, u32, u32),
+    bevel: i32,
+) {
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    if let Some(c) = fill {
+        blend_solid_rect(buf, bw, bh, x0, y0, x1, y1, c);
+    }
+    let t = bevel.max(1);
+    // Top & left highlight
+    blend_solid_rect(buf, bw, bh, x0, y0, x1, (y0 + t).min(y1), hi);
+    blend_solid_rect(buf, bw, bh, x0, y0, (x0 + t).min(x1), y1, hi);
+    // Bottom & right shadow
+    blend_solid_rect(buf, bw, bh, x0, (y1 - t).max(y0), x1, y1, lo);
+    blend_solid_rect(buf, bw, bh, (x1 - t).max(x0), y0, x1, y1, lo);
 }
 
 fn fill_rect(pixmap: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, color: Color) {

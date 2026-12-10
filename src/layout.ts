@@ -370,6 +370,8 @@ function applyWindowFrameIfNeeded(
  * Resizes/positions all windows in a frame (inactive tabs first, active tab LAST),
  * and focuses BEFORE raising so Tab 1 (index 0) and same-app windows always switch reliably.
  */
+export const NOTION_TAB_STRIP_HEIGHT = 20;
+
 export function applyFrameTabsGeometry(
   frame: FrameNode | null | undefined,
   rect: Rectangle | undefined,
@@ -381,7 +383,19 @@ export function applyFrameTabsGeometry(
   normalizeFrameTabsAndScroll(frame);
   if (frame.tabs.length === 0) return;
 
-  const clientRects = computeFrameClientRects(frame, rect);
+  // In fakeNotionWM + live desktopBg mode, reserve the top 20px of each frame for the
+  // native look_newviolet segmented tab strip so client windows align flush underneath it.
+  const effectiveRect: Rectangle =
+    STATE.fakeNotionWM && STATE.desktopBg && rect.height > NOTION_TAB_STRIP_HEIGHT + 40
+      ? {
+          x: rect.x,
+          y: rect.y + NOTION_TAB_STRIP_HEIGHT,
+          width: rect.width,
+          height: rect.height - NOTION_TAB_STRIP_HEIGHT,
+        }
+      : rect;
+
+  const clientRects = computeFrameClientRects(frame, effectiveRect);
   const effectiveAlgo = frame.layout || 'vertical';
   const isMultiTiled = frame.tabs.length > 1 && effectiveAlgo !== 'max';
   const activeHashPre = frame.tabs[frame.activeTab];
@@ -404,7 +418,7 @@ export function applyFrameTabsGeometry(
       continue;
     }
 
-    const targetRect = getWindowTargetRect(h, clientRects[i] || rect);
+    const targetRect = getWindowTargetRect(h, clientRects[i] || effectiveRect);
     const wasParked = unparkWindow(h);
     if (applyWindowFrameIfNeeded(meta, targetRect, Boolean(opts.forceResize), wasParked)) {
       anyMovedOrUnparked = true;
@@ -436,7 +450,7 @@ export function applyFrameTabsGeometry(
   const activeMeta = STATE.windows[activeHash];
   if (!activeMeta || !activeMeta.win) return;
 
-  const activeTargetRect = getWindowTargetRect(activeHash, clientRects[frame.activeTab] || rect);
+  const activeTargetRect = getWindowTargetRect(activeHash, clientRects[frame.activeTab] || effectiveRect);
   const activeWasParked = unparkWindow(activeHash);
   if (applyWindowFrameIfNeeded(activeMeta, activeTargetRect, Boolean(opts.forceResize), activeWasParked)) {
     anyMovedOrUnparked = true;

@@ -26,6 +26,8 @@ public sealed class LiveHudFrame
     [JsonPropertyName("layout")] public string Layout { get; set; } = "vertical";
     [JsonPropertyName("count")] public int Count { get; set; }
     [JsonPropertyName("title")] public string Title { get; set; } = string.Empty;
+    [JsonPropertyName("activeTab")] public int ActiveTab { get; set; }
+    [JsonPropertyName("tabs")] public List<string>? Tabs { get; set; }
 }
 
 public sealed class LiveHudWorkspace
@@ -40,6 +42,8 @@ public sealed class LiveHudWorkspace
 public sealed class LiveHudSnapshot
 {
     [JsonPropertyName("screen")] public string Screen { get; set; } = string.Empty;
+    [JsonPropertyName("mode")] public string Mode { get; set; } = string.Empty;
+    [JsonPropertyName("tabBarHeight")] public double TabBarHeight { get; set; }
     [JsonPropertyName("activeWsIndex")] public int ActiveWsIndex { get; set; }
     [JsonPropertyName("activeWsName")] public string ActiveWsName { get; set; } = string.Empty;
     [JsonPropertyName("activeTitle")] public string ActiveTitle { get; set; } = string.Empty;
@@ -52,21 +56,46 @@ public sealed class LiveHudSnapshot
     [JsonPropertyName("frames")] public List<LiveHudFrame> Frames { get; set; } = [];
     [JsonPropertyName("status")] public string Status { get; set; } = string.Empty;
 
+    public bool IsNotionMode => string.Equals(Mode, "notion", StringComparison.OrdinalIgnoreCase);
+
+    public double EffectiveTabBarHeight => TabBarHeight > 0 ? TabBarHeight : (IsNotionMode ? 20.0 : 0.0);
+
     public string EffectiveTitle =>
         !string.IsNullOrEmpty(ActiveTitle) ? ActiveTitle : ActiveTitleSnake;
 
     /// <summary>
-    /// Key capturing ONLY frame layout + gap + active frame + counts (excludes title/clock/tags).
+    /// Key capturing ONLY frame layout + gap + active frame + counts (plus tabs in Notion mode).
     /// Drives full-screen DesktopBgForm invalidation.
     /// </summary>
     public string ComputeFramesRenderKey()
     {
-        var sb = new StringBuilder(128);
-        sb.Append(CultureInfo.InvariantCulture, $"g:{Gap:F1}|");
+        bool notion = IsNotionMode;
+        var sb = new StringBuilder(160);
+        if (notion)
+        {
+            sb.Append(CultureInfo.InvariantCulture, $"m:notion|tbh:{EffectiveTabBarHeight:F0}|g:{Gap:F1}|");
+        }
+        else
+        {
+            sb.Append(CultureInfo.InvariantCulture, $"g:{Gap:F1}|");
+        }
         foreach (var f in Frames)
         {
             sb.Append(CultureInfo.InvariantCulture,
                 $"{f.Id}:{f.X:F4},{f.Y:F4},{f.W:F4},{f.H:F4},{(f.Active ? 1 : 0)},{f.Count};");
+            if (notion)
+            {
+                sb.Append(CultureInfo.InvariantCulture, $"at:{f.ActiveTab}|tabs:");
+                if (f.Tabs is not null)
+                {
+                    for (int i = 0; i < f.Tabs.Count; i++)
+                    {
+                        if (i > 0) sb.Append('\u001f');
+                        sb.Append(f.Tabs[i]);
+                    }
+                }
+                sb.Append(';');
+            }
         }
         return sb.ToString();
     }
@@ -78,6 +107,10 @@ public sealed class LiveHudSnapshot
     public string ComputeBarRenderKey(long minuteBucket)
     {
         var sb = new StringBuilder(128);
+        if (IsNotionMode)
+        {
+            sb.Append("mode:notion|");
+        }
         sb.Append(CultureInfo.InvariantCulture,
             $"m:{minuteBucket}|t:{EffectiveTitle}|f:{(Floating ? 1 : 0)}|p:{(Paused ? 1 : 0)}|");
         foreach (var w in Workspaces)

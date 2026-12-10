@@ -817,6 +817,260 @@
     return Math.abs(a.x - b.x) <= t && Math.abs(a.y - b.y) <= t && Math.abs(a.width - b.width) <= t && Math.abs(a.height - b.height) <= t;
   }
 
+  // src/userPrefs.ts
+  var VALID_MODS = /* @__PURE__ */ new Set(["ctrl", "control", "alt", "option", "cmd", "command", "shift"]);
+  function sanitizeModList(raw) {
+    if (!Array.isArray(raw) || raw.length === 0) return null;
+    const cleaned = raw.filter((m) => typeof m === "string" && VALID_MODS.has(m));
+    return cleaned.length > 0 ? cleaned : null;
+  }
+  function sanitizeWindowKeybinds(raw) {
+    if (!Array.isArray(raw)) return [];
+    return raw.filter(
+      (kb) => kb && typeof kb.spec === "string" && typeof kb.key === "string" && Array.isArray(kb.mods) && typeof kb.appName === "string"
+    ).map((kb) => ({
+      spec: kb.spec,
+      key: kb.key,
+      mods: [...kb.mods],
+      appName: kb.appName,
+      bundleId: typeof kb.bundleId === "string" ? kb.bundleId : null,
+      title: typeof kb.title === "string" ? kb.title : "",
+      winHash: null,
+      matchClass: Boolean(kb.matchClass)
+    }));
+  }
+  function sanitizeKeyOverrides(raw) {
+    if (!Array.isArray(raw)) return [];
+    return raw.filter(
+      (ov) => ov && (ov.op === "rebind" || ov.op === "add" || ov.op === "remove") && typeof ov.fromSpec === "string" && (ov.op === "remove" || typeof ov.toSpec === "string" && typeof ov.toKey === "string" && Array.isArray(ov.toMods))
+    ).map((ov) => ({
+      op: ov.op,
+      fromSpec: ov.fromSpec,
+      toSpec: typeof ov.toSpec === "string" ? ov.toSpec : void 0,
+      toKey: typeof ov.toKey === "string" ? ov.toKey : void 0,
+      toMods: Array.isArray(ov.toMods) ? [...ov.toMods] : void 0,
+      fromRaw: typeof ov.fromRaw === "string" ? ov.fromRaw : void 0,
+      toRaw: typeof ov.toRaw === "string" ? ov.toRaw : void 0,
+      action: typeof ov.action === "string" ? ov.action : void 0,
+      actionArg: typeof ov.actionArg === "string" ? ov.actionArg : void 0
+    }));
+  }
+  function sanitizeWindowRules(raw) {
+    if (!Array.isArray(raw)) return [];
+    const out = [];
+    for (let i = 0; i < raw.length; i++) {
+      const r = raw[i];
+      if (!r || typeof r !== "object" || !r.match || typeof r.match !== "object" || !r.actions || typeof r.actions !== "object") {
+        continue;
+      }
+      const match = {};
+      if (typeof r.match.class === "string" && r.match.class.trim()) match.class = r.match.class.trim();
+      if (typeof r.match.bundleId === "string" && r.match.bundleId.trim()) match.bundleId = r.match.bundleId.trim();
+      if (typeof r.match.title === "string" && r.match.title.trim()) match.title = r.match.title.trim();
+      if (!match.class && !match.bundleId && !match.title) continue;
+      const actions = {};
+      if (typeof r.actions.tag === "string" && r.actions.tag.trim()) actions.tag = r.actions.tag.trim();
+      if (typeof r.actions.floating === "boolean") actions.floating = r.actions.floating;
+      if (typeof r.actions.pseudotile === "boolean") actions.pseudotile = r.actions.pseudotile;
+      if (r.actions.floatplacement === "center" || r.actions.floatplacement === "none") {
+        actions.floatplacement = r.actions.floatplacement;
+      }
+      if (typeof r.actions.size === "string" && r.actions.size.trim()) actions.size = r.actions.size.trim();
+      if (typeof r.actions.sizeF === "string" && r.actions.sizeF.trim()) actions.sizeF = r.actions.sizeF.trim();
+      if (typeof r.actions.sizeP === "string" && r.actions.sizeP.trim()) actions.sizeP = r.actions.sizeP.trim();
+      if (typeof r.actions.pos === "string" && r.actions.pos.trim()) actions.pos = r.actions.pos.trim();
+      if (typeof r.actions.posF === "string" && r.actions.posF.trim()) actions.posF = r.actions.posF.trim();
+      if (typeof r.actions.posP === "string" && r.actions.posP.trim()) actions.posP = r.actions.posP.trim();
+      if (typeof r.actions.pin === "boolean") actions.pin = r.actions.pin;
+      if (typeof r.actions.scratchpad === "boolean") actions.scratchpad = r.actions.scratchpad;
+      if (typeof r.actions.shade === "boolean") actions.shade = r.actions.shade;
+      if (typeof r.actions.focus === "boolean") actions.focus = r.actions.focus;
+      if (typeof r.actions.switchtag === "boolean") actions.switchtag = r.actions.switchtag;
+      if (typeof r.actions.manage === "boolean") actions.manage = r.actions.manage;
+      if (typeof r.actions.once === "boolean") actions.once = r.actions.once;
+      if (typeof r.actions.keysInactive === "boolean") {
+        actions.keysInactive = r.actions.keysInactive;
+      } else if (Array.isArray(r.actions.keysInactive)) {
+        const cleanedKeys = r.actions.keysInactive.filter(
+          (k) => typeof k === "string" && k.trim().length > 0
+        );
+        if (cleanedKeys.length > 0) actions.keysInactive = cleanedKeys;
+      }
+      if (r.actions.keysPanelEnable === "all" || typeof r.actions.keysPanelEnable === "boolean") {
+        actions.keysPanelEnable = r.actions.keysPanelEnable;
+      } else if (Array.isArray(r.actions.keysPanelEnable)) {
+        const cleanedPanels = r.actions.keysPanelEnable.filter(
+          (k) => typeof k === "string" && k.trim().length > 0
+        );
+        if (cleanedPanels.length > 0) actions.keysPanelEnable = cleanedPanels;
+      }
+      if (Object.keys(actions).length === 0) continue;
+      out.push({
+        id: typeof r.id === "string" && r.id ? r.id : `R_loaded_${i + 1}`,
+        match,
+        actions
+      });
+    }
+    return out;
+  }
+  function sanitizeWorkspaceRules(raw) {
+    if (!Array.isArray(raw)) return [];
+    const validLayouts = /* @__PURE__ */ new Set(["max", "vertical", "horizontal", "grid"]);
+    const validPresets = /* @__PURE__ */ new Set(["full", "half", "third", "middle", "3col"]);
+    const out = [];
+    for (let i = 0; i < raw.length; i++) {
+      const r = raw[i];
+      if (!r || typeof r !== "object" || typeof r.target !== "string" || !r.target.trim() || !r.actions || typeof r.actions !== "object") {
+        continue;
+      }
+      const actions = {};
+      if (typeof r.actions.layout === "string" && validLayouts.has(r.actions.layout)) {
+        actions.layout = r.actions.layout;
+      }
+      if (typeof r.actions.preset === "string" && validPresets.has(r.actions.preset)) {
+        actions.preset = r.actions.preset;
+      }
+      if (typeof r.actions.ratio === "number" && !isNaN(r.actions.ratio)) {
+        actions.ratio = Math.min(90, Math.max(10, Math.round(r.actions.ratio)));
+      }
+      if (typeof r.actions.floating === "boolean") {
+        actions.floating = r.actions.floating;
+      }
+      if (Object.keys(actions).length === 0) continue;
+      out.push({
+        id: typeof r.id === "string" && r.id ? r.id : `WR_loaded_${i + 1}`,
+        target: r.target.trim(),
+        actions
+      });
+    }
+    return out;
+  }
+  function saveUserPrefs() {
+    if (typeof Storage === "undefined") return;
+    const payload = {
+      version: 1,
+      meta: [...KEY_CONFIG.META],
+      altMeta: [...KEY_CONFIG.ALTMETA],
+      windowKeybinds: STATE.windowKeybinds.map((kb) => ({
+        spec: kb.spec,
+        key: kb.key,
+        mods: [...kb.mods],
+        appName: kb.appName,
+        bundleId: kb.bundleId,
+        title: kb.title,
+        winHash: null,
+        matchClass: Boolean(kb.matchClass)
+      })),
+      windowRules: STATE.windowRules.map((r) => ({
+        id: r.id,
+        match: { ...r.match },
+        actions: { ...r.actions }
+      })),
+      workspaceRules: STATE.workspaceRules.map((r) => ({
+        id: r.id,
+        target: r.target,
+        actions: { ...r.actions }
+      })),
+      rulesAutoApply: STATE.rulesAutoApply,
+      keyOverrides: STATE.keyOverrides.map((ov) => ({
+        op: ov.op,
+        fromSpec: ov.fromSpec,
+        toSpec: ov.toSpec,
+        toKey: ov.toKey,
+        toMods: ov.toMods ? [...ov.toMods] : void 0,
+        fromRaw: ov.fromRaw,
+        toRaw: ov.toRaw,
+        action: ov.action,
+        actionArg: ov.actionArg
+      })),
+      hudVisible: STATE.hudVisible,
+      desktopBg: STATE.desktopBg,
+      physicalPads: { ...STATE.savedPhysicalPads },
+      showFrameTabBars: CONFIG.SHOW_FRAME_TAB_BARS,
+      gap: CONFIG.GAP,
+      fakeNotionWM: STATE.fakeNotionWM,
+      commandHistory: STATE.commandHistory.slice(0, 40)
+    };
+    try {
+      Storage.set(STORAGE_USER_PREFS_KEY, payload);
+    } catch (e) {
+    }
+  }
+  function loadUserPrefs() {
+    if (typeof Storage === "undefined") return;
+    try {
+      const stored = Storage.get(STORAGE_USER_PREFS_KEY);
+      if (!stored || typeof stored !== "object") return;
+      const savedMeta = sanitizeModList(stored.meta);
+      const savedAltMeta = sanitizeModList(stored.altMeta);
+      if (savedMeta) {
+        setMetaModifiers(savedMeta, savedAltMeta || void 0);
+      }
+      STATE.windowKeybinds = sanitizeWindowKeybinds(stored.windowKeybinds);
+      STATE.windowRules = sanitizeWindowRules(stored.windowRules);
+      STATE.workspaceRules = sanitizeWorkspaceRules(stored.workspaceRules);
+      if (typeof stored.rulesAutoApply === "boolean") {
+        STATE.rulesAutoApply = stored.rulesAutoApply;
+      }
+      STATE.keyOverrides = sanitizeKeyOverrides(stored.keyOverrides);
+      if (typeof stored.hudVisible === "boolean") {
+        STATE.hudVisible = stored.hudVisible;
+      }
+      if (typeof stored.desktopBg === "boolean") {
+        STATE.desktopBg = stored.desktopBg;
+      }
+      if (stored.physicalPads && typeof stored.physicalPads === "object") {
+        const pads = {};
+        for (const [sid, p] of Object.entries(stored.physicalPads)) {
+          if (!sid || !p || typeof p !== "object") continue;
+          pads[sid] = {
+            top: Math.max(0, Math.min(800, Math.round(Number(p.top) || 0))),
+            right: Math.max(0, Math.min(800, Math.round(Number(p.right) || 0))),
+            bottom: Math.max(0, Math.min(800, Math.round(Number(p.bottom) || 0))),
+            left: Math.max(0, Math.min(800, Math.round(Number(p.left) || 0)))
+          };
+        }
+        STATE.savedPhysicalPads = pads;
+      }
+      if (typeof stored.showFrameTabBars === "boolean") {
+        CONFIG.SHOW_FRAME_TAB_BARS = stored.showFrameTabBars;
+      }
+      if (typeof stored.gap === "number" && !isNaN(stored.gap)) {
+        CONFIG.GAP = Math.min(40, Math.max(0, Math.round(stored.gap)));
+      }
+      if (typeof stored.fakeNotionWM === "boolean") {
+        STATE.fakeNotionWM = stored.fakeNotionWM;
+      }
+      if (Array.isArray(stored.commandHistory)) {
+        STATE.commandHistory = stored.commandHistory.filter((s) => typeof s === "string" && s.trim().length > 0).slice(0, 40);
+      }
+    } catch (e) {
+    }
+  }
+  function resetUserPrefs() {
+    setMetaModifiers(DEFAULT_META, DEFAULT_ALTMETA);
+    STATE.windowKeybinds = [];
+    STATE.windowRules = [];
+    STATE.workspaceRules = [];
+    STATE.rulesAutoApply = true;
+    STATE.ruleAppliedSnapshots = {};
+    STATE.wsRuleAppliedSnapshots = {};
+    STATE.keyOverrides = [];
+    STATE.commandHistory = [];
+    STATE.hudVisible = true;
+    STATE.desktopBg = isLinux();
+    STATE.savedPhysicalPads = {};
+    STATE.fakeNotionWM = false;
+    CONFIG.SHOW_FRAME_TAB_BARS = false;
+    CONFIG.GAP = 4;
+    if (typeof Storage !== "undefined") {
+      try {
+        Storage.remove(STORAGE_USER_PREFS_KEY);
+      } catch (e) {
+      }
+    }
+  }
+
   // src/windows.ts
   var IGNORED_BUNDLE_IDS = /* @__PURE__ */ new Set([
     "org.khirviko.Phoenix",
@@ -1252,887 +1506,6 @@
       STATE.armedEmptyFrame = null;
     }
     return h;
-  }
-
-  // src/hud.ts
-  function formatTreeDiagram(node, activeFrameId, indent) {
-    const pad = indent || "";
-    if (!node) return "";
-    if (node.type === "frame") {
-      const isActive = node.id === activeFrameId;
-      const marker = isActive ? "▶" : " ";
-      const bracketOpen = isActive ? "[" : "(";
-      const bracketClose = isActive ? "]" : ")";
-      const maxBadge = node.maxH && node.maxV ? "⤢" : node.maxH ? "↔" : node.maxV ? "↕" : "";
-      const layoutCode = ":" + (node.layout === "horizontal" ? "H" : node.layout === "max" ? "M" : node.layout === "grid" ? "G" : "V");
-      const frameTag = `${node.id}${layoutCode}${maxBadge}`.padEnd(5, " ");
-      const tabsViewport = formatFixedWidthTabs(node, CONFIG.HUD_VISIBLE_TABS);
-      return `${pad}${marker}${bracketOpen}${frameTag}${bracketClose} ${tabsViewport}`;
-    }
-    const pct = Math.round((node.ratio || 0.5) * 100);
-    const dirLabel = node.dir === "v" ? `⫿ V-Split ${pct}/${100 - pct}` : `⫾ H-Split ${pct}/${100 - pct}`;
-    return [
-      `${pad}${dirLabel}`,
-      formatTreeDiagram(node.first, activeFrameId, pad + " ├─"),
-      formatTreeDiagram(node.second, activeFrameId, pad + " └─")
-    ].join("\n");
-  }
-  function buildAsciiSplitMap(root, activeFrameId, bounds, labelForFrame, cols = 30, rows = 7) {
-    const grid = Array.from({ length: rows }, () => Array(cols).fill(" "));
-    const rects = computeFrameRects(root, bounds, 0);
-    const frames = getLeafFrames(root);
-    const orderedFrames = frames.filter((f) => f.id !== activeFrameId).concat(frames.filter((f) => f.id === activeFrameId));
-    for (const f of orderedFrames) {
-      const baseRect = rects[f.id];
-      if (!baseRect) continue;
-      const isFocused = f.id === activeFrameId;
-      const r = isFocused ? getEffectiveFrameRect(f, baseRect, bounds, 0) : baseRect;
-      const c0 = Math.max(0, Math.min(cols - 1, Math.floor((r.x - bounds.x) / bounds.width * cols)));
-      const c1 = Math.max(
-        c0 + 1,
-        Math.min(cols - 1, Math.round((r.x - bounds.x + r.width) / bounds.width * (cols - 1)))
-      );
-      const r0 = Math.max(0, Math.min(rows - 1, Math.floor((r.y - bounds.y) / bounds.height * rows)));
-      const r1 = Math.max(
-        r0 + 1,
-        Math.min(rows - 1, Math.round((r.y - bounds.y + r.height) / bounds.height * (rows - 1)))
-      );
-      const hChar = isFocused ? "═" : "─";
-      const vChar = isFocused ? "║" : "│";
-      const fillChar = isFocused ? "░" : " ";
-      for (let rr = r0 + 1; rr < r1; rr++) {
-        for (let cc = c0 + 1; cc < c1; cc++) {
-          grid[rr][cc] = fillChar;
-        }
-      }
-      for (let c = c0; c <= c1; c++) {
-        grid[r0][c] = hChar;
-        grid[r1][c] = hChar;
-      }
-      for (let rr = r0; rr <= r1; rr++) {
-        grid[rr][c0] = vChar;
-        grid[rr][c1] = vChar;
-      }
-      grid[r0][c0] = isFocused ? "╔" : "┌";
-      grid[r0][c1] = isFocused ? "╗" : "┐";
-      grid[r1][c0] = isFocused ? "╚" : "└";
-      grid[r1][c1] = isFocused ? "╝" : "┘";
-      const rawLabel = labelForFrame ? labelForFrame(f, isFocused, r) : `${isFocused ? "*" : ""}${f.id}(${f.tabs.length})`;
-      const labelLines = rawLabel.split("\n");
-      const boxInnerH = Math.max(1, r1 - r0 - 1);
-      const linesToDraw = labelLines.slice(0, boxInnerH);
-      const startR = Math.max(r0 + 1, Math.floor((r0 + r1 - linesToDraw.length) / 2) + 1);
-      for (let li = 0; li < linesToDraw.length; li++) {
-        const rowIdx = startR + li;
-        if (rowIdx <= r0 || rowIdx >= r1) continue;
-        const lineText = linesToDraw[li];
-        const maxChars = Math.max(0, c1 - c0 - 1);
-        const clipped = lineText.length > maxChars ? lineText.slice(0, maxChars) : lineText;
-        const startC = Math.max(c0 + 1, Math.floor((c0 + c1 - clipped.length) / 2) + 1);
-        for (let i = 0; i < clipped.length && startC + i < c1; i++) {
-          grid[rowIdx][startC + i] = clipped[i];
-        }
-      }
-    }
-    return grid.map((row) => row.join("")).join("\n");
-  }
-  function computeHudOrigin(modalFrame, screen) {
-    const vf = screen.visibleFrame();
-    const margin = 10;
-    switch (CONFIG.HUD_CORNER) {
-      case "bottom-right":
-        return {
-          x: Math.round(vf.x + vf.width - modalFrame.width - margin),
-          y: Math.round(vf.y + margin)
-        };
-      case "bottom-left":
-        return {
-          x: Math.round(vf.x + margin),
-          y: Math.round(vf.y + margin)
-        };
-      case "top-left":
-        return {
-          x: Math.round(vf.x + margin),
-          y: Math.round(vf.y + vf.height - modalFrame.height - margin)
-        };
-      case "top-right":
-      default:
-        return {
-          x: Math.round(vf.x + vf.width - modalFrame.width - margin),
-          y: Math.round(vf.y + vf.height - modalFrame.height - margin)
-        };
-    }
-  }
-  var lastLiveHudJson = "";
-  var macHudSendTimer = null;
-  var pendingMacHudJson = null;
-  var macDesktopBgBinPath = null;
-  var macDesktopBgResolving = false;
-  function resolveMacDesktopBgBin(onResolved) {
-    if (macDesktopBgBinPath) {
-      if (onResolved) onResolved(macDesktopBgBinPath);
-      return;
-    }
-    if (macDesktopBgResolving) return;
-    macDesktopBgResolving = true;
-    try {
-      runShell(
-        'for BIN in "$HOME/.local/bin/phoenix-hlwm-bg" /opt/homebrew/bin/phoenix-hlwm-bg /usr/local/bin/phoenix-hlwm-bg; do   if [ -x "$BIN" ]; then printf "%s" "$BIN"; exit 0; fi; done; command -v phoenix-hlwm-bg 2>/dev/null || true',
-        (task) => {
-          macDesktopBgResolving = false;
-          const found = (task.output || "").trim();
-          if (found) {
-            macDesktopBgBinPath = found;
-            if (onResolved) onResolved(found);
-          }
-        }
-      );
-    } catch (e) {
-      macDesktopBgResolving = false;
-    }
-  }
-  function sendMacLiveHudOverSocket(jsonPayload) {
-    const sendNow = (bin) => {
-      try {
-        Task.run(bin, ["--send", jsonPayload]);
-      } catch (e) {
-      }
-    };
-    if (macDesktopBgBinPath) {
-      sendNow(macDesktopBgBinPath);
-    } else {
-      resolveMacDesktopBgBin(sendNow);
-    }
-  }
-  function cancelPendingMacHudSend() {
-    if (macHudSendTimer !== null) {
-      try {
-        Timer.off(macHudSendTimer);
-      } catch (e) {
-      }
-      macHudSendTimer = null;
-    }
-    pendingMacHudJson = null;
-  }
-  function syncMacDesktopBgDaemon(enabled) {
-    if (isNonMac()) return;
-    if (typeof Phoenix !== "undefined" && typeof Phoenix.publishHud === "function") return;
-    if (enabled) {
-      const startDaemon = (bin) => {
-        try {
-          runShell(
-            `PIDFILE=/tmp/phoenix-hlwm-bg.pid; if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null; then exit 0; fi; nohup "${bin}" >/dev/null 2>&1 &`,
-            () => {
-              if (STATE.desktopBg && lastLiveHudJson) {
-                Timer.after(0.15, () => {
-                  if (STATE.desktopBg && lastLiveHudJson) {
-                    sendMacLiveHudOverSocket(lastLiveHudJson);
-                  }
-                });
-              }
-            }
-          );
-        } catch (e) {
-        }
-      };
-      resolveMacDesktopBgBin(startDaemon);
-    } else {
-      lastLiveHudJson = "";
-      cancelPendingMacHudSend();
-      if (macDesktopBgBinPath) {
-        sendMacLiveHudOverSocket("null");
-      }
-      try {
-        runShell(
-          'PIDFILE=/tmp/phoenix-hlwm-bg.pid; if [ -f "$PIDFILE" ]; then   PID=$(cat "$PIDFILE" 2>/dev/null);   if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then kill -TERM "$PID" 2>/dev/null || true; fi; fi'
-        );
-      } catch (e) {
-      }
-    }
-  }
-  function publishLiveHudSnapshot(scr, ss) {
-    const hasNativePublish = typeof Phoenix !== "undefined" && typeof Phoenix.publishHud === "function";
-    const useMacSocket = !hasNativePublish && !isNonMac();
-    if (!hasNativePublish && !useMacSocket) return;
-    if (!STATE.desktopBg) {
-      if (lastLiveHudJson !== "" || macHudSendTimer !== null) {
-        lastLiveHudJson = "";
-        if (hasNativePublish) {
-          try {
-            Phoenix.publishHud(null);
-          } catch (e) {
-          }
-        } else if (useMacSocket) {
-          cancelPendingMacHudSend();
-          if (macDesktopBgBinPath) {
-            sendMacLiveHudOverSocket("null");
-          }
-        }
-      }
-      return;
-    }
-    if (!scr || !ss) return;
-    try {
-      const ws = getActiveWorkspace(ss);
-      if (!ws) return;
-      const svf = scr.flippedVisibleFrame();
-      if (!svf || svf.width <= 0 || svf.height <= 0) return;
-      const bounds = getEffectivePhysicalBounds(ss, svf);
-      if (!bounds || bounds.width <= 0 || bounds.height <= 0) return;
-      const gap = Math.max(0, Number(CONFIG.GAP) || 0);
-      const rects = computeFrameRects(ws.root, bounds, gap);
-      const leafFrames = getLeafFrames(ws.root);
-      let activeTitle = "";
-      const frames = leafFrames.map((f) => {
-        const base = rects[f.id] || bounds;
-        const isFocused = f.id === ws.activeFrameId;
-        const r = isFocused ? getEffectiveFrameRect(f, base, bounds, gap) : base;
-        const activeHash = f.tabs[f.activeTab];
-        const title = activeHash ? getWindowShortName(activeHash) : "";
-        if (isFocused && title) activeTitle = title;
-        return {
-          id: f.id,
-          x: Math.max(0, Math.min(1, (r.x - svf.x) / svf.width)),
-          y: Math.max(0, Math.min(1, (r.y - svf.y) / svf.height)),
-          w: Math.max(0, Math.min(1, r.width / svf.width)),
-          h: Math.max(0, Math.min(1, r.height / svf.height)),
-          active: isFocused,
-          layout: f.layout || "vertical",
-          count: f.tabs.length,
-          title
-        };
-      });
-      const visibleWsIndices = /* @__PURE__ */ new Set();
-      for (const vm of ss.virtualMonitors) {
-        if (isVirtualMonitorActiveForCurrentWs(vm, ss)) {
-          visibleWsIndices.add(vm.wsIndex);
-        }
-      }
-      const workspaces = ss.workspaces.map((w) => {
-        const count = getLeafFrames(w.root).reduce((acc, f) => acc + f.tabs.length, 0);
-        const active = w.index === ss.activeWsIndex;
-        return {
-          index: w.index,
-          name: w.name,
-          count,
-          active,
-          visible: !active && visibleWsIndices.has(w.index)
-        };
-      });
-      const statusParts = [];
-      if (STATE.lastNavLabel) statusParts.push(STATE.lastNavLabel);
-      if (STATE.lastActionLabel) statusParts.push(STATE.lastActionLabel);
-      const payload = {
-        screen: scr.identifier(),
-        activeWsIndex: ss.activeWsIndex,
-        activeWsName: ws.name,
-        activeTitle,
-        gap,
-        pad: ss.physicalPad || { top: 0, right: 0, bottom: 0, left: 0 },
-        floating: Boolean(ws.floating),
-        paused: Boolean(STATE.wmPaused),
-        workspaces,
-        frames,
-        status: statusParts.join(" | ")
-      };
-      const serialized = JSON.stringify(payload);
-      if (serialized !== lastLiveHudJson) {
-        lastLiveHudJson = serialized;
-        if (hasNativePublish) {
-          Phoenix.publishHud(payload);
-        } else if (useMacSocket) {
-          pendingMacHudJson = serialized;
-          if (macHudSendTimer !== null) {
-            try {
-              Timer.off(macHudSendTimer);
-            } catch (e) {
-            }
-          }
-          macHudSendTimer = Timer.after(0.025, () => {
-            macHudSendTimer = null;
-            if (!STATE.desktopBg) return;
-            const toSend = pendingMacHudJson;
-            pendingMacHudJson = null;
-            if (toSend) {
-              sendMacLiveHudOverSocket(toSend);
-            }
-          });
-        }
-      }
-    } catch (e) {
-    }
-  }
-  function renderPersistentHUD(screen) {
-    const scr = screen || currentScreen();
-    if (!scr) return;
-    const ss = getScreenState(scr);
-    if (ss) {
-      publishLiveHudSnapshot(scr, ss);
-    }
-    if (!STATE.hudVisible) {
-      if (STATE.hudModal && STATE.hudShown) {
-        STATE.hudModal.origin = OFFSCREEN_ORIGIN;
-      }
-      return;
-    }
-    if (!ss) return;
-    const physWs = ss.workspaces[ss.activeWsIndex] || ss.workspaces[0];
-    const focusedVm = getFocusedVirtualMonitor(ss);
-    const ws = getActiveWorkspace(ss);
-    const sp = ss.scratchpad;
-    const svf = scr.flippedVisibleFrame();
-    const modeBadges = [];
-    if (STATE.wmPaused) modeBadges.push(`⏸ PAUSED(${META_SYM}F12)`);
-    if (STATE.hotkeysPassthrough) modeBadges.push(`⌨ PASSTHRU(${ALTMETA_SYM}F12)`);
-    if (STATE.resizeMode) modeBadges.push("⇄ RESIZE");
-    if (STATE.monitorLayoutMode) modeBadges.push("◫ MONITOR-MODE");
-    if (ws.floating) modeBadges.push("☁ FLOAT-WS");
-    if (sp.visible && sp.focused ? sp.zoomed : ws.zoomed) modeBadges.push("⤢ ZOOM");
-    if (sp.visible) modeBadges.push(sp.focused ? "▣ SCRATCH*" : "▢ SCRATCH");
-    if (focusedVm && (!sp.visible || !sp.focused)) {
-      const pin = focusedVm.pinned ? "📌" : "";
-      const tagBind = focusedVm.boundWsIndex !== void 0 && focusedVm.boundWsIndex !== null ? `@W${focusedVm.boundWsIndex + 1}` : "";
-      modeBadges.push(`▣ ${pin}${focusedVm.name}${tagBind}`);
-    }
-    if (STATE.tagged.size > 0) modeBadges.push(`🏷 ${STATE.tagged.size}`);
-    if (STATE.shaded.size > 0) modeBadges.push(`▬ ${STATE.shaded.size}`);
-    if (STATE.pseudotiled.size > 0) modeBadges.push(`◰ ${STATE.pseudotiled.size}`);
-    if (STATE.floating.size > 0) modeBadges.push(`⧉ ${STATE.floating.size}`);
-    const wsMinimizedCount = STATE.minimized.filter(
-      (m) => m.screenId === ss.screenId && (sp.visible && sp.focused ? m.isScratchpad : !m.isScratchpad && m.wsIndex === ws.index)
-    ).length;
-    if (wsMinimizedCount > 0) modeBadges.push(`⊟ ${wsMinimizedCount}`);
-    if (STATE.fullScreenSpaces.size > 0) {
-      try {
-        const curSpace = scr.currentSpace();
-        if (curSpace && curSpace.isFullScreen()) {
-          const fsEntry = STATE.fullScreenSpaces.get(Number(curSpace.hash()));
-          modeBadges.push(`⛶ FS${fsEntry && fsEntry.appName ? ":" + fsEntry.appName.slice(0, 12) : ""}`);
-        }
-      } catch (e) {
-      }
-    }
-    const wmTitle = STATE.fakeNotionWM ? "herbstluftwm (fakeNotion)" : "herbstluftwm";
-    const activeWsLabel = focusedVm && (!sp.visible || !sp.focused) ? `${focusedVm.name}:${ws.name}` : physWs.name;
-    const header = `${wmTitle} │ ${activeWsLabel}/${ss.workspaces.length}${modeBadges.length ? " │ " + modeBadges.join(" ") : ""}`;
-    const activeTreeRoot = sp.visible && sp.focused ? sp.root : ws.root;
-    const activeId = sp.visible && sp.focused ? sp.activeFrameId : ws.activeFrameId;
-    const activeMonitorNodeId = focusedVm ? focusedVm.id : "physical";
-    const asciiMap = STATE.monitorLayoutMode && ss.monitorTree ? buildAsciiSplitMap(ss.monitorTree, activeMonitorNodeId, svf, (f, isFocused) => {
-      const prefix = isFocused ? "*" : "";
-      if (f.id === "physical") return `${prefix}Phys`;
-      const vm = ss.virtualMonitors.find((v) => v.id === f.id);
-      return `${prefix}${vm ? vm.name.slice(0, 7) : f.id}`;
-    }) : buildAsciiSplitMap(activeTreeRoot, activeId, svf);
-    const isPhysicalFocused = (!sp.visible || !sp.focused) && !focusedVm;
-    const wsDiagram = formatTreeDiagram(
-      physWs.root,
-      isPhysicalFocused ? physWs.activeFrameId : null,
-      ""
-    );
-    const lines = [header];
-    if (STATE.restoreProgress) {
-      const p = STATE.restoreProgress;
-      const verb = p.action === "opening" ? "opening…" : "restoring";
-      lines.push(
-        `⟳ [${p.current}/${p.total}] [${p.wsLabel}:${p.appLabel}] ${verb} (✓${p.restored} ↗${p.opened}${p.skipped ? ` ⊘${p.skipped}` : ""})`
-      );
-    }
-    lines.push(asciiMap, "─── Desktop Splits (< >) ───", wsDiagram);
-    if (ss.virtualMonitors.length > 0) {
-      lines.push("─── Virtual Monitors ───");
-      for (const vm of ss.virtualMonitors) {
-        const vmWs = ss.workspaces[vm.wsIndex];
-        const vmWsLabel = vmWs ? vmWs.name : `WS ${vm.wsIndex + 1}`;
-        const pin = vm.pinned ? "📌" : "";
-        const tagBind = vm.boundWsIndex !== void 0 && vm.boundWsIndex !== null ? ` @WS${vm.boundWsIndex + 1}` : "";
-        const kbStr = vm.keybinds && vm.keybinds.length > 0 ? ` ⌨ ${vm.keybinds.map((k) => `${k.action}:${k.spec}`).join(", ")}` : "";
-        const isActiveHere = isVirtualMonitorActiveForCurrentWs(vm, ss);
-        const isVmFocused = Boolean(focusedVm && focusedVm.id === vm.id && (!sp.visible || !sp.focused));
-        if (!vm.visible) {
-          lines.push(` ▫ ${pin}${vm.name}${tagBind} (${vmWsLabel}) [hidden]${kbStr}`);
-        } else if (!isActiveHere) {
-          lines.push(` ▫ ${pin}${vm.name}${tagBind} (${vmWsLabel}) [bound]${kbStr}`);
-        } else {
-          lines.push(`${isVmFocused ? "▶" : " "}▣ ${pin}${vm.name}${tagBind} (${vmWsLabel})${kbStr}`);
-          if (vmWs) {
-            lines.push(formatTreeDiagram(vmWs.root, isVmFocused ? vmWs.activeFrameId : null, "  "));
-          }
-        }
-      }
-    }
-    if (sp.visible) {
-      const spFloatBadge = sp.floating ? " ☁ FLOAT" : "";
-      lines.push(`─── Scratchpad Splits${spFloatBadge} ───`);
-      lines.push(formatTreeDiagram(sp.root, sp.focused ? sp.activeFrameId : null, ""));
-    }
-    if (STATE.lastNavLabel || STATE.lastActionLabel) {
-      const parts = [];
-      if (STATE.lastNavLabel) parts.push(STATE.lastNavLabel);
-      if (STATE.lastActionLabel) parts.push(STATE.lastActionLabel);
-      lines.push(parts.join(" | "));
-    }
-    const text = lines.join("\n");
-    if (!STATE.hudModal) {
-      const m = new Modal();
-      m.appearance = "dark";
-      m.font = CONFIG.HUD_FONT;
-      m.weight = CONFIG.HUD_WEIGHT;
-      m.duration = 0;
-      m.animationDuration = 0;
-      m.hasShadow = true;
-      m.textAlignment = "left";
-      STATE.hudModal = m;
-      STATE.hudShown = false;
-    }
-    STATE.hudModal.text = text;
-    const mf = STATE.hudModal.frame();
-    STATE.hudModal.origin = computeHudOrigin(mf, scr);
-    if (!STATE.hudShown) {
-      STATE.hudModal.show();
-      STATE.hudShown = true;
-    }
-  }
-  function getPooledFrameBarModal(index) {
-    while (STATE.frameBarPool.length <= index) {
-      const m = new Modal();
-      m.appearance = "dark";
-      m.font = CONFIG.HUD_FONT;
-      m.weight = 10;
-      m.duration = 0;
-      m.animationDuration = 0;
-      m.hasShadow = false;
-      m.textAlignment = "left";
-      m.text = " ";
-      m.origin = OFFSCREEN_ORIGIN;
-      m.show();
-      STATE.frameBarPool.push(m);
-    }
-    return STATE.frameBarPool[index];
-  }
-  function hideAllPooledFrameBars(fromIndex) {
-    const start = fromIndex || 0;
-    for (let i = start; i < STATE.frameBarPool.length; i++) {
-      try {
-        STATE.frameBarPool[i].origin = OFFSCREEN_ORIGIN;
-      } catch (e) {
-      }
-    }
-  }
-  function renderFrameTabBars(screen) {
-    if (!CONFIG.SHOW_FRAME_TAB_BARS) {
-      hideAllPooledFrameBars(0);
-      return;
-    }
-    const scr = screen || currentScreen();
-    const ss = getScreenState(scr);
-    if (!scr || !ss) return;
-    const svf = scr.flippedVisibleFrame();
-    const primaryScreen = Screen.all()[0] || scr;
-    const primaryH = primaryScreen.frame().height;
-    const focusedVm = getFocusedVirtualMonitor(ss);
-    const sp = ss.scratchpad;
-    const spFocused = Boolean(sp.visible && sp.focused);
-    let slotIdx = 0;
-    const placeBar = (text, rect, isActive) => {
-      const bar = getPooledFrameBarModal(slotIdx++);
-      if (isNonMac()) {
-        bar.appearance = isActive ? "hlwm-tab-active" : "hlwm-tab-normal";
-      }
-      bar.text = text;
-      const bf = bar.frame();
-      const unflippedY = primaryH - rect.y - bf.height - 2;
-      bar.origin = {
-        x: Math.round(rect.x + 4),
-        y: Math.round(unflippedY)
-      };
-    };
-    const renderTreeBars = (root, activeFrameId, bounds, isContainerFocused, isZoomed) => {
-      if (isZoomed) {
-        const activeFrame = findFrameById(root, activeFrameId);
-        if (activeFrame && activeFrame.tabs.length > 0) {
-          const gap = CONFIG.GAP;
-          const zoomRect = {
-            x: Math.round(bounds.x + gap),
-            y: Math.round(bounds.y + gap),
-            width: Math.max(200, Math.round(bounds.width - gap * 2)),
-            height: Math.max(140, Math.round(bounds.height - gap * 2))
-          };
-          const tabsViewport = formatFixedWidthTabs(activeFrame, CONFIG.BAR_VISIBLE_TABS);
-          placeBar(
-            `${isContainerFocused ? "▶▓" : " ░"} ⤢ ${activeFrame.id} │ ${tabsViewport}`,
-            zoomRect,
-            isContainerFocused
-          );
-          return;
-        }
-      }
-      const rects = computeFrameRects(root, bounds, CONFIG.GAP);
-      const frames = getLeafFrames(root);
-      for (const f of frames) {
-        const baseRect = rects[f.id];
-        if (!baseRect) continue;
-        const isFocusedFrame = isContainerFocused && f.id === activeFrameId;
-        const effRect = isFocusedFrame ? getEffectiveFrameRect(f, baseRect, bounds, CONFIG.GAP) : baseRect;
-        const effectiveAlgo = f.layout || "vertical";
-        const isMultiTiled = f.tabs.length > 1 && effectiveAlgo !== "max";
-        if (isMultiTiled) {
-          for (let i = 0; i < f.tabs.length; i++) {
-            const h = f.tabs[i];
-            const meta = STATE.windows[h];
-            if (!meta || !meta.win || STATE.parked.has(h)) continue;
-            let winRect = meta.lastAppliedRect ? meta.lastAppliedRect : null;
-            if (!winRect) {
-              try {
-                winRect = meta.win.frame();
-              } catch (e) {
-              }
-            }
-            if (!winRect || winRect.width < 80 || winRect.height < 40) continue;
-            const isWinFocused = isFocusedFrame && i === f.activeTab;
-            const pinBadge = STATE.pseudotiled.has(h) ? "◰" : "";
-            const tagBadge = STATE.tagged.has(h) ? "+" : "";
-            const name = getWindowShortName(h).slice(0, CONFIG.TAB_NAME_WIDTH || 14);
-            placeBar(
-              `${isWinFocused ? "▶▓" : " ░"} ${f.id} │ ${i + 1}:${tagBadge}${pinBadge}${name}`,
-              winRect,
-              isWinFocused
-            );
-          }
-        } else {
-          let r = effRect;
-          const activeHash = f.tabs.length > 0 ? f.tabs[Math.min(f.activeTab, f.tabs.length - 1)] : null;
-          if (activeHash !== null && STATE.pseudotiled.has(activeHash)) {
-            const meta = STATE.windows[activeHash];
-            let pseudoRect = meta && meta.lastAppliedRect ? meta.lastAppliedRect : null;
-            if (!pseudoRect && meta && meta.win) {
-              try {
-                pseudoRect = meta.win.frame();
-              } catch (e) {
-              }
-            }
-            if (pseudoRect && pseudoRect.width >= 100 && pseudoRect.height >= 60) {
-              r = pseudoRect;
-            }
-          }
-          const tabsViewport = formatFixedWidthTabs(f, CONFIG.BAR_VISIBLE_TABS);
-          placeBar(`${isFocusedFrame ? "▶▓" : " ░"} ${f.id} │ ${tabsViewport}`, r, isFocusedFrame);
-        }
-      }
-    };
-    const physWs = ss.workspaces[ss.activeWsIndex];
-    if (physWs && !physWs.floating) {
-      const physBounds = getEffectivePhysicalBounds(ss, svf);
-      renderTreeBars(physWs.root, physWs.activeFrameId, physBounds, !focusedVm && !spFocused, physWs.zoomed);
-    }
-    for (const vm of ss.virtualMonitors) {
-      if (!isVirtualMonitorActiveForCurrentWs(vm, ss)) continue;
-      const vmWs = ss.workspaces[vm.wsIndex];
-      if (!vmWs || vmWs.floating) continue;
-      const isVmFocused = Boolean(focusedVm && focusedVm.id === vm.id && !spFocused);
-      renderTreeBars(
-        vmWs.root,
-        vmWs.activeFrameId,
-        getEffectiveVmBounds(ss, vm, svf),
-        isVmFocused,
-        vmWs.zoomed
-      );
-    }
-    if (sp.visible && !sp.floating) {
-      renderTreeBars(sp.root, sp.activeFrameId, boxToRect(svf, sp.box), spFocused, sp.zoomed);
-    }
-    hideAllPooledFrameBars(slotIdx);
-  }
-  function notifyToast(msg, durationSec) {
-    const scr = currentScreen();
-    if (!scr) return;
-    if (STATE.toastTimer) {
-      Timer.off(STATE.toastTimer);
-      STATE.toastTimer = null;
-    }
-    if (!STATE.toastModal) {
-      const m = new Modal();
-      m.appearance = "dark";
-      m.font = CONFIG.HUD_FONT;
-      m.weight = 13;
-      m.duration = 0;
-      m.animationDuration = 0;
-      m.hasShadow = true;
-      m.textAlignment = "left";
-      STATE.toastModal = m;
-      STATE.toastShown = false;
-    }
-    STATE.toastModal.text = msg;
-    const mf = STATE.toastModal.frame();
-    const vf = scr.visibleFrame();
-    STATE.toastModal.origin = {
-      x: Math.round(vf.x + (vf.width - mf.width) / 2),
-      y: Math.round(vf.y + (vf.height - mf.height) / 2)
-    };
-    if (!STATE.toastShown) {
-      STATE.toastModal.show();
-      STATE.toastShown = true;
-    }
-    STATE.toastTimer = Timer.after(durationSec || 1.3, () => {
-      if (STATE.toastModal) {
-        STATE.toastModal.origin = OFFSCREEN_ORIGIN;
-      }
-      STATE.toastTimer = null;
-    });
-  }
-
-  // src/userPrefs.ts
-  var VALID_MODS = /* @__PURE__ */ new Set(["ctrl", "control", "alt", "option", "cmd", "command", "shift"]);
-  function sanitizeModList(raw) {
-    if (!Array.isArray(raw) || raw.length === 0) return null;
-    const cleaned = raw.filter((m) => typeof m === "string" && VALID_MODS.has(m));
-    return cleaned.length > 0 ? cleaned : null;
-  }
-  function sanitizeWindowKeybinds(raw) {
-    if (!Array.isArray(raw)) return [];
-    return raw.filter(
-      (kb) => kb && typeof kb.spec === "string" && typeof kb.key === "string" && Array.isArray(kb.mods) && typeof kb.appName === "string"
-    ).map((kb) => ({
-      spec: kb.spec,
-      key: kb.key,
-      mods: [...kb.mods],
-      appName: kb.appName,
-      bundleId: typeof kb.bundleId === "string" ? kb.bundleId : null,
-      title: typeof kb.title === "string" ? kb.title : "",
-      winHash: null,
-      matchClass: Boolean(kb.matchClass)
-    }));
-  }
-  function sanitizeKeyOverrides(raw) {
-    if (!Array.isArray(raw)) return [];
-    return raw.filter(
-      (ov) => ov && (ov.op === "rebind" || ov.op === "add" || ov.op === "remove") && typeof ov.fromSpec === "string" && (ov.op === "remove" || typeof ov.toSpec === "string" && typeof ov.toKey === "string" && Array.isArray(ov.toMods))
-    ).map((ov) => ({
-      op: ov.op,
-      fromSpec: ov.fromSpec,
-      toSpec: typeof ov.toSpec === "string" ? ov.toSpec : void 0,
-      toKey: typeof ov.toKey === "string" ? ov.toKey : void 0,
-      toMods: Array.isArray(ov.toMods) ? [...ov.toMods] : void 0,
-      fromRaw: typeof ov.fromRaw === "string" ? ov.fromRaw : void 0,
-      toRaw: typeof ov.toRaw === "string" ? ov.toRaw : void 0,
-      action: typeof ov.action === "string" ? ov.action : void 0,
-      actionArg: typeof ov.actionArg === "string" ? ov.actionArg : void 0
-    }));
-  }
-  function sanitizeWindowRules(raw) {
-    if (!Array.isArray(raw)) return [];
-    const out = [];
-    for (let i = 0; i < raw.length; i++) {
-      const r = raw[i];
-      if (!r || typeof r !== "object" || !r.match || typeof r.match !== "object" || !r.actions || typeof r.actions !== "object") {
-        continue;
-      }
-      const match = {};
-      if (typeof r.match.class === "string" && r.match.class.trim()) match.class = r.match.class.trim();
-      if (typeof r.match.bundleId === "string" && r.match.bundleId.trim()) match.bundleId = r.match.bundleId.trim();
-      if (typeof r.match.title === "string" && r.match.title.trim()) match.title = r.match.title.trim();
-      if (!match.class && !match.bundleId && !match.title) continue;
-      const actions = {};
-      if (typeof r.actions.tag === "string" && r.actions.tag.trim()) actions.tag = r.actions.tag.trim();
-      if (typeof r.actions.floating === "boolean") actions.floating = r.actions.floating;
-      if (typeof r.actions.pseudotile === "boolean") actions.pseudotile = r.actions.pseudotile;
-      if (r.actions.floatplacement === "center" || r.actions.floatplacement === "none") {
-        actions.floatplacement = r.actions.floatplacement;
-      }
-      if (typeof r.actions.size === "string" && r.actions.size.trim()) actions.size = r.actions.size.trim();
-      if (typeof r.actions.sizeF === "string" && r.actions.sizeF.trim()) actions.sizeF = r.actions.sizeF.trim();
-      if (typeof r.actions.sizeP === "string" && r.actions.sizeP.trim()) actions.sizeP = r.actions.sizeP.trim();
-      if (typeof r.actions.pos === "string" && r.actions.pos.trim()) actions.pos = r.actions.pos.trim();
-      if (typeof r.actions.posF === "string" && r.actions.posF.trim()) actions.posF = r.actions.posF.trim();
-      if (typeof r.actions.posP === "string" && r.actions.posP.trim()) actions.posP = r.actions.posP.trim();
-      if (typeof r.actions.pin === "boolean") actions.pin = r.actions.pin;
-      if (typeof r.actions.scratchpad === "boolean") actions.scratchpad = r.actions.scratchpad;
-      if (typeof r.actions.shade === "boolean") actions.shade = r.actions.shade;
-      if (typeof r.actions.focus === "boolean") actions.focus = r.actions.focus;
-      if (typeof r.actions.switchtag === "boolean") actions.switchtag = r.actions.switchtag;
-      if (typeof r.actions.manage === "boolean") actions.manage = r.actions.manage;
-      if (typeof r.actions.once === "boolean") actions.once = r.actions.once;
-      if (typeof r.actions.keysInactive === "boolean") {
-        actions.keysInactive = r.actions.keysInactive;
-      } else if (Array.isArray(r.actions.keysInactive)) {
-        const cleanedKeys = r.actions.keysInactive.filter(
-          (k) => typeof k === "string" && k.trim().length > 0
-        );
-        if (cleanedKeys.length > 0) actions.keysInactive = cleanedKeys;
-      }
-      if (r.actions.keysPanelEnable === "all" || typeof r.actions.keysPanelEnable === "boolean") {
-        actions.keysPanelEnable = r.actions.keysPanelEnable;
-      } else if (Array.isArray(r.actions.keysPanelEnable)) {
-        const cleanedPanels = r.actions.keysPanelEnable.filter(
-          (k) => typeof k === "string" && k.trim().length > 0
-        );
-        if (cleanedPanels.length > 0) actions.keysPanelEnable = cleanedPanels;
-      }
-      if (Object.keys(actions).length === 0) continue;
-      out.push({
-        id: typeof r.id === "string" && r.id ? r.id : `R_loaded_${i + 1}`,
-        match,
-        actions
-      });
-    }
-    return out;
-  }
-  function sanitizeWorkspaceRules(raw) {
-    if (!Array.isArray(raw)) return [];
-    const validLayouts = /* @__PURE__ */ new Set(["max", "vertical", "horizontal", "grid"]);
-    const validPresets = /* @__PURE__ */ new Set(["full", "half", "third", "middle", "3col"]);
-    const out = [];
-    for (let i = 0; i < raw.length; i++) {
-      const r = raw[i];
-      if (!r || typeof r !== "object" || typeof r.target !== "string" || !r.target.trim() || !r.actions || typeof r.actions !== "object") {
-        continue;
-      }
-      const actions = {};
-      if (typeof r.actions.layout === "string" && validLayouts.has(r.actions.layout)) {
-        actions.layout = r.actions.layout;
-      }
-      if (typeof r.actions.preset === "string" && validPresets.has(r.actions.preset)) {
-        actions.preset = r.actions.preset;
-      }
-      if (typeof r.actions.ratio === "number" && !isNaN(r.actions.ratio)) {
-        actions.ratio = Math.min(90, Math.max(10, Math.round(r.actions.ratio)));
-      }
-      if (typeof r.actions.floating === "boolean") {
-        actions.floating = r.actions.floating;
-      }
-      if (Object.keys(actions).length === 0) continue;
-      out.push({
-        id: typeof r.id === "string" && r.id ? r.id : `WR_loaded_${i + 1}`,
-        target: r.target.trim(),
-        actions
-      });
-    }
-    return out;
-  }
-  function saveUserPrefs() {
-    if (typeof Storage === "undefined") return;
-    const payload = {
-      version: 1,
-      meta: [...KEY_CONFIG.META],
-      altMeta: [...KEY_CONFIG.ALTMETA],
-      windowKeybinds: STATE.windowKeybinds.map((kb) => ({
-        spec: kb.spec,
-        key: kb.key,
-        mods: [...kb.mods],
-        appName: kb.appName,
-        bundleId: kb.bundleId,
-        title: kb.title,
-        winHash: null,
-        matchClass: Boolean(kb.matchClass)
-      })),
-      windowRules: STATE.windowRules.map((r) => ({
-        id: r.id,
-        match: { ...r.match },
-        actions: { ...r.actions }
-      })),
-      workspaceRules: STATE.workspaceRules.map((r) => ({
-        id: r.id,
-        target: r.target,
-        actions: { ...r.actions }
-      })),
-      rulesAutoApply: STATE.rulesAutoApply,
-      keyOverrides: STATE.keyOverrides.map((ov) => ({
-        op: ov.op,
-        fromSpec: ov.fromSpec,
-        toSpec: ov.toSpec,
-        toKey: ov.toKey,
-        toMods: ov.toMods ? [...ov.toMods] : void 0,
-        fromRaw: ov.fromRaw,
-        toRaw: ov.toRaw,
-        action: ov.action,
-        actionArg: ov.actionArg
-      })),
-      hudVisible: STATE.hudVisible,
-      desktopBg: STATE.desktopBg,
-      physicalPads: { ...STATE.savedPhysicalPads },
-      showFrameTabBars: CONFIG.SHOW_FRAME_TAB_BARS,
-      gap: CONFIG.GAP,
-      fakeNotionWM: STATE.fakeNotionWM,
-      commandHistory: STATE.commandHistory.slice(0, 40)
-    };
-    try {
-      Storage.set(STORAGE_USER_PREFS_KEY, payload);
-    } catch (e) {
-    }
-  }
-  function loadUserPrefs() {
-    if (typeof Storage === "undefined") return;
-    try {
-      const stored = Storage.get(STORAGE_USER_PREFS_KEY);
-      if (!stored || typeof stored !== "object") return;
-      const savedMeta = sanitizeModList(stored.meta);
-      const savedAltMeta = sanitizeModList(stored.altMeta);
-      if (savedMeta) {
-        setMetaModifiers(savedMeta, savedAltMeta || void 0);
-      }
-      STATE.windowKeybinds = sanitizeWindowKeybinds(stored.windowKeybinds);
-      STATE.windowRules = sanitizeWindowRules(stored.windowRules);
-      STATE.workspaceRules = sanitizeWorkspaceRules(stored.workspaceRules);
-      if (typeof stored.rulesAutoApply === "boolean") {
-        STATE.rulesAutoApply = stored.rulesAutoApply;
-      }
-      STATE.keyOverrides = sanitizeKeyOverrides(stored.keyOverrides);
-      if (typeof stored.hudVisible === "boolean") {
-        STATE.hudVisible = stored.hudVisible;
-      }
-      if (typeof stored.desktopBg === "boolean") {
-        STATE.desktopBg = stored.desktopBg;
-      }
-      if (stored.physicalPads && typeof stored.physicalPads === "object") {
-        const pads = {};
-        for (const [sid, p] of Object.entries(stored.physicalPads)) {
-          if (!sid || !p || typeof p !== "object") continue;
-          pads[sid] = {
-            top: Math.max(0, Math.min(800, Math.round(Number(p.top) || 0))),
-            right: Math.max(0, Math.min(800, Math.round(Number(p.right) || 0))),
-            bottom: Math.max(0, Math.min(800, Math.round(Number(p.bottom) || 0))),
-            left: Math.max(0, Math.min(800, Math.round(Number(p.left) || 0)))
-          };
-        }
-        STATE.savedPhysicalPads = pads;
-      }
-      if (typeof stored.showFrameTabBars === "boolean") {
-        CONFIG.SHOW_FRAME_TAB_BARS = stored.showFrameTabBars;
-      }
-      if (typeof stored.gap === "number" && !isNaN(stored.gap)) {
-        CONFIG.GAP = Math.min(40, Math.max(0, Math.round(stored.gap)));
-      }
-      if (typeof stored.fakeNotionWM === "boolean") {
-        STATE.fakeNotionWM = stored.fakeNotionWM;
-      }
-      if (Array.isArray(stored.commandHistory)) {
-        STATE.commandHistory = stored.commandHistory.filter((s) => typeof s === "string" && s.trim().length > 0).slice(0, 40);
-      }
-    } catch (e) {
-    }
-  }
-  function resetUserPrefs() {
-    setMetaModifiers(DEFAULT_META, DEFAULT_ALTMETA);
-    STATE.windowKeybinds = [];
-    STATE.windowRules = [];
-    STATE.workspaceRules = [];
-    STATE.rulesAutoApply = true;
-    STATE.ruleAppliedSnapshots = {};
-    STATE.wsRuleAppliedSnapshots = {};
-    STATE.keyOverrides = [];
-    STATE.commandHistory = [];
-    STATE.hudVisible = true;
-    STATE.desktopBg = isLinux();
-    STATE.savedPhysicalPads = {};
-    STATE.fakeNotionWM = false;
-    CONFIG.SHOW_FRAME_TAB_BARS = false;
-    CONFIG.GAP = 4;
-    if (typeof Storage !== "undefined") {
-      try {
-        Storage.remove(STORAGE_USER_PREFS_KEY);
-      } catch (e) {
-      }
-    }
   }
 
   // src/workspaces.ts
@@ -7411,12 +6784,19 @@
       return false;
     }
   }
+  var NOTION_TAB_STRIP_HEIGHT = 20;
   function applyFrameTabsGeometry(frame, rect, options) {
     if (!frame || !rect) return;
     const opts = options || {};
     normalizeFrameTabsAndScroll(frame);
     if (frame.tabs.length === 0) return;
-    const clientRects = computeFrameClientRects(frame, rect);
+    const effectiveRect = STATE.fakeNotionWM && STATE.desktopBg && rect.height > NOTION_TAB_STRIP_HEIGHT + 40 ? {
+      x: rect.x,
+      y: rect.y + NOTION_TAB_STRIP_HEIGHT,
+      width: rect.width,
+      height: rect.height - NOTION_TAB_STRIP_HEIGHT
+    } : rect;
+    const clientRects = computeFrameClientRects(frame, effectiveRect);
     const effectiveAlgo = frame.layout || "vertical";
     const isMultiTiled = frame.tabs.length > 1 && effectiveAlgo !== "max";
     const activeHashPre = frame.tabs[frame.activeTab];
@@ -7431,7 +6811,7 @@
         parkWindow(h);
         continue;
       }
-      const targetRect = getWindowTargetRect(h, clientRects[i] || rect);
+      const targetRect = getWindowTargetRect(h, clientRects[i] || effectiveRect);
       const wasParked = unparkWindow(h);
       if (applyWindowFrameIfNeeded(meta, targetRect, Boolean(opts.forceResize), wasParked)) {
         anyMovedOrUnparked = true;
@@ -7458,7 +6838,7 @@
     const activeHash = frame.tabs[frame.activeTab];
     const activeMeta = STATE.windows[activeHash];
     if (!activeMeta || !activeMeta.win) return;
-    const activeTargetRect = getWindowTargetRect(activeHash, clientRects[frame.activeTab] || rect);
+    const activeTargetRect = getWindowTargetRect(activeHash, clientRects[frame.activeTab] || effectiveRect);
     const activeWasParked = unparkWindow(activeHash);
     if (applyWindowFrameIfNeeded(activeMeta, activeTargetRect, Boolean(opts.forceResize), activeWasParked)) {
       anyMovedOrUnparked = true;
@@ -7943,6 +7323,644 @@
     }
     renderPersistentHUD(scr);
     renderFrameTabBars(scr);
+  }
+
+  // src/hud.ts
+  function formatTreeDiagram(node, activeFrameId, indent) {
+    const pad = indent || "";
+    if (!node) return "";
+    if (node.type === "frame") {
+      const isActive = node.id === activeFrameId;
+      const marker = isActive ? "▶" : " ";
+      const bracketOpen = isActive ? "[" : "(";
+      const bracketClose = isActive ? "]" : ")";
+      const maxBadge = node.maxH && node.maxV ? "⤢" : node.maxH ? "↔" : node.maxV ? "↕" : "";
+      const layoutCode = ":" + (node.layout === "horizontal" ? "H" : node.layout === "max" ? "M" : node.layout === "grid" ? "G" : "V");
+      const frameTag = `${node.id}${layoutCode}${maxBadge}`.padEnd(5, " ");
+      const tabsViewport = formatFixedWidthTabs(node, CONFIG.HUD_VISIBLE_TABS);
+      return `${pad}${marker}${bracketOpen}${frameTag}${bracketClose} ${tabsViewport}`;
+    }
+    const pct = Math.round((node.ratio || 0.5) * 100);
+    const dirLabel = node.dir === "v" ? `⫿ V-Split ${pct}/${100 - pct}` : `⫾ H-Split ${pct}/${100 - pct}`;
+    return [
+      `${pad}${dirLabel}`,
+      formatTreeDiagram(node.first, activeFrameId, pad + " ├─"),
+      formatTreeDiagram(node.second, activeFrameId, pad + " └─")
+    ].join("\n");
+  }
+  function buildAsciiSplitMap(root, activeFrameId, bounds, labelForFrame, cols = 30, rows = 7) {
+    const grid = Array.from({ length: rows }, () => Array(cols).fill(" "));
+    const rects = computeFrameRects(root, bounds, 0);
+    const frames = getLeafFrames(root);
+    const orderedFrames = frames.filter((f) => f.id !== activeFrameId).concat(frames.filter((f) => f.id === activeFrameId));
+    for (const f of orderedFrames) {
+      const baseRect = rects[f.id];
+      if (!baseRect) continue;
+      const isFocused = f.id === activeFrameId;
+      const r = isFocused ? getEffectiveFrameRect(f, baseRect, bounds, 0) : baseRect;
+      const c0 = Math.max(0, Math.min(cols - 1, Math.floor((r.x - bounds.x) / bounds.width * cols)));
+      const c1 = Math.max(
+        c0 + 1,
+        Math.min(cols - 1, Math.round((r.x - bounds.x + r.width) / bounds.width * (cols - 1)))
+      );
+      const r0 = Math.max(0, Math.min(rows - 1, Math.floor((r.y - bounds.y) / bounds.height * rows)));
+      const r1 = Math.max(
+        r0 + 1,
+        Math.min(rows - 1, Math.round((r.y - bounds.y + r.height) / bounds.height * (rows - 1)))
+      );
+      const hChar = isFocused ? "═" : "─";
+      const vChar = isFocused ? "║" : "│";
+      const fillChar = isFocused ? "░" : " ";
+      for (let rr = r0 + 1; rr < r1; rr++) {
+        for (let cc = c0 + 1; cc < c1; cc++) {
+          grid[rr][cc] = fillChar;
+        }
+      }
+      for (let c = c0; c <= c1; c++) {
+        grid[r0][c] = hChar;
+        grid[r1][c] = hChar;
+      }
+      for (let rr = r0; rr <= r1; rr++) {
+        grid[rr][c0] = vChar;
+        grid[rr][c1] = vChar;
+      }
+      grid[r0][c0] = isFocused ? "╔" : "┌";
+      grid[r0][c1] = isFocused ? "╗" : "┐";
+      grid[r1][c0] = isFocused ? "╚" : "└";
+      grid[r1][c1] = isFocused ? "╝" : "┘";
+      const rawLabel = labelForFrame ? labelForFrame(f, isFocused, r) : `${isFocused ? "*" : ""}${f.id}(${f.tabs.length})`;
+      const labelLines = rawLabel.split("\n");
+      const boxInnerH = Math.max(1, r1 - r0 - 1);
+      const linesToDraw = labelLines.slice(0, boxInnerH);
+      const startR = Math.max(r0 + 1, Math.floor((r0 + r1 - linesToDraw.length) / 2) + 1);
+      for (let li = 0; li < linesToDraw.length; li++) {
+        const rowIdx = startR + li;
+        if (rowIdx <= r0 || rowIdx >= r1) continue;
+        const lineText = linesToDraw[li];
+        const maxChars = Math.max(0, c1 - c0 - 1);
+        const clipped = lineText.length > maxChars ? lineText.slice(0, maxChars) : lineText;
+        const startC = Math.max(c0 + 1, Math.floor((c0 + c1 - clipped.length) / 2) + 1);
+        for (let i = 0; i < clipped.length && startC + i < c1; i++) {
+          grid[rowIdx][startC + i] = clipped[i];
+        }
+      }
+    }
+    return grid.map((row) => row.join("")).join("\n");
+  }
+  function computeHudOrigin(modalFrame, screen) {
+    const vf = screen.visibleFrame();
+    const margin = 10;
+    switch (CONFIG.HUD_CORNER) {
+      case "bottom-right":
+        return {
+          x: Math.round(vf.x + vf.width - modalFrame.width - margin),
+          y: Math.round(vf.y + margin)
+        };
+      case "bottom-left":
+        return {
+          x: Math.round(vf.x + margin),
+          y: Math.round(vf.y + margin)
+        };
+      case "top-left":
+        return {
+          x: Math.round(vf.x + margin),
+          y: Math.round(vf.y + vf.height - modalFrame.height - margin)
+        };
+      case "top-right":
+      default:
+        return {
+          x: Math.round(vf.x + vf.width - modalFrame.width - margin),
+          y: Math.round(vf.y + vf.height - modalFrame.height - margin)
+        };
+    }
+  }
+  var lastLiveHudJson = "";
+  var macHudSendTimer = null;
+  var pendingMacHudJson = null;
+  var macDesktopBgBinPath = null;
+  var macDesktopBgResolving = false;
+  function resolveMacDesktopBgBin(onResolved) {
+    if (macDesktopBgBinPath) {
+      if (onResolved) onResolved(macDesktopBgBinPath);
+      return;
+    }
+    if (macDesktopBgResolving) return;
+    macDesktopBgResolving = true;
+    try {
+      runShell(
+        'for BIN in "$HOME/.local/bin/phoenix-hlwm-bg" /opt/homebrew/bin/phoenix-hlwm-bg /usr/local/bin/phoenix-hlwm-bg; do   if [ -x "$BIN" ]; then printf "%s" "$BIN"; exit 0; fi; done; command -v phoenix-hlwm-bg 2>/dev/null || true',
+        (task) => {
+          macDesktopBgResolving = false;
+          const found = (task.output || "").trim();
+          if (found) {
+            macDesktopBgBinPath = found;
+            if (onResolved) onResolved(found);
+          }
+        }
+      );
+    } catch (e) {
+      macDesktopBgResolving = false;
+    }
+  }
+  function sendMacLiveHudOverSocket(jsonPayload) {
+    const sendNow = (bin) => {
+      try {
+        Task.run(bin, ["--send", jsonPayload]);
+      } catch (e) {
+      }
+    };
+    if (macDesktopBgBinPath) {
+      sendNow(macDesktopBgBinPath);
+    } else {
+      resolveMacDesktopBgBin(sendNow);
+    }
+  }
+  function cancelPendingMacHudSend() {
+    if (macHudSendTimer !== null) {
+      try {
+        Timer.off(macHudSendTimer);
+      } catch (e) {
+      }
+      macHudSendTimer = null;
+    }
+    pendingMacHudJson = null;
+  }
+  function syncMacDesktopBgDaemon(enabled) {
+    if (isNonMac()) return;
+    if (typeof Phoenix !== "undefined" && typeof Phoenix.publishHud === "function") return;
+    if (enabled) {
+      const startDaemon = (bin) => {
+        try {
+          runShell(
+            `PIDFILE=/tmp/phoenix-hlwm-bg.pid; if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null; then exit 0; fi; nohup "${bin}" >/dev/null 2>&1 &`,
+            () => {
+              if (STATE.desktopBg && lastLiveHudJson) {
+                Timer.after(0.15, () => {
+                  if (STATE.desktopBg && lastLiveHudJson) {
+                    sendMacLiveHudOverSocket(lastLiveHudJson);
+                  }
+                });
+              }
+            }
+          );
+        } catch (e) {
+        }
+      };
+      resolveMacDesktopBgBin(startDaemon);
+    } else {
+      lastLiveHudJson = "";
+      cancelPendingMacHudSend();
+      if (macDesktopBgBinPath) {
+        sendMacLiveHudOverSocket("null");
+      }
+      try {
+        runShell(
+          'PIDFILE=/tmp/phoenix-hlwm-bg.pid; if [ -f "$PIDFILE" ]; then   PID=$(cat "$PIDFILE" 2>/dev/null);   if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then kill -TERM "$PID" 2>/dev/null || true; fi; fi'
+        );
+      } catch (e) {
+      }
+    }
+  }
+  function publishLiveHudSnapshot(scr, ss) {
+    const hasNativePublish = typeof Phoenix !== "undefined" && typeof Phoenix.publishHud === "function";
+    const useMacSocket = !hasNativePublish && !isNonMac();
+    if (!hasNativePublish && !useMacSocket) return;
+    if (!STATE.desktopBg) {
+      if (lastLiveHudJson !== "" || macHudSendTimer !== null) {
+        lastLiveHudJson = "";
+        if (hasNativePublish) {
+          try {
+            Phoenix.publishHud(null);
+          } catch (e) {
+          }
+        } else if (useMacSocket) {
+          cancelPendingMacHudSend();
+          if (macDesktopBgBinPath) {
+            sendMacLiveHudOverSocket("null");
+          }
+        }
+      }
+      return;
+    }
+    if (!scr || !ss) return;
+    try {
+      const ws = getActiveWorkspace(ss);
+      if (!ws) return;
+      const svf = scr.flippedVisibleFrame();
+      if (!svf || svf.width <= 0 || svf.height <= 0) return;
+      const bounds = getEffectivePhysicalBounds(ss, svf);
+      if (!bounds || bounds.width <= 0 || bounds.height <= 0) return;
+      const gap = Math.max(0, Number(CONFIG.GAP) || 0);
+      const isNotion = Boolean(STATE.fakeNotionWM);
+      const rects = computeFrameRects(ws.root, bounds, gap);
+      const leafFrames = getLeafFrames(ws.root);
+      let activeTitle = "";
+      const frames = leafFrames.map((f) => {
+        const base = rects[f.id] || bounds;
+        const isFocused = f.id === ws.activeFrameId;
+        const r = isFocused ? getEffectiveFrameRect(f, base, bounds, gap) : base;
+        const activeHash = f.tabs[f.activeTab];
+        const title = activeHash ? getWindowShortName(activeHash) : "";
+        if (isFocused && title) activeTitle = title;
+        const baseFrame = {
+          id: f.id,
+          x: Math.max(0, Math.min(1, (r.x - svf.x) / svf.width)),
+          y: Math.max(0, Math.min(1, (r.y - svf.y) / svf.height)),
+          w: Math.max(0, Math.min(1, r.width / svf.width)),
+          h: Math.max(0, Math.min(1, r.height / svf.height)),
+          active: isFocused,
+          layout: f.layout || "vertical",
+          count: f.tabs.length,
+          title
+        };
+        if (isNotion) {
+          return {
+            ...baseFrame,
+            activeTab: Math.max(0, Math.min(f.activeTab, Math.max(0, f.tabs.length - 1))),
+            tabs: f.tabs.map((h) => getWindowShortName(h) || "Window")
+          };
+        }
+        return baseFrame;
+      });
+      const visibleWsIndices = /* @__PURE__ */ new Set();
+      for (const vm of ss.virtualMonitors) {
+        if (isVirtualMonitorActiveForCurrentWs(vm, ss)) {
+          visibleWsIndices.add(vm.wsIndex);
+        }
+      }
+      const workspaces = ss.workspaces.map((w) => {
+        const count = getLeafFrames(w.root).reduce((acc, f) => acc + f.tabs.length, 0);
+        const active = w.index === ss.activeWsIndex;
+        return {
+          index: w.index,
+          name: w.name,
+          count,
+          active,
+          visible: !active && visibleWsIndices.has(w.index)
+        };
+      });
+      const statusParts = [];
+      if (STATE.lastNavLabel) statusParts.push(STATE.lastNavLabel);
+      if (STATE.lastActionLabel) statusParts.push(STATE.lastActionLabel);
+      const payload = {
+        screen: scr.identifier(),
+        mode: isNotion ? "notion" : "hlwm",
+        tabBarHeight: isNotion ? NOTION_TAB_STRIP_HEIGHT : 0,
+        activeWsIndex: ss.activeWsIndex,
+        activeWsName: ws.name,
+        activeTitle,
+        gap,
+        pad: ss.physicalPad || { top: 0, right: 0, bottom: 0, left: 0 },
+        floating: Boolean(ws.floating),
+        paused: Boolean(STATE.wmPaused),
+        workspaces,
+        frames,
+        status: statusParts.join(" | ")
+      };
+      const serialized = JSON.stringify(payload);
+      if (serialized !== lastLiveHudJson) {
+        lastLiveHudJson = serialized;
+        if (hasNativePublish) {
+          Phoenix.publishHud(payload);
+        } else if (useMacSocket) {
+          pendingMacHudJson = serialized;
+          if (macHudSendTimer !== null) {
+            try {
+              Timer.off(macHudSendTimer);
+            } catch (e) {
+            }
+          }
+          macHudSendTimer = Timer.after(0.025, () => {
+            macHudSendTimer = null;
+            if (!STATE.desktopBg) return;
+            const toSend = pendingMacHudJson;
+            pendingMacHudJson = null;
+            if (toSend) {
+              sendMacLiveHudOverSocket(toSend);
+            }
+          });
+        }
+      }
+    } catch (e) {
+    }
+  }
+  function renderPersistentHUD(screen) {
+    const scr = screen || currentScreen();
+    if (!scr) return;
+    const ss = getScreenState(scr);
+    if (ss) {
+      publishLiveHudSnapshot(scr, ss);
+    }
+    if (!STATE.hudVisible) {
+      if (STATE.hudModal && STATE.hudShown) {
+        STATE.hudModal.origin = OFFSCREEN_ORIGIN;
+      }
+      return;
+    }
+    if (!ss) return;
+    const physWs = ss.workspaces[ss.activeWsIndex] || ss.workspaces[0];
+    const focusedVm = getFocusedVirtualMonitor(ss);
+    const ws = getActiveWorkspace(ss);
+    const sp = ss.scratchpad;
+    const svf = scr.flippedVisibleFrame();
+    const modeBadges = [];
+    if (STATE.wmPaused) modeBadges.push(`⏸ PAUSED(${META_SYM}F12)`);
+    if (STATE.hotkeysPassthrough) modeBadges.push(`⌨ PASSTHRU(${ALTMETA_SYM}F12)`);
+    if (STATE.resizeMode) modeBadges.push("⇄ RESIZE");
+    if (STATE.monitorLayoutMode) modeBadges.push("◫ MONITOR-MODE");
+    if (ws.floating) modeBadges.push("☁ FLOAT-WS");
+    if (sp.visible && sp.focused ? sp.zoomed : ws.zoomed) modeBadges.push("⤢ ZOOM");
+    if (sp.visible) modeBadges.push(sp.focused ? "▣ SCRATCH*" : "▢ SCRATCH");
+    if (focusedVm && (!sp.visible || !sp.focused)) {
+      const pin = focusedVm.pinned ? "📌" : "";
+      const tagBind = focusedVm.boundWsIndex !== void 0 && focusedVm.boundWsIndex !== null ? `@W${focusedVm.boundWsIndex + 1}` : "";
+      modeBadges.push(`▣ ${pin}${focusedVm.name}${tagBind}`);
+    }
+    if (STATE.tagged.size > 0) modeBadges.push(`🏷 ${STATE.tagged.size}`);
+    if (STATE.shaded.size > 0) modeBadges.push(`▬ ${STATE.shaded.size}`);
+    if (STATE.pseudotiled.size > 0) modeBadges.push(`◰ ${STATE.pseudotiled.size}`);
+    if (STATE.floating.size > 0) modeBadges.push(`⧉ ${STATE.floating.size}`);
+    const wsMinimizedCount = STATE.minimized.filter(
+      (m) => m.screenId === ss.screenId && (sp.visible && sp.focused ? m.isScratchpad : !m.isScratchpad && m.wsIndex === ws.index)
+    ).length;
+    if (wsMinimizedCount > 0) modeBadges.push(`⊟ ${wsMinimizedCount}`);
+    if (STATE.fullScreenSpaces.size > 0) {
+      try {
+        const curSpace = scr.currentSpace();
+        if (curSpace && curSpace.isFullScreen()) {
+          const fsEntry = STATE.fullScreenSpaces.get(Number(curSpace.hash()));
+          modeBadges.push(`⛶ FS${fsEntry && fsEntry.appName ? ":" + fsEntry.appName.slice(0, 12) : ""}`);
+        }
+      } catch (e) {
+      }
+    }
+    const wmTitle = STATE.fakeNotionWM ? "herbstluftwm (fakeNotion)" : "herbstluftwm";
+    const activeWsLabel = focusedVm && (!sp.visible || !sp.focused) ? `${focusedVm.name}:${ws.name}` : physWs.name;
+    const header = `${wmTitle} │ ${activeWsLabel}/${ss.workspaces.length}${modeBadges.length ? " │ " + modeBadges.join(" ") : ""}`;
+    const activeTreeRoot = sp.visible && sp.focused ? sp.root : ws.root;
+    const activeId = sp.visible && sp.focused ? sp.activeFrameId : ws.activeFrameId;
+    const activeMonitorNodeId = focusedVm ? focusedVm.id : "physical";
+    const asciiMap = STATE.monitorLayoutMode && ss.monitorTree ? buildAsciiSplitMap(ss.monitorTree, activeMonitorNodeId, svf, (f, isFocused) => {
+      const prefix = isFocused ? "*" : "";
+      if (f.id === "physical") return `${prefix}Phys`;
+      const vm = ss.virtualMonitors.find((v) => v.id === f.id);
+      return `${prefix}${vm ? vm.name.slice(0, 7) : f.id}`;
+    }) : buildAsciiSplitMap(activeTreeRoot, activeId, svf);
+    const isPhysicalFocused = (!sp.visible || !sp.focused) && !focusedVm;
+    const wsDiagram = formatTreeDiagram(
+      physWs.root,
+      isPhysicalFocused ? physWs.activeFrameId : null,
+      ""
+    );
+    const lines = [header];
+    if (STATE.restoreProgress) {
+      const p = STATE.restoreProgress;
+      const verb = p.action === "opening" ? "opening…" : "restoring";
+      lines.push(
+        `⟳ [${p.current}/${p.total}] [${p.wsLabel}:${p.appLabel}] ${verb} (✓${p.restored} ↗${p.opened}${p.skipped ? ` ⊘${p.skipped}` : ""})`
+      );
+    }
+    lines.push(asciiMap, "─── Desktop Splits (< >) ───", wsDiagram);
+    if (ss.virtualMonitors.length > 0) {
+      lines.push("─── Virtual Monitors ───");
+      for (const vm of ss.virtualMonitors) {
+        const vmWs = ss.workspaces[vm.wsIndex];
+        const vmWsLabel = vmWs ? vmWs.name : `WS ${vm.wsIndex + 1}`;
+        const pin = vm.pinned ? "📌" : "";
+        const tagBind = vm.boundWsIndex !== void 0 && vm.boundWsIndex !== null ? ` @WS${vm.boundWsIndex + 1}` : "";
+        const kbStr = vm.keybinds && vm.keybinds.length > 0 ? ` ⌨ ${vm.keybinds.map((k) => `${k.action}:${k.spec}`).join(", ")}` : "";
+        const isActiveHere = isVirtualMonitorActiveForCurrentWs(vm, ss);
+        const isVmFocused = Boolean(focusedVm && focusedVm.id === vm.id && (!sp.visible || !sp.focused));
+        if (!vm.visible) {
+          lines.push(` ▫ ${pin}${vm.name}${tagBind} (${vmWsLabel}) [hidden]${kbStr}`);
+        } else if (!isActiveHere) {
+          lines.push(` ▫ ${pin}${vm.name}${tagBind} (${vmWsLabel}) [bound]${kbStr}`);
+        } else {
+          lines.push(`${isVmFocused ? "▶" : " "}▣ ${pin}${vm.name}${tagBind} (${vmWsLabel})${kbStr}`);
+          if (vmWs) {
+            lines.push(formatTreeDiagram(vmWs.root, isVmFocused ? vmWs.activeFrameId : null, "  "));
+          }
+        }
+      }
+    }
+    if (sp.visible) {
+      const spFloatBadge = sp.floating ? " ☁ FLOAT" : "";
+      lines.push(`─── Scratchpad Splits${spFloatBadge} ───`);
+      lines.push(formatTreeDiagram(sp.root, sp.focused ? sp.activeFrameId : null, ""));
+    }
+    if (STATE.lastNavLabel || STATE.lastActionLabel) {
+      const parts = [];
+      if (STATE.lastNavLabel) parts.push(STATE.lastNavLabel);
+      if (STATE.lastActionLabel) parts.push(STATE.lastActionLabel);
+      lines.push(parts.join(" | "));
+    }
+    const text = lines.join("\n");
+    if (!STATE.hudModal) {
+      const m = new Modal();
+      m.appearance = "dark";
+      m.font = CONFIG.HUD_FONT;
+      m.weight = CONFIG.HUD_WEIGHT;
+      m.duration = 0;
+      m.animationDuration = 0;
+      m.hasShadow = true;
+      m.textAlignment = "left";
+      STATE.hudModal = m;
+      STATE.hudShown = false;
+    }
+    STATE.hudModal.text = text;
+    const mf = STATE.hudModal.frame();
+    STATE.hudModal.origin = computeHudOrigin(mf, scr);
+    if (!STATE.hudShown) {
+      STATE.hudModal.show();
+      STATE.hudShown = true;
+    }
+  }
+  function getPooledFrameBarModal(index) {
+    while (STATE.frameBarPool.length <= index) {
+      const m = new Modal();
+      m.appearance = "dark";
+      m.font = CONFIG.HUD_FONT;
+      m.weight = 10;
+      m.duration = 0;
+      m.animationDuration = 0;
+      m.hasShadow = false;
+      m.textAlignment = "left";
+      m.text = " ";
+      m.origin = OFFSCREEN_ORIGIN;
+      m.show();
+      STATE.frameBarPool.push(m);
+    }
+    return STATE.frameBarPool[index];
+  }
+  function hideAllPooledFrameBars(fromIndex) {
+    const start = fromIndex || 0;
+    for (let i = start; i < STATE.frameBarPool.length; i++) {
+      try {
+        STATE.frameBarPool[i].origin = OFFSCREEN_ORIGIN;
+      } catch (e) {
+      }
+    }
+  }
+  function renderFrameTabBars(screen) {
+    if (!CONFIG.SHOW_FRAME_TAB_BARS) {
+      hideAllPooledFrameBars(0);
+      return;
+    }
+    const scr = screen || currentScreen();
+    const ss = getScreenState(scr);
+    if (!scr || !ss) return;
+    const svf = scr.flippedVisibleFrame();
+    const primaryScreen = Screen.all()[0] || scr;
+    const primaryH = primaryScreen.frame().height;
+    const focusedVm = getFocusedVirtualMonitor(ss);
+    const sp = ss.scratchpad;
+    const spFocused = Boolean(sp.visible && sp.focused);
+    let slotIdx = 0;
+    const placeBar = (text, rect, isActive) => {
+      const bar = getPooledFrameBarModal(slotIdx++);
+      if (isNonMac()) {
+        bar.appearance = isActive ? "hlwm-tab-active" : "hlwm-tab-normal";
+      }
+      bar.text = text;
+      const bf = bar.frame();
+      const unflippedY = primaryH - rect.y - bf.height - 2;
+      bar.origin = {
+        x: Math.round(rect.x + 4),
+        y: Math.round(unflippedY)
+      };
+    };
+    const renderTreeBars = (root, activeFrameId, bounds, isContainerFocused, isZoomed) => {
+      if (isZoomed) {
+        const activeFrame = findFrameById(root, activeFrameId);
+        if (activeFrame && activeFrame.tabs.length > 0) {
+          const gap = CONFIG.GAP;
+          const zoomRect = {
+            x: Math.round(bounds.x + gap),
+            y: Math.round(bounds.y + gap),
+            width: Math.max(200, Math.round(bounds.width - gap * 2)),
+            height: Math.max(140, Math.round(bounds.height - gap * 2))
+          };
+          const tabsViewport = formatFixedWidthTabs(activeFrame, CONFIG.BAR_VISIBLE_TABS);
+          placeBar(
+            `${isContainerFocused ? "▶▓" : " ░"} ⤢ ${activeFrame.id} │ ${tabsViewport}`,
+            zoomRect,
+            isContainerFocused
+          );
+          return;
+        }
+      }
+      const rects = computeFrameRects(root, bounds, CONFIG.GAP);
+      const frames = getLeafFrames(root);
+      for (const f of frames) {
+        const baseRect = rects[f.id];
+        if (!baseRect) continue;
+        const isFocusedFrame = isContainerFocused && f.id === activeFrameId;
+        const effRect = isFocusedFrame ? getEffectiveFrameRect(f, baseRect, bounds, CONFIG.GAP) : baseRect;
+        const effectiveAlgo = f.layout || "vertical";
+        const isMultiTiled = f.tabs.length > 1 && effectiveAlgo !== "max";
+        if (isMultiTiled) {
+          for (let i = 0; i < f.tabs.length; i++) {
+            const h = f.tabs[i];
+            const meta = STATE.windows[h];
+            if (!meta || !meta.win || STATE.parked.has(h)) continue;
+            let winRect = meta.lastAppliedRect ? meta.lastAppliedRect : null;
+            if (!winRect) {
+              try {
+                winRect = meta.win.frame();
+              } catch (e) {
+              }
+            }
+            if (!winRect || winRect.width < 80 || winRect.height < 40) continue;
+            const isWinFocused = isFocusedFrame && i === f.activeTab;
+            const pinBadge = STATE.pseudotiled.has(h) ? "◰" : "";
+            const tagBadge = STATE.tagged.has(h) ? "+" : "";
+            const name = getWindowShortName(h).slice(0, CONFIG.TAB_NAME_WIDTH || 14);
+            placeBar(
+              `${isWinFocused ? "▶▓" : " ░"} ${f.id} │ ${i + 1}:${tagBadge}${pinBadge}${name}`,
+              winRect,
+              isWinFocused
+            );
+          }
+        } else {
+          let r = effRect;
+          const activeHash = f.tabs.length > 0 ? f.tabs[Math.min(f.activeTab, f.tabs.length - 1)] : null;
+          if (activeHash !== null && STATE.pseudotiled.has(activeHash)) {
+            const meta = STATE.windows[activeHash];
+            let pseudoRect = meta && meta.lastAppliedRect ? meta.lastAppliedRect : null;
+            if (!pseudoRect && meta && meta.win) {
+              try {
+                pseudoRect = meta.win.frame();
+              } catch (e) {
+              }
+            }
+            if (pseudoRect && pseudoRect.width >= 100 && pseudoRect.height >= 60) {
+              r = pseudoRect;
+            }
+          }
+          const tabsViewport = formatFixedWidthTabs(f, CONFIG.BAR_VISIBLE_TABS);
+          placeBar(`${isFocusedFrame ? "▶▓" : " ░"} ${f.id} │ ${tabsViewport}`, r, isFocusedFrame);
+        }
+      }
+    };
+    const physWs = ss.workspaces[ss.activeWsIndex];
+    if (physWs && !physWs.floating) {
+      const physBounds = getEffectivePhysicalBounds(ss, svf);
+      renderTreeBars(physWs.root, physWs.activeFrameId, physBounds, !focusedVm && !spFocused, physWs.zoomed);
+    }
+    for (const vm of ss.virtualMonitors) {
+      if (!isVirtualMonitorActiveForCurrentWs(vm, ss)) continue;
+      const vmWs = ss.workspaces[vm.wsIndex];
+      if (!vmWs || vmWs.floating) continue;
+      const isVmFocused = Boolean(focusedVm && focusedVm.id === vm.id && !spFocused);
+      renderTreeBars(
+        vmWs.root,
+        vmWs.activeFrameId,
+        getEffectiveVmBounds(ss, vm, svf),
+        isVmFocused,
+        vmWs.zoomed
+      );
+    }
+    if (sp.visible && !sp.floating) {
+      renderTreeBars(sp.root, sp.activeFrameId, boxToRect(svf, sp.box), spFocused, sp.zoomed);
+    }
+    hideAllPooledFrameBars(slotIdx);
+  }
+  function notifyToast(msg, durationSec) {
+    const scr = currentScreen();
+    if (!scr) return;
+    if (STATE.toastTimer) {
+      Timer.off(STATE.toastTimer);
+      STATE.toastTimer = null;
+    }
+    if (!STATE.toastModal) {
+      const m = new Modal();
+      m.appearance = "dark";
+      m.font = CONFIG.HUD_FONT;
+      m.weight = 13;
+      m.duration = 0;
+      m.animationDuration = 0;
+      m.hasShadow = true;
+      m.textAlignment = "left";
+      STATE.toastModal = m;
+      STATE.toastShown = false;
+    }
+    STATE.toastModal.text = msg;
+    const mf = STATE.toastModal.frame();
+    const vf = scr.visibleFrame();
+    STATE.toastModal.origin = {
+      x: Math.round(vf.x + (vf.width - mf.width) / 2),
+      y: Math.round(vf.y + (vf.height - mf.height) / 2)
+    };
+    if (!STATE.toastShown) {
+      STATE.toastModal.show();
+      STATE.toastShown = true;
+    }
+    STATE.toastTimer = Timer.after(durationSec || 1.3, () => {
+      if (STATE.toastModal) {
+        STATE.toastModal.origin = OFFSCREEN_ORIGIN;
+      }
+      STATE.toastTimer = null;
+    });
   }
 
   // src/herbstluftwm.ts
@@ -11600,7 +11618,9 @@
           f.layout = "max";
         }
       }
-      CONFIG.SHOW_FRAME_TAB_BARS = true;
+      if (!STATE.desktopBg) {
+        CONFIG.SHOW_FRAME_TAB_BARS = true;
+      }
     }
     saveUserPrefs();
     registerModeKeybindings();
@@ -12416,6 +12436,12 @@
           STATE.desktopBg = a === "on" ? true : a === "off" ? false : !STATE.desktopBg;
           saveUserPrefs();
           syncMacDesktopBgDaemon(STATE.desktopBg);
+          if (STATE.fakeNotionWM) {
+            const scr = currentScreen();
+            if (scr) {
+              applyLayout(scr, { forceResize: true, raiseAll: false, raiseActive: true, focusActive: false });
+            }
+          }
           renderPersistentHUD();
           notifyToast(`Desktop BG: ${STATE.desktopBg ? "ON" : "OFF"}`, 1);
         };

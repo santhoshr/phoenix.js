@@ -30,6 +30,16 @@ public sealed class TopBarForm : Form
     private static readonly Color TitleFg = Color.FromArgb(0xFF, 0xEF, 0xEF, 0xEF);
     private static readonly Color DateMidFg = Color.FromArgb(0xFF, 0x90, 0x90, 0x90);
 
+    // NotionWM look_newviolet top bar palette (used ONLY when mode == "notion")
+    private static readonly Color NotionBarBg = Color.FromArgb(0xFF, 0x1C, 0x1C, 0x22);
+    private static readonly Color NotionActiveTagBg = Color.FromArgb(0xFF, 0x66, 0x66, 0x99);
+    private static readonly Color NotionVisibleTagBg = Color.FromArgb(0xFF, 0x48, 0x48, 0x68);
+    private static readonly Color NotionVisibleTagFg = Color.FromArgb(0xFF, 0xE0, 0xE0, 0xF0);
+    private static readonly Color NotionEmptyTagFg = Color.FromArgb(0xFF, 0x7A, 0x7A, 0x8C);
+    private static readonly Color NotionSepFg = Color.FromArgb(0xFF, 0x66, 0x66, 0x99);
+    private static readonly Color NotionTitleFg = Color.FromArgb(0xFF, 0xE8, 0xE8, 0xF4);
+    private static readonly Color NotionDateMidFg = Color.FromArgb(0xFF, 0x88, 0x88, 0xA0);
+
     private const TextFormatFlags DrawFlags =
         TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter;
 
@@ -176,7 +186,19 @@ public sealed class TopBarForm : Form
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
-        g.Clear(BarBg);
+        var snap = _snapshot;
+        bool isNotion = snap?.IsNotionMode == true;
+
+        var barBg = isNotion ? NotionBarBg : BarBg;
+        var activeTagBg = isNotion ? NotionActiveTagBg : ActiveTagBg;
+        var visibleTagBg = isNotion ? NotionVisibleTagBg : VisibleTagBg;
+        var visibleTagFg = isNotion ? NotionVisibleTagFg : VisibleTagFg;
+        var emptyTagFg = isNotion ? NotionEmptyTagFg : EmptyTagFg;
+        var sepColor = isNotion ? NotionSepFg : SepGreen;
+        var titleFg = isNotion ? NotionTitleFg : TitleFg;
+        var dateMidFg = isNotion ? NotionDateMidFg : DateMidFg;
+
+        g.Clear(barBg);
 
         if (Width <= 0 || Height <= 0) return;
 
@@ -184,11 +206,10 @@ public sealed class TopBarForm : Form
         int padX = (int)Math.Round(5.0f * scale);
         int cursorX = (int)Math.Round(2.0f * scale);
 
-        var snap = _snapshot;
         if (snap is not null)
         {
-            using var activeBrush = new SolidBrush(ActiveTagBg);
-            using var visibleBrush = new SolidBrush(VisibleTagBg);
+            using var activeBrush = new SolidBrush(activeTagBg);
+            using var visibleBrush = new SolidBrush(visibleTagBg);
 
             int maxTagsRight = (int)(Width * 0.65f);
             foreach (var w in snap.Workspaces)
@@ -206,20 +227,20 @@ public sealed class TopBarForm : Form
                 else if (w.Visible)
                 {
                     g.FillRectangle(visibleBrush, cursorX, 0, pillW, Height);
-                    DrawSegment(g, label, cursorX + padX, textW, VisibleTagFg);
+                    DrawSegment(g, label, cursorX + padX, textW, visibleTagFg);
                 }
                 else
                 {
-                    var fg = w.Count > 0 ? OccupiedTagFg : EmptyTagFg;
+                    var fg = w.Count > 0 ? OccupiedTagFg : emptyTagFg;
                     DrawSegment(g, label, cursorX + padX, textW, fg);
                 }
                 cursorX += pillW;
             }
 
-            // Green separator after tags
+            // Separator after tags
             const string sep = "| ";
             int sepW = MeasureWidth(g, sep);
-            DrawSegment(g, sep, cursorX, sepW, SepGreen);
+            DrawSegment(g, sep, cursorX, sepW, sepColor);
             cursorX += sepW;
 
             // Active window title
@@ -230,13 +251,12 @@ public sealed class TopBarForm : Form
                 if (maxTitleW > 24)
                 {
                     string clipped = title.Length > 64 ? string.Concat(title.AsSpan(0, 63), "~") : title;
-                    DrawSegment(g, clipped, cursorX, maxTitleW, TitleFg);
+                    DrawSegment(g, clipped, cursorX, maxTitleW, titleFg);
                 }
             }
         }
 
-        // Right-aligned herbstluftwm panel.sh clock:
-        // '| ' (#345F0C) + 'HH:MM' (#efefef) + ', YYYY-MM-' (#909090) + 'DD' (#efefef) + ' |' (#345F0C)
+        // Right-aligned clock
         var now = DateTime.Now;
         string hhmm = now.ToString("HH:mm", CultureInfo.InvariantCulture);
         string midDate = now.ToString(", yyyy-MM-", CultureInfo.InvariantCulture);
@@ -252,11 +272,11 @@ public sealed class TopBarForm : Form
         int totalW = wSepL + wHm + wMid + wDd + wSepR;
 
         int rx = Math.Max(cursorX + 8, Width - totalW - (int)Math.Round(6.0f * scale));
-        DrawSegment(g, sepL, rx, wSepL, SepGreen); rx += wSepL;
-        DrawSegment(g, hhmm, rx, wHm, TitleFg); rx += wHm;
-        DrawSegment(g, midDate, rx, wMid, DateMidFg); rx += wMid;
-        DrawSegment(g, dd, rx, wDd, TitleFg); rx += wDd;
-        DrawSegment(g, sepR, rx, wSepR, SepGreen);
+        DrawSegment(g, sepL, rx, wSepL, sepColor); rx += wSepL;
+        DrawSegment(g, hhmm, rx, wHm, titleFg); rx += wHm;
+        DrawSegment(g, midDate, rx, wMid, dateMidFg); rx += wMid;
+        DrawSegment(g, dd, rx, wDd, titleFg); rx += wDd;
+        DrawSegment(g, sepR, rx, wSepR, sepColor);
     }
 
     private int MeasureWidth(Graphics g, string text)
