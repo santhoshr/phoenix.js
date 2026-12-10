@@ -2578,6 +2578,169 @@
     }
     return out;
   }
+  function focusResolvedFrame(ctx, nextFrame, originWinHash) {
+    ctx.activeFrameId = nextFrame.id;
+    normalizeFrameTabsAndScroll(nextFrame);
+    if (nextFrame.tabs.length === 0) {
+      STATE.armedEmptyFrame = {
+        frameId: nextFrame.id,
+        originWinHash,
+        timestamp: nowMs()
+      };
+      applyLayout(ctx.screen, {
+        forceResize: false,
+        raiseActive: false,
+        focusActive: false
+      });
+    } else {
+      STATE.armedEmptyFrame = null;
+      const nextTabHash = nextFrame.tabs[nextFrame.activeTab];
+      if (nextTabHash) recordWindowFocus(nextTabHash);
+      applyLayout(ctx.screen, {
+        forceResize: false,
+        raiseActive: true,
+        focusActive: true
+      });
+    }
+  }
+  function focusResolvedFloatingWindow(ctx, targetHash) {
+    const meta = STATE.windows[targetHash];
+    if (!meta || !meta.win) return;
+    STATE.armedEmptyFrame = null;
+    cancelPendingFocusAssert();
+    recordWindowFocus(targetHash);
+    setEventGuard(220);
+    focusWindowReliably(meta.win);
+    renderPersistentHUD(ctx.screen);
+    renderFrameTabBars(ctx.screen);
+  }
+  function getNodeRecencyRank(node, activeFrameId) {
+    if (node.type === "frame") {
+      if (node.id === activeFrameId) return -1;
+      let best = Infinity;
+      for (const h of node.tabs) {
+        const idx = STATE.focusHistory.indexOf(h);
+        if (idx >= 0 && idx < best) best = idx;
+      }
+      return best;
+    }
+    return Math.min(
+      getNodeRecencyRank(node.first, activeFrameId),
+      getNodeRecencyRank(node.second, activeFrameId)
+    );
+  }
+  function pickTodirInSubtree(node, hDir, vDir, activeFrameId) {
+    if (node.type === "frame") return node;
+    if (node.dir === "v") {
+      if (hDir === "left") return pickTodirInSubtree(node.first, hDir, vDir, activeFrameId);
+      if (hDir === "right") return pickTodirInSubtree(node.second, hDir, vDir, activeFrameId);
+    } else {
+      if (vDir === "up") return pickTodirInSubtree(node.first, hDir, vDir, activeFrameId);
+      if (vDir === "down") return pickTodirInSubtree(node.second, hDir, vDir, activeFrameId);
+    }
+    const rankFirst = getNodeRecencyRank(node.first, activeFrameId);
+    const rankSecond = getNodeRecencyRank(node.second, activeFrameId);
+    const branch = rankSecond < rankFirst ? node.second : node.first;
+    return pickTodirInSubtree(branch, hDir, vDir, activeFrameId);
+  }
+  function findFramePath(node, targetId, path) {
+    if (node.type === "frame") return node.id === targetId;
+    if (findFramePath(node.first, targetId, path)) {
+      path.push({ parent: node, side: "first" });
+      return true;
+    }
+    if (findFramePath(node.second, targetId, path)) {
+      path.push({ parent: node, side: "second" });
+      return true;
+    }
+    return false;
+  }
+  function findSplitNeighbor(root, frameId, axis, forward, activeFrameId) {
+    const path = [];
+    if (!findFramePath(root, frameId, path)) return null;
+    for (const step of path) {
+      if (step.parent.dir !== axis) continue;
+      if (forward && step.side === "first") {
+        return axis === "v" ? pickTodirInSubtree(step.parent.second, "left", "any", activeFrameId) : pickTodirInSubtree(step.parent.second, "any", "up", activeFrameId);
+      }
+      if (!forward && step.side === "second") {
+        return axis === "v" ? pickTodirInSubtree(step.parent.first, "right", "any", activeFrameId) : pickTodirInSubtree(step.parent.first, "any", "down", activeFrameId);
+      }
+    }
+    return null;
+  }
+  function notionCycleHorizontalOrTopLevel(delta) {
+    const ctx = getActiveTreeContext();
+    if (!ctx.isScratchpad && ctx.workspace && ctx.workspace.floating || ctx.isScratchpad && ctx.screenState.scratchpad.floating) {
+      switchTabInActiveFrame(delta, true);
+      return;
+    }
+    const currentWin = Window.focused() || getActiveContextWindow();
+    const originWinHash = currentWin ? registerWindow(currentWin) : null;
+    if (originWinHash) recordWindowFocus(originWinHash);
+    const floatingHashes = getContextFloatingHashes(ctx);
+    const forward = delta >= 0;
+    const curFloatIdx = originWinHash !== null ? floatingHashes.indexOf(originWinHash) : -1;
+    if (curFloatIdx >= 0) {
+      if (forward) {
+        if (curFloatIdx + 1 < floatingHashes.length) {
+          focusResolvedFloatingWindow(ctx, floatingHashes[curFloatIdx + 1]);
+          return;
+        }
+        const leftFrame = pickTodirInSubtree(ctx.root, "left", "any", ctx.activeFrameId);
+        focusResolvedFrame(ctx, leftFrame, originWinHash);
+        return;
+      }
+      if (curFloatIdx - 1 >= 0) {
+        focusResolvedFloatingWindow(ctx, floatingHashes[curFloatIdx - 1]);
+        return;
+      }
+      const rightFrame = pickTodirInSubtree(ctx.root, "right", "any", ctx.activeFrameId);
+      focusResolvedFrame(ctx, rightFrame, originWinHash);
+      return;
+    }
+    const curFrame = findFrameById(ctx.root, ctx.activeFrameId);
+    if (!curFrame) {
+      if (floatingHashes.length > 0) {
+        focusResolvedFloatingWindow(ctx, forward ? floatingHashes[0] : floatingHashes[floatingHashes.length - 1]);
+      }
+      return;
+    }
+    const neighbor = findSplitNeighbor(ctx.root, curFrame.id, "v", forward, ctx.activeFrameId);
+    if (neighbor && neighbor.id !== curFrame.id) {
+      focusResolvedFrame(ctx, neighbor, originWinHash);
+      return;
+    }
+    if (floatingHashes.length > 0) {
+      focusResolvedFloatingWindow(ctx, forward ? floatingHashes[0] : floatingHashes[floatingHashes.length - 1]);
+      return;
+    }
+    const wrapped = pickTodirInSubtree(ctx.root, forward ? "left" : "right", "any", ctx.activeFrameId);
+    if (wrapped && wrapped.id !== curFrame.id) {
+      focusResolvedFrame(ctx, wrapped, originWinHash);
+    }
+  }
+  function notionCycleVerticalSubLevel(delta) {
+    const ctx = getActiveTreeContext();
+    if (!ctx.isScratchpad && ctx.workspace && ctx.workspace.floating || ctx.isScratchpad && ctx.screenState.scratchpad.floating) {
+      return;
+    }
+    const currentWin = Window.focused() || getActiveContextWindow();
+    const originWinHash = currentWin ? registerWindow(currentWin) : null;
+    if (originWinHash) recordWindowFocus(originWinHash);
+    const floatingHashes = getContextFloatingHashes(ctx);
+    if (originWinHash !== null && floatingHashes.includes(originWinHash)) {
+      return;
+    }
+    const curFrame = findFrameById(ctx.root, ctx.activeFrameId);
+    if (!curFrame) return;
+    const forward = delta >= 0;
+    const neighbor = findSplitNeighbor(ctx.root, curFrame.id, "h", forward, ctx.activeFrameId);
+    const target = neighbor || pickTodirInSubtree(ctx.root, "any", forward ? "up" : "down", ctx.activeFrameId);
+    if (target && target.id !== curFrame.id) {
+      focusResolvedFrame(ctx, target, originWinHash);
+    }
+  }
   function cycleFrameFocus(delta) {
     const ctx = getActiveTreeContext();
     if (!ctx.isScratchpad && ctx.workspace && ctx.workspace.floating || ctx.isScratchpad && ctx.screenState.scratchpad.floating) {
@@ -2609,42 +2772,10 @@
     if (curIdx < 0) curIdx = 0;
     const nextTarget = targets[(curIdx + delta + targets.length) % targets.length];
     if (nextTarget.type === "float") {
-      const meta = STATE.windows[nextTarget.hash];
-      if (meta && meta.win) {
-        STATE.armedEmptyFrame = null;
-        cancelPendingFocusAssert();
-        recordWindowFocus(nextTarget.hash);
-        setEventGuard(220);
-        focusWindowReliably(meta.win);
-        renderPersistentHUD(ctx.screen);
-        renderFrameTabBars(ctx.screen);
-      }
+      focusResolvedFloatingWindow(ctx, nextTarget.hash);
       return;
     }
-    const nextFrame = nextTarget.frame;
-    ctx.activeFrameId = nextFrame.id;
-    normalizeFrameTabsAndScroll(nextFrame);
-    if (nextFrame.tabs.length === 0) {
-      STATE.armedEmptyFrame = {
-        frameId: nextFrame.id,
-        originWinHash,
-        timestamp: nowMs()
-      };
-      applyLayout(ctx.screen, {
-        forceResize: false,
-        raiseActive: false,
-        focusActive: false
-      });
-    } else {
-      STATE.armedEmptyFrame = null;
-      const nextTabHash = nextFrame.tabs[nextFrame.activeTab];
-      if (nextTabHash) recordWindowFocus(nextTabHash);
-      applyLayout(ctx.screen, {
-        forceResize: false,
-        raiseActive: true,
-        focusActive: true
-      });
-    }
+    focusResolvedFrame(ctx, nextTarget.frame, originWinHash);
   }
   function switchTabInActiveFrame(indexOrDelta, isRelative) {
     const ctx = getActiveTreeContext();
@@ -11213,6 +11344,8 @@
     "cycle_all",
     "cycle_tab",
     "cycle_frame",
+    "notion_tab",
+    "notion_sub",
     "focus_tab",
     "scroll_tabs",
     "last_win",
@@ -11530,8 +11663,8 @@
         `focus_screen ${i}`
       );
     }
-    bindNavKey("tab", MOD, () => cycleFrameFocus(1), "cycle_frame next");
-    bindNavKey("tab", ALTMOD, () => cycleFrameFocus(-1), "cycle_frame prev");
+    bindNavKey("tab", MOD, () => notionCycleHorizontalOrTopLevel(1), "notion_tab next");
+    bindNavKey("tab", ALTMOD, () => notionCycleHorizontalOrTopLevel(-1), "notion_tab prev");
     bindKey(
       "r",
       ALTMOD,
@@ -11583,8 +11716,8 @@
     bindNavKey("[", ALTMOD, () => scrollActiveFrameTabs(-1), "scroll_tabs prev");
     bindKey("]", MOD, () => moveTabInActiveFrame(1), "move_tab next");
     bindKey("[", MOD, () => moveTabInActiveFrame(-1), "move_tab prev");
-    bindNavKey("w", MOD, () => cycleFrameFocus(1), "cycle_frame next");
-    bindNavKey("w", ALTMOD, () => cycleFrameFocus(-1), "cycle_frame prev");
+    bindNavKey("w", MOD, () => notionCycleVerticalSubLevel(1), "notion_sub next");
+    bindNavKey("w", ALTMOD, () => notionCycleVerticalSubLevel(-1), "notion_sub prev");
     bindKey("i", MOD, () => splitActiveFrame("h"), "split h");
     bindKey("i", ALTMOD, () => splitActiveFrame("v"), "split v");
     bindKey("x", MOD, () => destroyActiveFrame(), "remove");
@@ -12235,11 +12368,32 @@
       name: "cycle_frame",
       options: "<next|prev>",
       defaultKeys: "none",
-      fakeNotionKeys: "META+Tab/W (next), ALTMETA+Tab/W (prev)",
       desc: "Cycle focus across split frames & floating windows in workspace",
       resolve: (arg) => {
         const step = resolveStepArg(arg);
         return step ? () => cycleFrameFocus(step) : null;
+      }
+    },
+    {
+      name: "notion_tab",
+      options: "<next|prev>",
+      defaultKeys: "none",
+      fakeNotionKeys: "META+Tab (right/top-level), ALTMETA+Tab (left/top-level)",
+      desc: "NotionWM right/left or top-level (floating) focus navigation",
+      resolve: (arg) => {
+        const step = resolveStepArg(arg);
+        return step ? () => notionCycleHorizontalOrTopLevel(step) : null;
+      }
+    },
+    {
+      name: "notion_sub",
+      options: "<next|prev>",
+      defaultKeys: "none",
+      fakeNotionKeys: "META+W (down), ALTMETA+W (up)",
+      desc: "NotionWM down/up sub-level frame navigation within tiling",
+      resolve: (arg) => {
+        const step = resolveStepArg(arg);
+        return step ? () => notionCycleVerticalSubLevel(step) : null;
       }
     },
     {

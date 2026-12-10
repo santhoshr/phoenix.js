@@ -8,6 +8,8 @@ import {
   getActiveContextWindow,
   moveFocusedWindowToOrFromScratchpad,
   moveTabInActiveFrame,
+  notionCycleHorizontalOrTopLevel,
+  notionCycleVerticalSubLevel,
   scrollActiveFrameTabs,
   splitActiveFrame,
   switchTabInActiveFrame,
@@ -183,6 +185,8 @@ export const NAV_ACTION_NAMES = new Set<string>([
   'cycle_all',
   'cycle_tab',
   'cycle_frame',
+  'notion_tab',
+  'notion_sub',
   'focus_tab',
   'scroll_tabs',
   'last_win',
@@ -550,9 +554,9 @@ function registerNotionWMKeybindings(): void {
     );
   }
 
-  // Forward / Backward circulate split focus
-  bindNavKey('tab', MOD, () => cycleFrameFocus(1), 'cycle_frame next');
-  bindNavKey('tab', ALTMOD, () => cycleFrameFocus(-1), 'cycle_frame prev');
+  // Forward / Backward horizontal or top-level circulate (raboof/notion META+Tab / ALTMETA+Tab)
+  bindNavKey('tab', MOD, () => notionCycleHorizontalOrTopLevel(1), 'notion_tab next');
+  bindNavKey('tab', ALTMOD, () => notionCycleHorizontalOrTopLevel(-1), 'notion_tab prev');
 
   // Raise focused object
   bindKey(
@@ -617,9 +621,9 @@ function registerNotionWMKeybindings(): void {
   bindKey(']', MOD, () => moveTabInActiveFrame(1), 'move_tab next');
   bindKey('[', MOD, () => moveTabInActiveFrame(-1), 'move_tab prev');
 
-  // Tilings
-  bindNavKey('w', MOD, () => cycleFrameFocus(1), 'cycle_frame next');
-  bindNavKey('w', ALTMOD, () => cycleFrameFocus(-1), 'cycle_frame prev');
+  // Tilings (raboof/notion META+W / ALTMETA+W: vertical / sub-level frame navigation)
+  bindNavKey('w', MOD, () => notionCycleVerticalSubLevel(1), 'notion_sub next');
+  bindNavKey('w', ALTMOD, () => notionCycleVerticalSubLevel(-1), 'notion_sub prev');
   bindKey('i', MOD, () => splitActiveFrame('h'), 'split h');
   bindKey('i', ALTMOD, () => splitActiveFrame('v'), 'split v');
   bindKey('x', MOD, () => destroyActiveFrame(), 'remove');
@@ -1334,11 +1338,32 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     name: 'cycle_frame',
     options: '<next|prev>',
     defaultKeys: 'none',
-    fakeNotionKeys: 'META+Tab/W (next), ALTMETA+Tab/W (prev)',
     desc: 'Cycle focus across split frames & floating windows in workspace',
     resolve: (arg) => {
       const step = resolveStepArg(arg);
       return step ? () => cycleFrameFocus(step) : null;
+    },
+  },
+  {
+    name: 'notion_tab',
+    options: '<next|prev>',
+    defaultKeys: 'none',
+    fakeNotionKeys: 'META+Tab (right/top-level), ALTMETA+Tab (left/top-level)',
+    desc: 'NotionWM right/left or top-level (floating) focus navigation',
+    resolve: (arg) => {
+      const step = resolveStepArg(arg);
+      return step ? () => notionCycleHorizontalOrTopLevel(step) : null;
+    },
+  },
+  {
+    name: 'notion_sub',
+    options: '<next|prev>',
+    defaultKeys: 'none',
+    fakeNotionKeys: 'META+W (down), ALTMETA+W (up)',
+    desc: 'NotionWM down/up sub-level frame navigation within tiling',
+    resolve: (arg) => {
+      const step = resolveStepArg(arg);
+      return step ? () => notionCycleVerticalSubLevel(step) : null;
     },
   },
   {

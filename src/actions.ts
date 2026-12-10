@@ -48,6 +48,7 @@ import {
 } from './workspaces';
 import type {
   FrameNode,
+  LayoutNode,
   SplitDirection,
   SplitNode,
   TreeContext,
@@ -346,6 +347,236 @@ function getContextFloatingHashes(ctx: TreeContext): number[] {
   return out;
 }
 
+function focusResolvedFrame(
+  ctx: TreeContext,
+  nextFrame: FrameNode,
+  originWinHash: number | null
+): void {
+  ctx.activeFrameId = nextFrame.id;
+  normalizeFrameTabsAndScroll(nextFrame);
+
+  if (nextFrame.tabs.length === 0) {
+    // Switched to an empty split: arm it so the next window/app opened or activated tiles here!
+    STATE.armedEmptyFrame = {
+      frameId: nextFrame.id,
+      originWinHash,
+      timestamp: nowMs(),
+    };
+    applyLayout(ctx.screen, {
+      forceResize: false,
+      raiseActive: false,
+      focusActive: false,
+    });
+  } else {
+    STATE.armedEmptyFrame = null;
+    // Record nextFrame's active tab BEFORE applyLayout so getWorkspacePreferredFocusHash()
+    // ranks it ahead of any previously focused floating window instead of snapping back to float!
+    const nextTabHash = nextFrame.tabs[nextFrame.activeTab];
+    if (nextTabHash) recordWindowFocus(nextTabHash);
+    applyLayout(ctx.screen, {
+      forceResize: false,
+      raiseActive: true,
+      focusActive: true,
+    });
+  }
+}
+
+function focusResolvedFloatingWindow(ctx: TreeContext, targetHash: number): void {
+  const meta = STATE.windows[targetHash];
+  if (!meta || !meta.win) return;
+  STATE.armedEmptyFrame = null;
+  cancelPendingFocusAssert();
+  recordWindowFocus(targetHash);
+  setEventGuard(220);
+  focusWindowReliably(meta.win);
+  renderPersistentHUD(ctx.screen);
+  renderFrameTabBars(ctx.screen);
+}
+
+function getNodeRecencyRank(node: LayoutNode, activeFrameId: string): number {
+  if (node.type === 'frame') {
+    if (node.id === activeFrameId) return -1;
+    let best = Infinity;
+    for (const h of node.tabs) {
+      const idx = STATE.focusHistory.indexOf(h);
+      if (idx >= 0 && idx < best) best = idx;
+    }
+    return best;
+  }
+  return Math.min(
+    getNodeRecencyRank(node.first, activeFrameId),
+    getNodeRecencyRank(node.second, activeFrameId)
+  );
+}
+
+function pickTodirInSubtree(
+  node: LayoutNode,
+  hDir: 'left' | 'right' | 'any',
+  vDir: 'up' | 'down' | 'any',
+  activeFrameId: string
+): FrameNode {
+  if (node.type === 'frame') return node;
+  if (node.dir === 'v') {
+    if (hDir === 'left') return pickTodirInSubtree(node.first, hDir, vDir, activeFrameId);
+    if (hDir === 'right') return pickTodirInSubtree(node.second, hDir, vDir, activeFrameId);
+  } else {
+    if (vDir === 'up') return pickTodirInSubtree(node.first, hDir, vDir, activeFrameId);
+    if (vDir === 'down') return pickTodirInSubtree(node.second, hDir, vDir, activeFrameId);
+  }
+  const rankFirst = getNodeRecencyRank(node.first, activeFrameId);
+  const rankSecond = getNodeRecencyRank(node.second, activeFrameId);
+  const branch = rankSecond < rankFirst ? node.second : node.first;
+  return pickTodirInSubtree(branch, hDir, vDir, activeFrameId);
+}
+
+function findFramePath(
+  node: LayoutNode,
+  targetId: string,
+  path: Array<{ parent: SplitNode; side: 'first' | 'second' }>
+): boolean {
+  if (node.type === 'frame') return node.id === targetId;
+  if (findFramePath(node.first, targetId, path)) {
+    path.push({ parent: node, side: 'first' });
+    return true;
+  }
+  if (findFramePath(node.second, targetId, path)) {
+    path.push({ parent: node, side: 'second' });
+    return true;
+  }
+  return false;
+}
+
+function findSplitNeighbor(
+  root: LayoutNode,
+  frameId: string,
+  axis: SplitDirection,
+  forward: boolean,
+  activeFrameId: string
+): FrameNode | null {
+  const path: Array<{ parent: SplitNode; side: 'first' | 'second' }> = [];
+  if (!findFramePath(root, frameId, path)) return null;
+
+  // `findFramePath` pushed bottom-up (innermost parent at index 0)
+  for (const step of path) {
+    if (step.parent.dir !== axis) continue;
+    if (forward && step.side === 'first') {
+      return axis === 'v'
+        ? pickTodirInSubtree(step.parent.second, 'left', 'any', activeFrameId)
+        : pickTodirInSubtree(step.parent.second, 'any', 'up', activeFrameId);
+    }
+    if (!forward && step.side === 'second') {
+      return axis === 'v'
+        ? pickTodirInSubtree(step.parent.first, 'right', 'any', activeFrameId)
+        : pickTodirInSubtree(step.parent.first, 'any', 'down', activeFrameId);
+    }
+  }
+  return null;
+}
+
+/**
+ * raboof/notion `META+Tab` / `ALTMETA+Tab` (`ioncore.goto_next(_chld, 'right'|'left')`):
+ * moves horizontally (left/right) across columns within the tiling, ascending to top-level
+ * floating windows when crossing the edge (or wrapping horizontally if none).
+ */
+export function notionCycleHorizontalOrTopLevel(delta: number): void {
+  const ctx = getActiveTreeContext();
+  if (
+    (!ctx.isScratchpad && ctx.workspace && ctx.workspace.floating) ||
+    (ctx.isScratchpad && ctx.screenState.scratchpad.floating)
+  ) {
+    switchTabInActiveFrame(delta, true);
+    return;
+  }
+
+  const currentWin = Window.focused() || getActiveContextWindow();
+  const originWinHash = currentWin ? registerWindow(currentWin) : null;
+  if (originWinHash) recordWindowFocus(originWinHash);
+
+  const floatingHashes = getContextFloatingHashes(ctx);
+  const forward = delta >= 0;
+  const curFloatIdx = originWinHash !== null ? floatingHashes.indexOf(originWinHash) : -1;
+
+  if (curFloatIdx >= 0) {
+    if (forward) {
+      if (curFloatIdx + 1 < floatingHashes.length) {
+        focusResolvedFloatingWindow(ctx, floatingHashes[curFloatIdx + 1]);
+        return;
+      }
+      const leftFrame = pickTodirInSubtree(ctx.root, 'left', 'any', ctx.activeFrameId);
+      focusResolvedFrame(ctx, leftFrame, originWinHash);
+      return;
+    }
+    if (curFloatIdx - 1 >= 0) {
+      focusResolvedFloatingWindow(ctx, floatingHashes[curFloatIdx - 1]);
+      return;
+    }
+    const rightFrame = pickTodirInSubtree(ctx.root, 'right', 'any', ctx.activeFrameId);
+    focusResolvedFrame(ctx, rightFrame, originWinHash);
+    return;
+  }
+
+  const curFrame = findFrameById(ctx.root, ctx.activeFrameId);
+  if (!curFrame) {
+    if (floatingHashes.length > 0) {
+      focusResolvedFloatingWindow(ctx, forward ? floatingHashes[0] : floatingHashes[floatingHashes.length - 1]);
+    }
+    return;
+  }
+
+  const neighbor = findSplitNeighbor(ctx.root, curFrame.id, 'v', forward, ctx.activeFrameId);
+  if (neighbor && neighbor.id !== curFrame.id) {
+    focusResolvedFrame(ctx, neighbor, originWinHash);
+    return;
+  }
+
+  if (floatingHashes.length > 0) {
+    focusResolvedFloatingWindow(ctx, forward ? floatingHashes[0] : floatingHashes[floatingHashes.length - 1]);
+    return;
+  }
+
+  const wrapped = pickTodirInSubtree(ctx.root, forward ? 'left' : 'right', 'any', ctx.activeFrameId);
+  if (wrapped && wrapped.id !== curFrame.id) {
+    focusResolvedFrame(ctx, wrapped, originWinHash);
+  }
+}
+
+/**
+ * raboof/notion `META+W` / `ALTMETA+W` (`ioncore.goto_next(_sub, 'down'|'up', {no_ascend=_})`):
+ * moves vertically (down/up) across sub-level splits within the tiling, wrapping inside the
+ * active column without ascending to floating windows.
+ */
+export function notionCycleVerticalSubLevel(delta: number): void {
+  const ctx = getActiveTreeContext();
+  if (
+    (!ctx.isScratchpad && ctx.workspace && ctx.workspace.floating) ||
+    (ctx.isScratchpad && ctx.screenState.scratchpad.floating)
+  ) {
+    return;
+  }
+
+  const currentWin = Window.focused() || getActiveContextWindow();
+  const originWinHash = currentWin ? registerWindow(currentWin) : null;
+  if (originWinHash) recordWindowFocus(originWinHash);
+
+  const floatingHashes = getContextFloatingHashes(ctx);
+  if (originWinHash !== null && floatingHashes.includes(originWinHash)) {
+    return;
+  }
+
+  const curFrame = findFrameById(ctx.root, ctx.activeFrameId);
+  if (!curFrame) return;
+
+  const forward = delta >= 0;
+  const neighbor = findSplitNeighbor(ctx.root, curFrame.id, 'h', forward, ctx.activeFrameId);
+  const target =
+    neighbor ||
+    pickTodirInSubtree(ctx.root, 'any', forward ? 'up' : 'down', ctx.activeFrameId);
+
+  if (target && target.id !== curFrame.id) {
+    focusResolvedFrame(ctx, target, originWinHash);
+  }
+}
+
 export function cycleFrameFocus(delta: number): void {
   const ctx = getActiveTreeContext();
   if (
@@ -386,47 +617,11 @@ export function cycleFrameFocus(delta: number): void {
 
   const nextTarget = targets[(curIdx + delta + targets.length) % targets.length];
   if (nextTarget.type === 'float') {
-    const meta = STATE.windows[nextTarget.hash];
-    if (meta && meta.win) {
-      STATE.armedEmptyFrame = null;
-      cancelPendingFocusAssert();
-      recordWindowFocus(nextTarget.hash);
-      setEventGuard(220);
-      focusWindowReliably(meta.win);
-      renderPersistentHUD(ctx.screen);
-      renderFrameTabBars(ctx.screen);
-    }
+    focusResolvedFloatingWindow(ctx, nextTarget.hash);
     return;
   }
 
-  const nextFrame = nextTarget.frame;
-  ctx.activeFrameId = nextFrame.id;
-  normalizeFrameTabsAndScroll(nextFrame);
-
-  if (nextFrame.tabs.length === 0) {
-    // Switched to an empty split: arm it so the next window/app opened or activated tiles here!
-    STATE.armedEmptyFrame = {
-      frameId: nextFrame.id,
-      originWinHash,
-      timestamp: nowMs(),
-    };
-    applyLayout(ctx.screen, {
-      forceResize: false,
-      raiseActive: false,
-      focusActive: false,
-    });
-  } else {
-    STATE.armedEmptyFrame = null;
-    // Record nextFrame's active tab BEFORE applyLayout so getWorkspacePreferredFocusHash()
-    // ranks it ahead of any previously focused floating window instead of snapping back to float!
-    const nextTabHash = nextFrame.tabs[nextFrame.activeTab];
-    if (nextTabHash) recordWindowFocus(nextTabHash);
-    applyLayout(ctx.screen, {
-      forceResize: false,
-      raiseActive: true,
-      focusActive: true,
-    });
-  }
+  focusResolvedFrame(ctx, nextTarget.frame, originWinHash);
 }
 
 /**
