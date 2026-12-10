@@ -181,6 +181,7 @@ internal static class Program
         modals.DiagnosticLog += msg => phoenix.Log(msg);
         desktopBg.DiagnosticLog += msg => phoenix.LogDebug(msg);
         winEvents.ShellForeground += _ => desktopBg.OnShellForeground();
+        winEvents.WindowFocused += _ => desktopBg.OnForegroundChanged();
         keyboardHook.Trace = msg => phoenix.LogDebug(msg);
         winEvents.WindowOpened += h => phoenix.LogDebug($"windowDidOpen hwnd=0x{h:X} title='{WindowInfo.GetTitle(h)}' class={WindowInfo.GetClassName(h)}");
         winEvents.WindowClosed += h => phoenix.LogDebug($"windowDidClose hwnd=0x{h:X}");

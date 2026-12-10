@@ -21,8 +21,8 @@ public sealed class TopBarForm : Form
     private const int MaNoActivate = 3;
 
     private static readonly Color BarBg = Color.FromArgb(0xFF, 0x10, 0x10, 0x10);
-    private static readonly Color ActiveTagBg = Color.FromArgb(0xFF, 0x34, 0x5F, 0x0C);
-    private static readonly Color VisibleTagBg = Color.FromArgb(0xFF, 0x9C, 0xA6, 0x68);
+    private static readonly SolidBrush HlwmActiveTagBrush = new(Color.FromArgb(0xFF, 0x34, 0x5F, 0x0C));
+    private static readonly SolidBrush HlwmVisibleTagBrush = new(Color.FromArgb(0xFF, 0x9C, 0xA6, 0x68));
     private static readonly Color VisibleTagFg = Color.FromArgb(0xFF, 0x14, 0x14, 0x14);
     private static readonly Color OccupiedTagFg = Color.FromArgb(0xFF, 0xFF, 0xFF, 0xFF);
     private static readonly Color EmptyTagFg = Color.FromArgb(0xFF, 0xAB, 0xAB, 0xAB);
@@ -32,8 +32,8 @@ public sealed class TopBarForm : Form
 
     // NotionWM look_newviolet top bar palette (used ONLY when mode == "notion")
     private static readonly Color NotionBarBg = Color.FromArgb(0xFF, 0x1C, 0x1C, 0x22);
-    private static readonly Color NotionActiveTagBg = Color.FromArgb(0xFF, 0x66, 0x66, 0x99);
-    private static readonly Color NotionVisibleTagBg = Color.FromArgb(0xFF, 0x48, 0x48, 0x68);
+    private static readonly SolidBrush NotionActiveTagBrush = new(Color.FromArgb(0xFF, 0x66, 0x66, 0x99));
+    private static readonly SolidBrush NotionVisibleTagBrush = new(Color.FromArgb(0xFF, 0x48, 0x48, 0x68));
     private static readonly Color NotionVisibleTagFg = Color.FromArgb(0xFF, 0xE0, 0xE0, 0xF0);
     private static readonly Color NotionEmptyTagFg = Color.FromArgb(0xFF, 0x7A, 0x7A, 0x8C);
     private static readonly Color NotionSepFg = Color.FromArgb(0xFF, 0x66, 0x66, 0x99);
@@ -42,6 +42,8 @@ public sealed class TopBarForm : Form
 
     private const TextFormatFlags DrawFlags =
         TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter;
+    private const TextFormatFlags TitleDrawFlags =
+        DrawFlags | TextFormatFlags.EndEllipsis;
 
     private LiveHudSnapshot? _snapshot;
     private Rectangle _targetBounds;
@@ -125,7 +127,7 @@ public sealed class TopBarForm : Form
         return Math.Max(16, (int)Math.Ceiling(LogicalHeight * scale));
     }
 
-    public void UpdateSnapshot(LiveHudSnapshot snapshot, Rectangle monitorWorkArea, uint dpi, bool forceRepaint = false)
+    public void UpdateSnapshot(LiveHudSnapshot snapshot, Rectangle monitorWorkArea, uint dpi, bool hiddenByFullscreen = false, bool forceRepaint = false)
     {
         _snapshot = snapshot;
         int barH = ComputeBarHeight(dpi);
@@ -144,6 +146,12 @@ public sealed class TopBarForm : Form
             old.Dispose();
         }
 
+        if (hiddenByFullscreen)
+        {
+            if (Visible) Hide();
+            return;
+        }
+
         if (!IsHandleCreated)
         {
             Bounds = bounds;
@@ -159,6 +167,11 @@ public sealed class TopBarForm : Form
         {
             Invalidate();
         }
+    }
+
+    public void HideIfVisible()
+    {
+        if (Visible) Hide();
     }
 
     public void ReassertVisible()
@@ -191,8 +204,8 @@ public sealed class TopBarForm : Form
         bool isNotion = snap?.IsNotionMode == true;
 
         var barBg = isNotion ? NotionBarBg : BarBg;
-        var activeTagBg = isNotion ? NotionActiveTagBg : ActiveTagBg;
-        var visibleTagBg = isNotion ? NotionVisibleTagBg : VisibleTagBg;
+        var activeBrush = isNotion ? NotionActiveTagBrush : HlwmActiveTagBrush;
+        var visibleBrush = isNotion ? NotionVisibleTagBrush : HlwmVisibleTagBrush;
         var visibleTagFg = isNotion ? NotionVisibleTagFg : VisibleTagFg;
         var emptyTagFg = isNotion ? NotionEmptyTagFg : EmptyTagFg;
         var sepColor = isNotion ? NotionSepFg : SepGreen;
@@ -209,9 +222,6 @@ public sealed class TopBarForm : Form
 
         if (snap is not null)
         {
-            using var activeBrush = new SolidBrush(activeTagBg);
-            using var visibleBrush = new SolidBrush(visibleTagBg);
-
             int maxTagsRight = (int)(Width * 0.65f);
             foreach (var w in snap.Workspaces)
             {
@@ -252,7 +262,8 @@ public sealed class TopBarForm : Form
                 if (maxTitleW > 24)
                 {
                     string clipped = title.Length > 64 ? string.Concat(title.AsSpan(0, 63), "~") : title;
-                    DrawSegment(g, clipped, cursorX, maxTitleW, titleFg);
+                    var titleRect = new Rectangle(cursorX, 0, maxTitleW, Height);
+                    TextRenderer.DrawText(g, clipped, _font, titleRect, titleFg, TitleDrawFlags);
                 }
             }
         }

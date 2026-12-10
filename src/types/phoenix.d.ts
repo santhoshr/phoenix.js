@@ -96,6 +96,7 @@ declare class Screen {
   flippedFrame(): Rectangle;
   visibleFrame(): Rectangle;
   flippedVisibleFrame(): Rectangle;
+  scale?: () => number;
   next(): Screen;
   previous(): Screen;
   currentSpace(): Space | undefined;

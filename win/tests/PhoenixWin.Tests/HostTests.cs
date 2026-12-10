@@ -255,6 +255,57 @@ public sealed class HostTests
         Assert.NotEqual(s1.ComputeBarRenderKey(100), s2.ComputeBarRenderKey(100));
         Assert.NotEqual(s1.ComputeBarRenderKey(100), s1.ComputeBarRenderKey(101));
 
+        // Notion mode frames key tracks activeTab, tabs, and taggedTabs while remaining decoupled from bar title/clock
+        var n1 = new LiveHudSnapshot
+        {
+            Screen = @"\\.\DISPLAY1",
+            Mode = "notion",
+            TabBarHeight = 20,
+            ActiveTitle = "Tab1",
+            Frames =
+            [
+                new LiveHudFrame
+                {
+                    Id = "F0", X = 0, Y = 0, W = 1, H = 1, Active = true, Count = 2,
+                    ActiveTab = 0, Tabs = ["kitty", "code"], TaggedTabs = [false, true],
+                },
+            ],
+        };
+        var n2 = new LiveHudSnapshot
+        {
+            Screen = @"\\.\DISPLAY1",
+            Mode = "notion",
+            TabBarHeight = 20,
+            ActiveTitle = "Different",
+            Frames =
+            [
+                new LiveHudFrame
+                {
+                    Id = "F0", X = 0, Y = 0, W = 1, H = 1, Active = true, Count = 2,
+                    ActiveTab = 0, Tabs = ["kitty", "code"], TaggedTabs = [false, true],
+                },
+            ],
+        };
+        var n3 = new LiveHudSnapshot
+        {
+            Screen = @"\\.\DISPLAY1",
+            Mode = "notion",
+            TabBarHeight = 20,
+            ActiveTitle = "Different",
+            Frames =
+            [
+                new LiveHudFrame
+                {
+                    Id = "F0", X = 0, Y = 0, W = 1, H = 1, Active = true, Count = 2,
+                    ActiveTab = 1, Tabs = ["kitty", "code"], TaggedTabs = [true, true],
+                },
+            ],
+        };
+        Assert.True(n1.IsNotionMode);
+        Assert.Equal(n1.ComputeFramesRenderKey(), n2.ComputeFramesRenderKey());
+        Assert.NotEqual(n1.ComputeFramesRenderKey(), n3.ComputeFramesRenderKey());
+        Assert.NotEqual(s1.ComputeBarRenderKey(100), n1.ComputeBarRenderKey(100));
+
         // DPI scaling for 18px logical top bar
         Assert.Equal(18, TopBarForm.ComputeBarHeight(96));
         Assert.Equal(23, TopBarForm.ComputeBarHeight(120));
@@ -310,9 +361,15 @@ public sealed class HostTests
                     var m = new Modal();
                     m.appearance = 'hlwm-tab-active';
                     m.text = 'F0 | 1:term';
-                    m.appearance = 'hlwm-tab-normal';
+                    m.appearance = 'notion-tab-active';
+                    m.appearance = 'notion-tab-normal';
+                    var scr = Screen.main();
+                    var scaleVal = scr && typeof scr.scale === 'function' ? scr.scale() : 0;
+                    if (scaleVal < 1) throw new Error('Expected Screen.scale() >= 1');
                     Phoenix.publishHud({
-                        screen: Screen.main() ? Screen.main().identifier() : '',
+                        screen: scr ? scr.identifier() : '',
+                        mode: 'notion',
+                        tabBarHeight: 20,
                         activeWsIndex: 0,
                         activeWsName: '1',
                         activeTitle: 'kitty',
@@ -320,9 +377,15 @@ public sealed class HostTests
                         floating: false,
                         paused: false,
                         workspaces: [{ index: 0, name: '1', count: 1, active: true, visible: false }],
-                        frames: [{ id: 'F0', x: 0, y: 0, w: 1, h: 1, active: true, layout: 'vertical', count: 1, title: 'kitty' }]
+                        frames: [
+                            { id: 'F0', x: 0, y: 0, w: 0.5, h: 1, active: true, layout: 'max', count: 2, title: 'kitty', activeTab: 0, tabs: ['kitty', 'code'], taggedTabs: [true, false] },
+                            { id: 'F1', x: 0.5, y: 0, w: 0.5, h: 1, active: false, layout: 'max', count: 0, title: '', activeTab: 0, tabs: [], taggedTabs: [] }
+                        ]
                     });
                 """, "hud-test.js");
+
+                // Pump briefly so WinForms OnPaint builds the cached backbuffer in Notion mode
+                System.Windows.Forms.Application.DoEvents();
 
                 host.Evaluate("Phoenix.publishHud(null);");
             }

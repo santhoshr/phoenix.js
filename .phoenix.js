@@ -20,6 +20,30 @@
   function isNonMac() {
     return isWindows() || isLinux();
   }
+  function getScreenScale(scr) {
+    if (!isWindows() || !scr) return 1;
+    try {
+      if (typeof scr.scale === "function") {
+        const s = Number(scr.scale());
+        if (s > 1 && isFinite(s)) return s;
+      }
+    } catch (e) {
+    }
+    return 1;
+  }
+  function getScreenScaleById(screenId) {
+    if (!isWindows() || !screenId) return 1;
+    try {
+      const all = Screen.all();
+      for (let i = 0; i < all.length; i++) {
+        if (all[i].identifier() === screenId) {
+          return getScreenScale(all[i]);
+        }
+      }
+    } catch (e) {
+    }
+    return 1;
+  }
   function defaultTerminalApps() {
     if (isWindows()) {
       return ["WindowsTerminal", "wezterm-gui", "alacritty", "pwsh", "cmd"];
@@ -574,13 +598,14 @@
     delete boxes["physical"];
     return { physicalBox: physBox, vmBoxes: boxes };
   }
-  function getEffectivePhysicalBounds(screenState, svf) {
+  function getEffectivePhysicalBounds(screenState, svf, scr) {
     const { physicalBox } = getEffectiveMonitorBoxes(screenState);
     const rawPad = screenState.physicalPad;
+    const bottomBarH = STATE.fakeNotionWM && STATE.desktopBg ? Math.ceil(18 * (scr ? getScreenScale(scr) : getScreenScaleById(screenState.screenId))) : 0;
     const effectivePad = STATE.fakeNotionWM && STATE.desktopBg ? {
       top: 0,
       right: rawPad?.right || 0,
-      bottom: Math.max(18, rawPad?.bottom || 0),
+      bottom: Math.max(bottomBarH, rawPad?.bottom || 0),
       left: rawPad?.left || 0
     } : rawPad;
     return applyMonitorPadding(physicalBox ? boxToRect(svf, physicalBox) : svf, effectivePad);
@@ -2776,7 +2801,7 @@
         const baseRect = rects[targetFrame.id];
         if (baseRect) {
           const effRect = getEffectiveFrameRect(targetFrame, baseRect, ctx.bounds, CONFIG.GAP);
-          const clientRects = computeFrameClientRects(targetFrame, effRect);
+          const clientRects = computeFrameClientRects(targetFrame, effRect, ctx.screen);
           const targetRect = getWindowTargetRect(activeHash, clientRects[targetFrame.activeTab] || effRect);
           unparkWindow(activeHash);
           if (!activeMeta.lastAppliedRect || !rectAlmostEqual(activeMeta.lastAppliedRect, targetRect, 3)) {
@@ -6717,14 +6742,19 @@
     return target;
   }
   var NOTION_TAB_STRIP_HEIGHT = 20;
-  function computeFrameClientRects(frame, rawRect) {
+  function getNotionTabStripHeight(scr) {
+    const s = getScreenScale(scr);
+    return s > 1 ? Math.round(NOTION_TAB_STRIP_HEIGHT * s) : NOTION_TAB_STRIP_HEIGHT;
+  }
+  function computeFrameClientRects(frame, rawRect, scr) {
     const n = frame.tabs.length;
     if (n === 0) return [];
-    const rect = STATE.fakeNotionWM && STATE.desktopBg && rawRect.height > NOTION_TAB_STRIP_HEIGHT + 40 ? {
+    const stripH = getNotionTabStripHeight(scr);
+    const rect = STATE.fakeNotionWM && STATE.desktopBg && rawRect.height > stripH + 40 ? {
       x: rawRect.x,
-      y: rawRect.y + NOTION_TAB_STRIP_HEIGHT,
+      y: rawRect.y + stripH,
       width: rawRect.width,
-      height: rawRect.height - NOTION_TAB_STRIP_HEIGHT
+      height: rawRect.height - stripH
     } : rawRect;
     const algo = frame.layout || "vertical";
     if (n === 1 || algo === "max") {
@@ -6803,7 +6833,7 @@
     const opts = options || {};
     normalizeFrameTabsAndScroll(frame);
     if (frame.tabs.length === 0) return;
-    const clientRects = computeFrameClientRects(frame, rect);
+    const clientRects = computeFrameClientRects(frame, rect, opts.screen);
     const effectiveAlgo = frame.layout || "vertical";
     const isMultiTiled = frame.tabs.length > 1 && effectiveAlgo !== "max";
     const activeHashPre = frame.tabs[frame.activeTab];
@@ -6891,11 +6921,12 @@
       }
     }
     const rawZoomRect = computeZoomRect(bounds);
-    const zoomRect = !isScratchpad && STATE.fakeNotionWM && STATE.desktopBg && rawZoomRect.height > NOTION_TAB_STRIP_HEIGHT + 40 ? {
+    const stripH = getNotionTabStripHeight(scr);
+    const zoomRect = !isScratchpad && STATE.fakeNotionWM && STATE.desktopBg && rawZoomRect.height > stripH + 40 ? {
       x: rawZoomRect.x,
-      y: rawZoomRect.y + NOTION_TAB_STRIP_HEIGHT,
+      y: rawZoomRect.y + stripH,
       width: rawZoomRect.width,
-      height: rawZoomRect.height - NOTION_TAB_STRIP_HEIGHT
+      height: rawZoomRect.height - stripH
     } : rawZoomRect;
     const targetRect = STATE.shaded.has(activeHash) ? {
       x: zoomRect.x,
@@ -7039,7 +7070,8 @@
         forceResize: opts.forceResize,
         raiseActive: bringLayerToFront,
         bringToFront: bringLayerToFront,
-        focusActive: false
+        focusActive: false,
+        screen: scr
       });
     }
     const activeWsFrame = findFrameById(ws.root, ws.activeFrameId);
@@ -7049,7 +7081,8 @@
         forceResize: opts.forceResize,
         raiseActive: shouldFocusWs || bringLayerToFront || Boolean(opts.raiseActive) || activeWsFrame.maxH || activeWsFrame.maxV,
         bringToFront: bringLayerToFront,
-        focusActive: shouldFocusWs
+        focusActive: shouldFocusWs,
+        screen: scr
       });
     }
   }
@@ -7086,7 +7119,7 @@
         }
       }
       const physWs = ss.workspaces[ss.activeWsIndex];
-      const physBounds = getEffectivePhysicalBounds(ss, svf);
+      const physBounds = getEffectivePhysicalBounds(ss, svf, scr);
       const visibleVms = ss.virtualMonitors.filter((v) => isVirtualMonitorActiveForCurrentWs(v, ss));
       const activeMonitorHasWindow = spFocused ? spHasWindow : focusedVm ? workspaceHasAnyWindow(ss.workspaces[focusedVm.wsIndex]) : workspaceHasAnyWindow(physWs);
       const shouldRestackAll = Boolean(opts.raiseAll) && Boolean(opts.focusActive) && activeMonitorHasWindow;
@@ -7578,7 +7611,7 @@
       if (!ws) return;
       const svf = scr.flippedVisibleFrame();
       if (!svf || svf.width <= 0 || svf.height <= 0) return;
-      const physBounds = getEffectivePhysicalBounds(ss, svf);
+      const physBounds = getEffectivePhysicalBounds(ss, svf, scr);
       if (!physBounds || physBounds.width <= 0 || physBounds.height <= 0) return;
       const gap = Math.max(0, Number(CONFIG.GAP) || 0);
       const isNotion = Boolean(STATE.fakeNotionWM);
@@ -7970,7 +8003,7 @@
     if (!scratchpadOnly) {
       const physWs = ss.workspaces[ss.activeWsIndex];
       if (physWs && !physWs.floating) {
-        const physBounds = getEffectivePhysicalBounds(ss, svf);
+        const physBounds = getEffectivePhysicalBounds(ss, svf, scr);
         renderTreeBars(physWs.root, physWs.activeFrameId, physBounds, !focusedVm && !spFocused, physWs.zoomed);
       }
       for (const vm of ss.virtualMonitors) {

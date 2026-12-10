@@ -24,6 +24,35 @@ export function isNonMac(): boolean {
   return isWindows() || isLinux();
 }
 
+/**
+ * Returns the display DPI scale factor on Windows (where Screen coordinates are
+ * physical pixels under PerMonitorV2), or 1 on macOS/Linux (where Screen
+ * coordinates are already in logical points).
+ */
+export function getScreenScale(scr?: Screen | null): number {
+  if (!isWindows() || !scr) return 1;
+  try {
+    if (typeof scr.scale === 'function') {
+      const s = Number(scr.scale());
+      if (s > 1 && isFinite(s)) return s;
+    }
+  } catch (e) {}
+  return 1;
+}
+
+export function getScreenScaleById(screenId: string): number {
+  if (!isWindows() || !screenId) return 1;
+  try {
+    const all = Screen.all();
+    for (let i = 0; i < all.length; i++) {
+      if (all[i].identifier() === screenId) {
+        return getScreenScale(all[i]);
+      }
+    }
+  } catch (e) {}
+  return 1;
+}
+
 export function defaultTerminalApps(): string[] {
   if (isWindows()) {
     return ['WindowsTerminal', 'wezterm-gui', 'alacritty', 'pwsh', 'cmd'];

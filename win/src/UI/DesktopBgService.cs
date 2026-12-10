@@ -3,6 +3,8 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using PhoenixWin.Win32;
+using Windows.Win32;
+using Windows.Win32.Foundation;
 using WinFormsTimer = System.Windows.Forms.Timer;
 
 namespace PhoenixWin.UI;
@@ -148,6 +150,9 @@ public sealed class DesktopBgService : IDisposable
         public TopBarForm Bar { get; } = new();
         public string LastFramesKey { get; set; } = string.Empty;
         public string LastBarKey { get; set; } = string.Empty;
+        public Rectangle LastWorkArea { get; set; }
+        public uint LastDpi { get; set; }
+        public bool HiddenByFullscreen { get; set; }
         public LiveHudSnapshot? LastSnapshot { get; set; }
 
         public void HideAll()
@@ -156,6 +161,7 @@ public sealed class DesktopBgService : IDisposable
             if (Bar.Visible) Bar.Hide();
             LastFramesKey = string.Empty;
             LastBarKey = string.Empty;
+            HiddenByFullscreen = false;
         }
 
         public void Dispose()
@@ -164,6 +170,8 @@ public sealed class DesktopBgService : IDisposable
             Bar.Dispose();
         }
     }
+
+    private static readonly uint SelfPid = (uint)Environment.ProcessId;
 
     private readonly Displays _displays;
     private readonly Dictionary<string, MonitorSurfaces> _surfaces = new(StringComparer.OrdinalIgnoreCase);
@@ -226,9 +234,16 @@ public sealed class DesktopBgService : IDisposable
 
         string framesKey = snap.ComputeFramesRenderKey();
         string barKey = snap.ComputeBarRenderKey(minute);
+        bool geometryChanged = surf.LastWorkArea != target.WorkArea || surf.LastDpi != target.Dpi;
+        bool isFullscreen = IsMonitorCoveredByFullscreenApp(target);
+        bool fullscreenChanged = isFullscreen != surf.HiddenByFullscreen;
 
-        bool framesChanged = !surf.Bg.Visible || !string.Equals(framesKey, surf.LastFramesKey, StringComparison.Ordinal);
-        bool barChanged = !surf.Bar.Visible || !string.Equals(barKey, surf.LastBarKey, StringComparison.Ordinal);
+        surf.LastWorkArea = target.WorkArea;
+        surf.LastDpi = target.Dpi;
+        surf.HiddenByFullscreen = isFullscreen;
+
+        bool framesChanged = !surf.Bg.Visible || geometryChanged || !string.Equals(framesKey, surf.LastFramesKey, StringComparison.Ordinal);
+        bool barChanged = (!isFullscreen && !surf.Bar.Visible) || fullscreenChanged || geometryChanged || !string.Equals(barKey, surf.LastBarKey, StringComparison.Ordinal);
 
         if (framesChanged)
         {
@@ -239,7 +254,7 @@ public sealed class DesktopBgService : IDisposable
         if (barChanged)
         {
             surf.LastBarKey = barKey;
-            surf.Bar.UpdateSnapshot(snap, target.WorkArea, target.Dpi);
+            surf.Bar.UpdateSnapshot(snap, target.WorkArea, target.Dpi, hiddenByFullscreen: isFullscreen);
         }
 
         if (framesChanged || barChanged)
@@ -268,8 +283,41 @@ public sealed class DesktopBgService : IDisposable
         foreach (var (id, surf) in _surfaces)
         {
             if (!byId.TryGetValue(id, out var disp) || surf.LastSnapshot is null) continue;
+            bool isFs = IsMonitorCoveredByFullscreenApp(disp);
+            surf.LastWorkArea = disp.WorkArea;
+            surf.LastDpi = disp.Dpi;
+            surf.HiddenByFullscreen = isFs;
             surf.Bg.UpdateSnapshot(surf.LastSnapshot, disp.WorkArea, forceRepaint: true);
-            surf.Bar.UpdateSnapshot(surf.LastSnapshot, disp.WorkArea, disp.Dpi, forceRepaint: true);
+            surf.Bar.UpdateSnapshot(surf.LastSnapshot, disp.WorkArea, disp.Dpi, hiddenByFullscreen: isFs, forceRepaint: true);
+        }
+    }
+
+    /// <summary>
+    /// Hides or restores TopBarForm when a foreground window enters or leaves true fullscreen.
+    /// </summary>
+    public void OnForegroundChanged()
+    {
+        if (_disposed || !_enabled || _surfaces.Count == 0) return;
+
+        var all = _displays.All();
+        var byId = all.ToDictionary(d => d.Id, StringComparer.OrdinalIgnoreCase);
+        long minute = CurrentMinuteBucket();
+
+        foreach (var (id, surf) in _surfaces)
+        {
+            if (surf.LastSnapshot is null || !byId.TryGetValue(id, out var disp)) continue;
+            bool isFs = IsMonitorCoveredByFullscreenApp(disp);
+            if (isFs == surf.HiddenByFullscreen) continue;
+            surf.HiddenByFullscreen = isFs;
+            if (isFs)
+            {
+                surf.Bar.HideIfVisible();
+            }
+            else
+            {
+                surf.LastBarKey = surf.LastSnapshot.ComputeBarRenderKey(minute);
+                surf.Bar.UpdateSnapshot(surf.LastSnapshot, disp.WorkArea, disp.Dpi, hiddenByFullscreen: false, forceRepaint: true);
+            }
         }
     }
 
@@ -284,7 +332,10 @@ public sealed class DesktopBgService : IDisposable
         {
             if (surf.LastSnapshot is null) continue;
             surf.Bg.ReassertVisible();
-            surf.Bar.ReassertVisible();
+            if (!surf.HiddenByFullscreen)
+            {
+                surf.Bar.ReassertVisible();
+            }
         }
     }
 
@@ -321,10 +372,47 @@ public sealed class DesktopBgService : IDisposable
 
         foreach (var surf in _surfaces.Values)
         {
-            if (surf.LastSnapshot is null || !surf.Bar.Visible) continue;
+            if (surf.LastSnapshot is null || surf.HiddenByFullscreen || !surf.Bar.Visible) continue;
             surf.LastBarKey = surf.LastSnapshot.ComputeBarRenderKey(minute);
             surf.Bar.Invalidate();
         }
+    }
+
+    private bool IsMonitorCoveredByFullscreenApp(DisplayInfo disp)
+    {
+        var fg = PInvoke.GetForegroundWindow();
+        if (fg == HWND.Null) return false;
+
+        nint fgRaw;
+        unsafe { fgRaw = (nint)fg.Value; }
+
+        if (fgRaw == 0 || !WindowInfo.IsValid(fgRaw) || WindowInfo.IsIconic(fgRaw) || WindowInfo.IsCloaked(fgRaw))
+        {
+            return false;
+        }
+        if (WindowInfo.GetProcessId(fgRaw) == SelfPid) return false;
+
+        var cls = WindowInfo.GetClassName(fgRaw);
+        if (string.Equals(cls, "Progman", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(cls, "WorkerW", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(cls, "Shell_TrayWnd", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(cls, "Shell_SecondaryTrayWnd", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var fgDisp = _displays.FromWindow(fgRaw);
+        if (fgDisp is null || !string.Equals(fgDisp.Id, disp.Id, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var r = WindowInfo.GetWindowRect(fgRaw);
+        var b = disp.Bounds;
+        return r.Left <= b.Left + 2
+            && r.Top <= b.Top + 2
+            && r.Right >= b.Right - 2
+            && r.Bottom >= b.Bottom - 2;
     }
 
     private static DisplayInfo? ResolveDisplay(IReadOnlyList<DisplayInfo> displays, string? screenId)

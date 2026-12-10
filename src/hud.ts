@@ -309,7 +309,7 @@ function publishLiveHudSnapshot(scr: Screen, ss: ReturnType<typeof getScreenStat
     if (!ws) return;
     const svf = scr.flippedVisibleFrame();
     if (!svf || svf.width <= 0 || svf.height <= 0) return;
-    const physBounds = getEffectivePhysicalBounds(ss, svf);
+    const physBounds = getEffectivePhysicalBounds(ss, svf, scr);
     if (!physBounds || physBounds.width <= 0 || physBounds.height <= 0) return;
 
     const gap = Math.max(0, Number(CONFIG.GAP) || 0);
@@ -784,7 +784,7 @@ export function renderFrameTabBars(screen?: Screen): void {
   if (!scratchpadOnly) {
     const physWs = ss.workspaces[ss.activeWsIndex];
     if (physWs && !physWs.floating) {
-      const physBounds = getEffectivePhysicalBounds(ss, svf);
+      const physBounds = getEffectivePhysicalBounds(ss, svf, scr);
       renderTreeBars(physWs.root, physWs.activeFrameId, physBounds, !focusedVm && !spFocused, physWs.zoomed);
     }
 

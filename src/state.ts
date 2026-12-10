@@ -1,5 +1,5 @@
 import { CONFIG } from './config';
-import { isLinux } from './platform';
+import { getScreenScale, getScreenScaleById, isLinux } from './platform';
 import type {
   FrameNode,
   LayoutNode,
@@ -307,17 +307,25 @@ export function getEffectiveMonitorBoxes(screenState: ScreenState): {
   return { physicalBox: physBox, vmBoxes: boxes };
 }
 
-export function getEffectivePhysicalBounds(screenState: ScreenState, svf: Rectangle): Rectangle {
+export function getEffectivePhysicalBounds(
+  screenState: ScreenState,
+  svf: Rectangle,
+  scr?: Screen
+): Rectangle {
   const { physicalBox } = getEffectiveMonitorBoxes(screenState);
   const rawPad = screenState.physicalPad;
   // In fakeNotionWM + live desktopBg mode, the 18px status bar moves to the bottom:
-  // reclaim top bar padding and reserve 18px at the bottom without mutating saved herbstluftwm padding.
+  // reclaim top bar padding and reserve 18px (DPI-scaled on Windows) at the bottom without mutating saved herbstluftwm padding.
+  const bottomBarH =
+    STATE.fakeNotionWM && STATE.desktopBg
+      ? Math.ceil(18 * (scr ? getScreenScale(scr) : getScreenScaleById(screenState.screenId)))
+      : 0;
   const effectivePad: MonitorPadding | undefined =
     STATE.fakeNotionWM && STATE.desktopBg
       ? {
           top: 0,
           right: rawPad?.right || 0,
-          bottom: Math.max(18, rawPad?.bottom || 0),
+          bottom: Math.max(bottomBarH, rawPad?.bottom || 0),
           left: rawPad?.left || 0,
         }
       : rawPad;

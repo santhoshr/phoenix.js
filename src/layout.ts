@@ -1,5 +1,5 @@
 import { CONFIG } from './config';
-import { isNonMac, parkPoint } from './platform';
+import { getScreenScale, isNonMac, parkPoint } from './platform';
 import { renderFrameTabBars, renderPersistentHUD } from './hud';
 import { resolveRulePseudotileRectForHash } from './rules';
 import {
@@ -264,6 +264,11 @@ export function getWindowTargetRect(winHash: number, frameRect: Rectangle): Rect
 
 export const NOTION_TAB_STRIP_HEIGHT = 20;
 
+export function getNotionTabStripHeight(scr?: Screen | null): number {
+  const s = getScreenScale(scr);
+  return s > 1 ? Math.round(NOTION_TAB_STRIP_HEIGHT * s) : NOTION_TAB_STRIP_HEIGHT;
+}
+
 /**
  * Computes per-window rects inside a frame according to its herbstluftwm-style layout algorithm:
  * - 'max'        : all windows fill the frame (tabbed/stacked, active on top)
@@ -272,19 +277,20 @@ export const NOTION_TAB_STRIP_HEIGHT = 20;
  * - 'grid'       : windows arranged in a balanced 2D grid (last row expands to fill width)
  *
  * In fakeNotionWM + live desktopBg mode, reserves the top `NOTION_TAB_STRIP_HEIGHT` px
- * for the native look_newviolet segmented tab strip so every code path (applyLayout,
- * switchTabInActiveFrame, etc.) keeps client windows aligned flush below the strip.
+ * (DPI-scaled on Windows) for the native look_newviolet segmented tab strip so every code path
+ * (applyLayout, switchTabInActiveFrame, etc.) keeps client windows aligned flush below the strip.
  */
-export function computeFrameClientRects(frame: FrameNode, rawRect: Rectangle): Rectangle[] {
+export function computeFrameClientRects(frame: FrameNode, rawRect: Rectangle, scr?: Screen | null): Rectangle[] {
   const n = frame.tabs.length;
   if (n === 0) return [];
+  const stripH = getNotionTabStripHeight(scr);
   const rect: Rectangle =
-    STATE.fakeNotionWM && STATE.desktopBg && rawRect.height > NOTION_TAB_STRIP_HEIGHT + 40
+    STATE.fakeNotionWM && STATE.desktopBg && rawRect.height > stripH + 40
       ? {
           x: rawRect.x,
-          y: rawRect.y + NOTION_TAB_STRIP_HEIGHT,
+          y: rawRect.y + stripH,
           width: rawRect.width,
-          height: rawRect.height - NOTION_TAB_STRIP_HEIGHT,
+          height: rawRect.height - stripH,
         }
       : rawRect;
   const algo = frame.layout || 'vertical';
@@ -396,7 +402,7 @@ export function applyFrameTabsGeometry(
   normalizeFrameTabsAndScroll(frame);
   if (frame.tabs.length === 0) return;
 
-  const clientRects = computeFrameClientRects(frame, rect);
+  const clientRects = computeFrameClientRects(frame, rect, opts.screen);
   const effectiveAlgo = frame.layout || 'vertical';
   const isMultiTiled = frame.tabs.length > 1 && effectiveAlgo !== 'max';
   const activeHashPre = frame.tabs[frame.activeTab];
@@ -519,13 +525,14 @@ function layoutZoomedContainer(
   }
 
   const rawZoomRect = computeZoomRect(bounds);
+  const stripH = getNotionTabStripHeight(scr);
   const zoomRect: Rectangle =
-    !isScratchpad && STATE.fakeNotionWM && STATE.desktopBg && rawZoomRect.height > NOTION_TAB_STRIP_HEIGHT + 40
+    !isScratchpad && STATE.fakeNotionWM && STATE.desktopBg && rawZoomRect.height > stripH + 40
       ? {
           x: rawZoomRect.x,
-          y: rawZoomRect.y + NOTION_TAB_STRIP_HEIGHT,
+          y: rawZoomRect.y + stripH,
           width: rawZoomRect.width,
-          height: rawZoomRect.height - NOTION_TAB_STRIP_HEIGHT,
+          height: rawZoomRect.height - stripH,
         }
       : rawZoomRect;
   const targetRect: Rectangle = STATE.shaded.has(activeHash)
@@ -702,6 +709,7 @@ function layoutWorkspaceInBounds(
       raiseActive: bringLayerToFront,
       bringToFront: bringLayerToFront,
       focusActive: false,
+      screen: scr,
     });
   }
 
@@ -713,6 +721,7 @@ function layoutWorkspaceInBounds(
       raiseActive: shouldFocusWs || bringLayerToFront || Boolean(opts.raiseActive) || activeWsFrame.maxH || activeWsFrame.maxV,
       bringToFront: bringLayerToFront,
       focusActive: shouldFocusWs,
+      screen: scr,
     });
   }
 }
@@ -758,7 +767,7 @@ export function applyLayout(screen?: Screen, options?: ApplyLayoutOptions): void
     }
 
     const physWs = ss.workspaces[ss.activeWsIndex];
-    const physBounds = getEffectivePhysicalBounds(ss, svf);
+    const physBounds = getEffectivePhysicalBounds(ss, svf, scr);
     const visibleVms = ss.virtualMonitors.filter((v) => isVirtualMonitorActiveForCurrentWs(v, ss));
 
     const activeMonitorHasWindow = spFocused

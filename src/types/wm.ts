@@ -282,6 +282,7 @@ export interface ApplyFrameOptions {
   raiseActive?: boolean;
   focusActive?: boolean;
   bringToFront?: boolean;
+  screen?: Screen;
 }
 
 export interface ApplyLayoutOptions {

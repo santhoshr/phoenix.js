@@ -271,6 +271,7 @@ public sealed class ScriptHost : IDisposable
   };
   Screen.prototype.frame = function () { return toJsRect(__desktop.ToCocoaRect(this._info.Bounds)); };
   Screen.prototype.visibleFrame = function () { return toJsRect(__desktop.ToCocoaRect(this._info.WorkArea)); };
+  Screen.prototype.scale = function () { return Math.max(1, (this._info.Dpi || 96) / 96); };
   Screen.prototype.next = function () {
     var all = Screen.all();
     var idx = all.findIndex(function (s) { return s.identifier() === this._info.Id; }, this);
