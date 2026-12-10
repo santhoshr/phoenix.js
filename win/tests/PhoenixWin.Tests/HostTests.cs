@@ -263,18 +263,16 @@ public sealed class HostTests
     }
 
     [Fact]
-    public void DesktopBgService_PublishHud_RendersMirrorsAndCleansUp()
+    public void DesktopBgService_PublishHud_RendersInMemoryAndCleansUp()
     {
         Exception? captured = null;
         string? receivedJson = null;
-        bool mirrorExistedOnEnable = false;
-        bool mirrorRemovedOnDisable = false;
+        var diagLogs = new List<string>();
 
         var thread = new Thread(() =>
         {
             var tmpDir = Path.Combine(Path.GetTempPath(), "phoenix-win-hud-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(tmpDir);
-            var mirrorPath = Path.Combine(tmpDir, "hud.json");
             try
             {
                 var displays = new Displays();
@@ -284,7 +282,8 @@ public sealed class HostTests
                 using var winEvents = new WinEvents(dispatcher, ledger);
                 using var timers = new TimerService(dispatcher);
                 using var modals = new ModalService(displays, dispatcher);
-                using var desktopBg = new DesktopBgService(displays, mirrorPath);
+                using var desktopBg = new DesktopBgService(displays);
+                desktopBg.DiagnosticLog += msg => diagLogs.Add(msg);
                 var storage = new StorageService(tmpDir);
                 var batcher = new WindowOpBatcher(displays, ledger);
                 var keys = new KeyService(hook);
@@ -325,10 +324,7 @@ public sealed class HostTests
                     });
                 """, "hud-test.js");
 
-                mirrorExistedOnEnable = File.Exists(mirrorPath);
-
                 host.Evaluate("Phoenix.publishHud(null);");
-                mirrorRemovedOnDisable = !File.Exists(mirrorPath);
             }
             catch (Exception ex)
             {
@@ -344,9 +340,8 @@ public sealed class HostTests
         thread.Join();
 
         Assert.Null(captured);
-        Assert.True(mirrorExistedOnEnable);
-        Assert.True(mirrorRemovedOnDisable);
         Assert.Null(receivedJson);
+        Assert.Contains(diagLogs, m => m.Contains("disabled", StringComparison.OrdinalIgnoreCase));
     }
 
     private static string FindUpward(params string[] relativeParts)

@@ -91,8 +91,7 @@ public sealed class LiveHudSnapshot
 
 /// <summary>
 /// Manages per-monitor native herbstluftwm DesktopBgForm (HWND_BOTTOM) and TopBarForm (18px TopMost),
-/// split render-key diffing, minute clock timer, display-change sync, Win+D recovery, and
-/// atomic %TEMP%\phoenix-win-hud.json mirror for third-party widgets (Rainmeter / Zebar).
+/// split render-key diffing, minute clock timer, display-change sync, and Win+D recovery (in-memory, zero disk writes).
 /// </summary>
 public sealed class DesktopBgService : IDisposable
 {
@@ -126,7 +125,6 @@ public sealed class DesktopBgService : IDisposable
 
     private readonly Displays _displays;
     private readonly Dictionary<string, MonitorSurfaces> _surfaces = new(StringComparer.OrdinalIgnoreCase);
-    private readonly string _mirrorPath;
     private WinFormsTimer? _clockTimer;
     private long _lastMinuteBucket = -1;
     private bool _enabled;
@@ -134,10 +132,9 @@ public sealed class DesktopBgService : IDisposable
 
     public event Action<string>? DiagnosticLog;
 
-    public DesktopBgService(Displays displays, string? mirrorPath = null)
+    public DesktopBgService(Displays displays)
     {
         _displays = displays;
-        _mirrorPath = mirrorPath ?? Path.Combine(Path.GetTempPath(), "phoenix-win-hud.json");
     }
 
     public static long CurrentMinuteBucket() => DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 60;
@@ -164,8 +161,6 @@ public sealed class DesktopBgService : IDisposable
         }
 
         if (snap is null) return;
-
-        WriteMirrorAtomic(json);
 
         var allDisplays = _displays.All();
         if (allDisplays.Count == 0) return;
@@ -259,11 +254,6 @@ public sealed class DesktopBgService : IDisposable
         {
             surf.HideAll();
         }
-        try
-        {
-            if (File.Exists(_mirrorPath)) File.Delete(_mirrorPath);
-        }
-        catch { }
         DiagnosticLog?.Invoke("DesktopBgService: disabled (surfaces hidden).");
     }
 
@@ -308,17 +298,6 @@ public sealed class DesktopBgService : IDisposable
             }
         }
         return displays.Count > 0 ? displays[0] : null;
-    }
-
-    private void WriteMirrorAtomic(string json)
-    {
-        try
-        {
-            var tmp = _mirrorPath + ".tmp";
-            File.WriteAllText(tmp, json, Encoding.UTF8);
-            File.Move(tmp, _mirrorPath, overwrite: true);
-        }
-        catch { }
     }
 
     public void Dispose()
