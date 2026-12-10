@@ -7825,7 +7825,8 @@
     }
   }
   function renderFrameTabBars(screen) {
-    if (!CONFIG.SHOW_FRAME_TAB_BARS) {
+    const scratchpadOnly = !CONFIG.SHOW_FRAME_TAB_BARS && STATE.fakeNotionWM && STATE.desktopBg;
+    if (!CONFIG.SHOW_FRAME_TAB_BARS && !scratchpadOnly) {
       hideAllPooledFrameBars(0);
       return;
     }
@@ -7925,23 +7926,25 @@
         }
       }
     };
-    const physWs = ss.workspaces[ss.activeWsIndex];
-    if (physWs && !physWs.floating) {
-      const physBounds = getEffectivePhysicalBounds(ss, svf);
-      renderTreeBars(physWs.root, physWs.activeFrameId, physBounds, !focusedVm && !spFocused, physWs.zoomed);
-    }
-    for (const vm of ss.virtualMonitors) {
-      if (!isVirtualMonitorActiveForCurrentWs(vm, ss)) continue;
-      const vmWs = ss.workspaces[vm.wsIndex];
-      if (!vmWs || vmWs.floating) continue;
-      const isVmFocused = Boolean(focusedVm && focusedVm.id === vm.id && !spFocused);
-      renderTreeBars(
-        vmWs.root,
-        vmWs.activeFrameId,
-        getEffectiveVmBounds(ss, vm, svf),
-        isVmFocused,
-        vmWs.zoomed
-      );
+    if (!scratchpadOnly) {
+      const physWs = ss.workspaces[ss.activeWsIndex];
+      if (physWs && !physWs.floating) {
+        const physBounds = getEffectivePhysicalBounds(ss, svf);
+        renderTreeBars(physWs.root, physWs.activeFrameId, physBounds, !focusedVm && !spFocused, physWs.zoomed);
+      }
+      for (const vm of ss.virtualMonitors) {
+        if (!isVirtualMonitorActiveForCurrentWs(vm, ss)) continue;
+        const vmWs = ss.workspaces[vm.wsIndex];
+        if (!vmWs || vmWs.floating) continue;
+        const isVmFocused = Boolean(focusedVm && focusedVm.id === vm.id && !spFocused);
+        renderTreeBars(
+          vmWs.root,
+          vmWs.activeFrameId,
+          getEffectiveVmBounds(ss, vm, svf),
+          isVmFocused,
+          vmWs.zoomed
+        );
+      }
     }
     if (sp.visible && !sp.floating) {
       renderTreeBars(sp.root, sp.activeFrameId, boxToRect(svf, sp.box), spFocused, sp.zoomed);

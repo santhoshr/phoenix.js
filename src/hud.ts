@@ -602,7 +602,8 @@ export function hideAllPooledFrameBars(fromIndex?: number): void {
 }
 
 export function renderFrameTabBars(screen?: Screen): void {
-  if (!CONFIG.SHOW_FRAME_TAB_BARS) {
+  const scratchpadOnly = !CONFIG.SHOW_FRAME_TAB_BARS && STATE.fakeNotionWM && STATE.desktopBg;
+  if (!CONFIG.SHOW_FRAME_TAB_BARS && !scratchpadOnly) {
     hideAllPooledFrameBars(0);
     return;
   }
@@ -717,26 +718,28 @@ export function renderFrameTabBars(screen?: Screen): void {
     }
   };
 
-  // 1. Physical monitor (skip if in workspace floating mode)
-  const physWs = ss.workspaces[ss.activeWsIndex];
-  if (physWs && !physWs.floating) {
-    const physBounds = getEffectivePhysicalBounds(ss, svf);
-    renderTreeBars(physWs.root, physWs.activeFrameId, physBounds, !focusedVm && !spFocused, physWs.zoomed);
-  }
+  // 1. Physical monitor (skip if in workspace floating mode or scratchpadOnly mode)
+  if (!scratchpadOnly) {
+    const physWs = ss.workspaces[ss.activeWsIndex];
+    if (physWs && !physWs.floating) {
+      const physBounds = getEffectivePhysicalBounds(ss, svf);
+      renderTreeBars(physWs.root, physWs.activeFrameId, physBounds, !focusedVm && !spFocused, physWs.zoomed);
+    }
 
-  // 2. All active Virtual Monitors for current workspace (skip any VM whose workspace is in floating mode)
-  for (const vm of ss.virtualMonitors) {
-    if (!isVirtualMonitorActiveForCurrentWs(vm, ss)) continue;
-    const vmWs = ss.workspaces[vm.wsIndex];
-    if (!vmWs || vmWs.floating) continue;
-    const isVmFocused = Boolean(focusedVm && focusedVm.id === vm.id && !spFocused);
-    renderTreeBars(
-      vmWs.root,
-      vmWs.activeFrameId,
-      getEffectiveVmBounds(ss, vm, svf),
-      isVmFocused,
-      vmWs.zoomed
-    );
+    // 2. All active Virtual Monitors for current workspace (skip any VM whose workspace is in floating mode)
+    for (const vm of ss.virtualMonitors) {
+      if (!isVirtualMonitorActiveForCurrentWs(vm, ss)) continue;
+      const vmWs = ss.workspaces[vm.wsIndex];
+      if (!vmWs || vmWs.floating) continue;
+      const isVmFocused = Boolean(focusedVm && focusedVm.id === vm.id && !spFocused);
+      renderTreeBars(
+        vmWs.root,
+        vmWs.activeFrameId,
+        getEffectiveVmBounds(ss, vm, svf),
+        isVmFocused,
+        vmWs.zoomed
+      );
+    }
   }
 
   // 3. Scratchpad (if visible and not in floating mode)
