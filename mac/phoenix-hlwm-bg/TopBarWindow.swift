@@ -236,6 +236,7 @@ final class TopBarWindow: NSWindow {
             orderOut(nil)
             return
         }
+        backgroundColor = snap.isNotionMode ? .notionBarBg : .hlwmBarBg
         let key = snap.barRenderKey(minuteBucket: minuteBucket)
         if key != lastBarKey {
             lastBarKey = key

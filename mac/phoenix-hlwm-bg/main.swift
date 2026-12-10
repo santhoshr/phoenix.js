@@ -4,6 +4,7 @@ import Foundation
 
 struct DaemonConfig {
     var enableBar: Bool = true
+    var watchStorage: Bool = false
     var storagePath: String = "~/Library/Application Support/Phoenix/storage.json"
     var socketPath: String = "/tmp/phoenix-hlwm-hud.sock"
     var pidFilePath: String = "/tmp/phoenix-hlwm-bg.pid"
@@ -21,10 +22,13 @@ func parseArgs() -> DaemonConfig {
             cfg.enableBar = true
         case "--no-bar":
             cfg.enableBar = false
+        case "--watch-storage":
+            cfg.watchStorage = true
         case "--storage-path":
             if i + 1 < args.count {
                 i += 1
                 cfg.storagePath = args[i]
+                cfg.watchStorage = true
             }
         case "--socket-path":
             if i + 1 < args.count {
@@ -46,7 +50,8 @@ func parseArgs() -> DaemonConfig {
               --bar                  Show 18pt panel.sh top bar (default)
               --no-bar               Background frames only
               --send <json|null>     Send snapshot over Unix socket and exit (zero disk I/O)
-              --storage-path <path>  Phoenix storage.json path (default: ~/Library/Application Support/Phoenix/storage.json)
+              --watch-storage        Also watch Phoenix storage.json (disabled by default)
+              --storage-path <path>  Watch custom Phoenix storage.json path (implies --watch-storage)
               --socket-path <path>   Unix socket path (default: /tmp/phoenix-hlwm-hud.sock)
               --no-phoenix-watch     Do not auto-exit when Phoenix.app quits
             """)
@@ -167,7 +172,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let transport = HudTransport(
-            storagePath: config.storagePath,
+            storagePath: config.watchStorage ? config.storagePath : nil,
             socketPath: config.socketPath
         ) { [weak self] snap in
             self?.handleSnapshot(snap)

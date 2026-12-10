@@ -2,8 +2,8 @@ import Darwin
 import Foundation
 
 final class HudTransport {
-    private let storagePath: String
-    private let storageDir: String
+    private let storagePath: String?
+    private let storageDir: String?
     private let socketPath: String
     private let onSnapshot: (LiveHudSnapshot?) -> Void
 
@@ -16,12 +16,18 @@ final class HudTransport {
     private var acceptSource: DispatchSourceRead?
 
     init(
-        storagePath: String,
+        storagePath: String?,
         socketPath: String,
         onSnapshot: @escaping (LiveHudSnapshot?) -> Void
     ) {
-        self.storagePath = (storagePath as NSString).expandingTildeInPath
-        self.storageDir = ((storagePath as NSString).expandingTildeInPath as NSString).deletingLastPathComponent
+        if let raw = storagePath, !raw.isEmpty {
+            let expanded = (raw as NSString).expandingTildeInPath
+            self.storagePath = expanded
+            self.storageDir = (expanded as NSString).deletingLastPathComponent
+        } else {
+            self.storagePath = nil
+            self.storageDir = nil
+        }
         self.socketPath = socketPath
         self.onSnapshot = onSnapshot
     }
@@ -29,10 +35,12 @@ final class HudTransport {
     func start() {
         ioQueue.async { [weak self] in
             guard let self else { return }
-            self.startDirectoryWatcher()
-            self.reattachFileWatcher()
-            self.readStorageNow(retryOnError: false)
             self.startUnixSocketServer()
+            if self.storagePath != nil {
+                self.startDirectoryWatcher()
+                self.reattachFileWatcher()
+                self.readStorageNow(retryOnError: false)
+            }
         }
     }
 
@@ -60,6 +68,7 @@ final class HudTransport {
     // MARK: - Tier 1: kqueue watch on Phoenix storage.json + parent directory
 
     private func startDirectoryWatcher() {
+        guard let storageDir else { return }
         let fm = FileManager.default
         if !fm.fileExists(atPath: storageDir) {
             try? fm.createDirectory(atPath: storageDir, withIntermediateDirectories: true)
@@ -90,6 +99,7 @@ final class HudTransport {
         fileSource?.cancel()
         fileSource = nil
 
+        guard let storagePath else { return }
         let fd = open(storagePath, O_EVTONLY)
         guard fd >= 0 else { return }
 
@@ -123,7 +133,8 @@ final class HudTransport {
     }
 
     private func readStorageNow(retryOnError: Bool) {
-        guard let data = try? Data(contentsOf: URL(fileURLWithPath: storagePath)) else {
+        guard let storagePath,
+              let data = try? Data(contentsOf: URL(fileURLWithPath: storagePath)) else {
             return
         }
         guard let obj = try? JSONSerialization.jsonObject(with: data, options: []) as? [String: Any] else {

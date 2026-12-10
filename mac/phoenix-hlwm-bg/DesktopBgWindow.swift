@@ -385,6 +385,7 @@ final class DesktopBgWindow: NSWindow {
             orderOut(nil)
             return
         }
+        backgroundColor = snap.isNotionMode ? .notionDesktopBg : .hlwmDesktopBg
         let key = snap.framesRenderKey()
         if key != lastFramesKey {
             lastFramesKey = key
