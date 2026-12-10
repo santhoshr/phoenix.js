@@ -28,6 +28,7 @@ public sealed class LiveHudFrame
     [JsonPropertyName("title")] public string Title { get; set; } = string.Empty;
     [JsonPropertyName("activeTab")] public int ActiveTab { get; set; }
     [JsonPropertyName("tabs")] public List<string>? Tabs { get; set; }
+    [JsonPropertyName("taggedTabs")] public List<bool>? TaggedTabs { get; set; }
 }
 
 public sealed class LiveHudWorkspace
@@ -92,6 +93,14 @@ public sealed class LiveHudSnapshot
                     {
                         if (i > 0) sb.Append('\u001f');
                         sb.Append(f.Tabs[i]);
+                    }
+                }
+                sb.Append("|tag:");
+                if (f.TaggedTabs is not null)
+                {
+                    foreach (bool t in f.TaggedTabs)
+                    {
+                        sb.Append(t ? '1' : '0');
                     }
                 }
                 sb.Append(';');

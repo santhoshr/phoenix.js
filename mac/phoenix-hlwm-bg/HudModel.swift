@@ -24,6 +24,7 @@ struct LiveHudFrame: Codable, Equatable {
     var title: String?
     var activeTab: Int?
     var tabs: [String]?
+    var taggedTabs: [Bool]?
 }
 
 struct LiveHudWorkspace: Codable, Equatable {
@@ -95,7 +96,8 @@ struct LiveHudSnapshot: Codable, Equatable {
             if notion {
                 let at = f.activeTab ?? 0
                 let tabList = (f.tabs ?? []).joined(separator: "\u{1f}")
-                s += "at:\(at)|tabs:\(tabList);"
+                let tagBits = (f.taggedTabs ?? []).map { $0 ? "1" : "0" }.joined()
+                s += "at:\(at)|tabs:\(tabList)|tag:\(tagBits);"
             }
         }
         return s

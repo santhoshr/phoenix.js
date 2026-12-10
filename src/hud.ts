@@ -331,6 +331,7 @@ function publishLiveHudSnapshot(scr: Screen, ss: ReturnType<typeof getScreenStat
       title: string;
       activeTab?: number;
       tabs?: string[];
+      taggedTabs?: boolean[];
     }> = [];
 
     const appendFrameEntry = (f: FrameNode, r: Rectangle, isFocused: boolean) => {
@@ -353,6 +354,7 @@ function publishLiveHudSnapshot(scr: Screen, ss: ReturnType<typeof getScreenStat
           ...baseFrame,
           activeTab: Math.max(0, Math.min(f.activeTab, Math.max(0, f.tabs.length - 1))),
           tabs: f.tabs.map((h) => getWindowShortName(h) || 'Window'),
+          taggedTabs: f.tabs.map((h) => STATE.tagged.has(h)),
         });
       } else {
         frames.push(baseFrame);

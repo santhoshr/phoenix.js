@@ -210,7 +210,14 @@ fn fakenotion_hud_snapshot_and_renderer_work_end_to_end() {
     assert_eq!(snap.effective_tab_bar_height(), 20.0);
     assert_eq!(snap.frames.len(), 2);
     assert_eq!(snap.frames[0].tabs.len(), 2);
+    assert_eq!(snap.frames[0].tagged_tabs, vec![false, false]);
     assert!(snap.frames[1].tabs.is_empty());
+
+    // Verify tagging updates frames_render_key and renders without panic
+    let key_before = snap.frames_render_key();
+    let mut tagged_snap = snap.clone();
+    tagged_snap.frames[0].tagged_tabs = vec![true, false];
+    assert_ne!(key_before, tagged_snap.frames_render_key());
 
     // Active window should be inset below 20px Notion tab strip and above 18px bottom bar
     assert!(w1_frame.y >= 20.0 || w2_frame.y >= 20.0);
@@ -220,7 +227,7 @@ fn fakenotion_hud_snapshot_and_renderer_work_end_to_end() {
 
     let mut renderer = TopBarRenderer::new();
     let (bw, bh, bg_bytes) = renderer
-        .render_bg_frames_argb8888(1920, 1080, 1.5, Some(&snap))
+        .render_bg_frames_argb8888(1920, 1080, 1.5, Some(&tagged_snap))
         .expect("Notion bg should render");
     assert_eq!(bw, 2880);
     assert_eq!(bh, 1620);

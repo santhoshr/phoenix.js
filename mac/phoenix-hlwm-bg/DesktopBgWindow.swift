@@ -262,6 +262,20 @@ final class DesktopBgView: NSView {
                     }
 
                     drawBeveledBox(ctx: ctx, rect: segRect, fill: bg, hi: hi, lo: lo, bevel: borderT)
+                    let isTagged = (f.taggedTabs != nil && i < f.taggedTabs!.count) ? f.taggedTabs![i] : false
+                    if isTagged {
+                        let inset = borderT + max(px, (1.5 * scale).rounded() / scale)
+                        let arm: CGFloat = 6.0
+                        let stroke: CGFloat = 2.0
+                        if segRect.width > inset * 2.0 + arm && segRect.height > inset + arm {
+                            let markColor = (isSel || f.active)
+                                ? NSColor.white.cgColor
+                                : NSColor.srgbHex(0xd8, 0xd8, 0xf0).cgColor
+                            ctx.setFillColor(markColor)
+                            ctx.fill(CGRect(x: segRect.maxX - inset - arm, y: segRect.minY + inset, width: arm, height: stroke))
+                            ctx.fill(CGRect(x: segRect.maxX - inset - stroke, y: segRect.minY + inset, width: stroke, height: arm))
+                        }
+                    }
                     drawCenteredTabLabel(tabs[i], in: segRect, font: font, color: fg)
                 }
             }

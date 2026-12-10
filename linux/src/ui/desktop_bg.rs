@@ -30,6 +30,8 @@ pub struct LiveHudFrame {
     pub active_tab: usize,
     #[serde(default)]
     pub tabs: Vec<String>,
+    #[serde(rename = "taggedTabs", default)]
+    pub tagged_tabs: Vec<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -122,6 +124,10 @@ impl LiveHudSnapshot {
                         s.push('\x1f');
                     }
                     s.push_str(t);
+                }
+                s.push_str("|tag:");
+                for &is_t in &f.tagged_tabs {
+                    s.push(if is_t { '1' } else { '0' });
                 }
                 s.push(';');
             }
@@ -504,6 +510,39 @@ impl TopBarRenderer {
                         )
                     };
                     draw_beveled_box_argb(&mut buf, bw, bh, sx0, y0, sx1, sy1, Some(bg), hi, lo, bevel);
+                    if f.tagged_tabs.get(i).copied().unwrap_or(false) {
+                        let inset = bevel + (1.5 * scale).round().max(1.0) as i32;
+                        let arm = (6.0 * scale).round().max(4.0) as i32;
+                        let stroke = (2.0 * scale).round().max(1.0) as i32;
+                        if sx1 - sx0 > inset * 2 + arm && sy1 - y0 > inset + arm {
+                            let mc = if is_sel || f.active {
+                                (0xff, 0xff, 0xff, 0xff)
+                            } else {
+                                (0xd8, 0xd8, 0xf0, 0xff)
+                            };
+                            // Notion tagged top-right corner L-mark
+                            blend_solid_rect(
+                                &mut buf,
+                                bw,
+                                bh,
+                                sx1 - inset - arm,
+                                y0 + inset,
+                                sx1 - inset,
+                                y0 + inset + stroke,
+                                mc,
+                            );
+                            blend_solid_rect(
+                                &mut buf,
+                                bw,
+                                bh,
+                                sx1 - inset - stroke,
+                                y0 + inset,
+                                sx1 - inset,
+                                y0 + inset + arm,
+                                mc,
+                            );
+                        }
+                    }
                     self.draw_centered_tab_text_argb(
                         &mut buf, bw, bh, label, sx0, y0, sx1, sy1, text_pad, font_size, line_h, fg,
                     );

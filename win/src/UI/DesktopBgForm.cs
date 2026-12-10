@@ -429,6 +429,21 @@ public sealed class DesktopBgForm : Form
                     }
 
                     DrawBeveledBox(g, segRect, bg, hi, lo, bevel);
+                    if (f.TaggedTabs is not null && i < f.TaggedTabs.Count && f.TaggedTabs[i])
+                    {
+                        int inset = bevel + Math.Max(1, (int)Math.Round(1.5f * scale));
+                        int arm = Math.Max(4, (int)Math.Round(6.0f * scale));
+                        int stroke = Math.Max(1, (int)Math.Round(2.0f * scale));
+                        if (segRect.Width > inset * 2 + arm && segRect.Height > inset + arm)
+                        {
+                            var markColor = (isSel || f.Active)
+                                ? Color.White
+                                : Color.FromArgb(0xFF, 0xD8, 0xD8, 0xF0);
+                            using var markBrush = new SolidBrush(markColor);
+                            g.FillRectangle(markBrush, segRect.Right - inset - arm, segRect.Top + inset, arm, stroke);
+                            g.FillRectangle(markBrush, segRect.Right - inset - stroke, segRect.Top + inset, stroke, arm);
+                        }
+                    }
                     if (segRect.Width > textPad * 2 + 4)
                     {
                         var labelRect = new Rectangle(segRect.X + textPad, segRect.Y, segRect.Width - textPad * 2, segRect.Height);

@@ -7606,7 +7606,8 @@
           frames.push({
             ...baseFrame,
             activeTab: Math.max(0, Math.min(f.activeTab, Math.max(0, f.tabs.length - 1))),
-            tabs: f.tabs.map((h) => getWindowShortName(h) || "Window")
+            tabs: f.tabs.map((h) => getWindowShortName(h) || "Window"),
+            taggedTabs: f.tabs.map((h) => STATE.tagged.has(h))
           });
         } else {
           frames.push(baseFrame);
