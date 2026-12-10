@@ -2506,11 +2506,27 @@
     if (!target) return;
     const firstFrame = createFrameNode(ctx.isScratchpad ? "SP" : "F");
     const secondFrame = createFrameNode(ctx.isScratchpad ? "SP" : "F");
-    firstFrame.tabs = target.tabs.slice();
-    firstFrame.activeTab = target.activeTab;
-    firstFrame.tabScrollOffset = target.tabScrollOffset || 0;
-    for (const h of firstFrame.tabs) {
-      if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+    if (STATE.fakeNotionWM) {
+      const activeIdx = target.tabs.length > 0 ? Math.max(0, Math.min(target.activeTab, target.tabs.length - 1)) : -1;
+      if (activeIdx >= 0) {
+        const movedHash = target.tabs[activeIdx];
+        firstFrame.tabs = target.tabs.filter((_, i) => i !== activeIdx);
+        firstFrame.activeTab = Math.max(0, Math.min(activeIdx, firstFrame.tabs.length - 1));
+        firstFrame.tabScrollOffset = 0;
+        normalizeFrameTabsAndScroll(firstFrame);
+        secondFrame.tabs = [movedHash];
+        secondFrame.activeTab = 0;
+      }
+      for (const h of [...firstFrame.tabs, ...secondFrame.tabs]) {
+        if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+      }
+    } else {
+      firstFrame.tabs = target.tabs.slice();
+      firstFrame.activeTab = target.activeTab;
+      firstFrame.tabScrollOffset = target.tabScrollOffset || 0;
+      for (const h of firstFrame.tabs) {
+        if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+      }
     }
     const splitNode = {
       id: nextNodeId("S"),
@@ -2528,8 +2544,29 @@
     } else {
       parent.second = splitNode;
     }
-    ctx.activeFrameId = firstFrame.id;
-    applyLayout(ctx.screen, { forceResize: true, raiseActive: true, focusActive: true });
+    if (STATE.fakeNotionWM) {
+      ctx.activeFrameId = secondFrame.id;
+      if (secondFrame.tabs.length === 0) {
+        let originWinHash = null;
+        try {
+          const fw = Window.focused();
+          if (fw) originWinHash = registerWindow(fw);
+        } catch (e) {
+        }
+        STATE.armedEmptyFrame = {
+          frameId: secondFrame.id,
+          originWinHash,
+          timestamp: nowMs()
+        };
+        applyLayout(ctx.screen, { forceResize: true, raiseActive: false, focusActive: false });
+      } else {
+        STATE.armedEmptyFrame = null;
+        applyLayout(ctx.screen, { forceResize: true, raiseActive: true, focusActive: true });
+      }
+    } else {
+      ctx.activeFrameId = firstFrame.id;
+      applyLayout(ctx.screen, { forceResize: true, raiseActive: true, focusActive: true });
+    }
   }
   function destroyActiveFrame() {
     const ctx = getActiveTreeContext();
@@ -11992,10 +12029,12 @@
     bindKey("[", MOD, () => moveTabInActiveFrame(-1), "move_tab prev");
     bindNavKey("w", MOD, () => notionCycleVerticalSubLevel(1), "notion_sub next");
     bindNavKey("w", ALTMOD, () => notionCycleVerticalSubLevel(-1), "notion_sub prev");
-    bindKey("i", MOD, () => splitActiveFrame("h"), "split h");
-    bindKey("i", ALTMOD, () => splitActiveFrame("v"), "split v");
+    bindKey("i", MOD, () => splitActiveFrame("v"), "split v");
+    bindKey("i", ALTMOD, () => splitActiveFrame("h"), "split h");
     bindKey("x", MOD, () => destroyActiveFrame(), "remove");
     bindKey("x", ALTMOD, () => createRootFrame(), "create_frame");
+    bindKey("b", ALTMOD, () => createRootFrame(), "create_frame");
+    bindKey("n", ALTMOD, () => queryPullWindowToActiveFrame(), "pull");
     bindNavKey("o", MOD, () => jumpToNextUrgent(), "jump_urgent");
     bindKey("j", MOD, () => queryShellCommand(), "shell");
     bindKey(
@@ -12226,7 +12265,7 @@
       name: "split",
       options: "<h|v>",
       defaultKeys: "META+U (h), META+O (v)",
-      fakeNotionKeys: "META+I (h), ALTMETA+I (v)",
+      fakeNotionKeys: "META+I (v/cols), ALTMETA+I (h/rows)",
       desc: "Split active frame horizontally (bottom) or vertically (right)",
       resolve: (arg) => {
         const a = (arg || "").toLowerCase();
@@ -12432,7 +12471,7 @@
     {
       name: "create_frame",
       defaultKeys: "none",
-      fakeNotionKeys: "ALTMETA+X",
+      fakeNotionKeys: "ALTMETA+X, ALTMETA+B",
       desc: "Stop workspace floating and enable tiling with a single root frame",
       resolve: () => () => createRootFrame()
     },
@@ -12810,6 +12849,7 @@
     {
       name: "pull",
       defaultKeys: "ALTMETA+G",
+      fakeNotionKeys: "ALTMETA+G, ALTMETA+N",
       desc: "Pull a window from another workspace into the active frame",
       resolve: () => () => queryPullWindowToActiveFrame()
     },
@@ -16764,6 +16804,24 @@
     bindTemp("l", [], () => resizeOrFloat("right", "v", CONFIG.RESIZE_STEP));
     bindTemp("k", [], () => resizeOrFloat("up", "h", -CONFIG.RESIZE_STEP));
     bindTemp("j", [], () => resizeOrFloat("down", "h", CONFIG.RESIZE_STEP));
+    if (STATE.fakeNotionWM) {
+      bindTemp("b", [], () => resizeOrFloat("left", "v", -CONFIG.RESIZE_STEP));
+      bindTemp("f", [], () => resizeOrFloat("right", "v", CONFIG.RESIZE_STEP));
+      bindTemp("p", [], () => resizeOrFloat("up", "h", -CONFIG.RESIZE_STEP));
+      bindTemp("n", [], () => resizeOrFloat("down", "h", CONFIG.RESIZE_STEP));
+      bindTemp("b", ["shift"], () => shiftVmOrFloat("left"));
+      bindTemp("f", ["shift"], () => shiftVmOrFloat("right"));
+      bindTemp("p", ["shift"], () => shiftVmOrFloat("up"));
+      bindTemp("n", ["shift"], () => shiftVmOrFloat("down"));
+      bindTemp("left", KEY_CONFIG.META, () => hlwmNudgeFloatingWindow("left"));
+      bindTemp("right", KEY_CONFIG.META, () => hlwmNudgeFloatingWindow("right"));
+      bindTemp("up", KEY_CONFIG.META, () => hlwmNudgeFloatingWindow("up"));
+      bindTemp("down", KEY_CONFIG.META, () => hlwmNudgeFloatingWindow("down"));
+      bindTemp("b", KEY_CONFIG.META, () => hlwmNudgeFloatingWindow("left"));
+      bindTemp("f", KEY_CONFIG.META, () => hlwmNudgeFloatingWindow("right"));
+      bindTemp("p", KEY_CONFIG.META, () => hlwmNudgeFloatingWindow("up"));
+      bindTemp("n", KEY_CONFIG.META, () => hlwmNudgeFloatingWindow("down"));
+    }
     const shiftVmOrFloat = (dir) => {
       if (snapFocusedVirtualMonitorBox(dir)) return;
       hlwmShiftFloatingWindow(dir);
@@ -16818,7 +16876,7 @@
     renderPersistentHUD();
     const inVm = Boolean(getActiveTreeContext().virtualMonitor);
     notifyToast(
-      inVm ? "Resize Mode (VM): Arrows=split, Ctrl+Arrows=VM size, Shift+Arrows=snap, = reset, Esc exit" : "Resize Mode: Arrows/HJKL resize split (= reset, Esc/Enter exit)",
+      inVm ? "Resize Mode (VM): Arrows=split, Ctrl+Arrows=VM size, Shift+Arrows=snap, = reset, Esc exit" : STATE.fakeNotionWM ? `Resize Mode: Arrows/HJKL/FBPN resize split, ${META_LABEL}+Arrows/FBPN move float (= reset, Esc/Enter exit)` : "Resize Mode: Arrows/HJKL resize split (= reset, Esc/Enter exit)",
       2.2
     );
   }

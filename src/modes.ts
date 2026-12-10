@@ -196,6 +196,28 @@ export function enterResizeMode(): void {
   bindTemp('k', [], () => resizeOrFloat('up', 'h', -CONFIG.RESIZE_STEP));
   bindTemp('j', [], () => resizeOrFloat('down', 'h', CONFIG.RESIZE_STEP));
 
+  // Notion WMoveresMode Emacs keys + META+arrows/FBPN nudge when in fakeNotionWM mode
+  if (STATE.fakeNotionWM) {
+    bindTemp('b', [], () => resizeOrFloat('left', 'v', -CONFIG.RESIZE_STEP));
+    bindTemp('f', [], () => resizeOrFloat('right', 'v', CONFIG.RESIZE_STEP));
+    bindTemp('p', [], () => resizeOrFloat('up', 'h', -CONFIG.RESIZE_STEP));
+    bindTemp('n', [], () => resizeOrFloat('down', 'h', CONFIG.RESIZE_STEP));
+
+    bindTemp('b', ['shift'], () => shiftVmOrFloat('left'));
+    bindTemp('f', ['shift'], () => shiftVmOrFloat('right'));
+    bindTemp('p', ['shift'], () => shiftVmOrFloat('up'));
+    bindTemp('n', ['shift'], () => shiftVmOrFloat('down'));
+
+    bindTemp('left', KEY_CONFIG.META, () => hlwmNudgeFloatingWindow('left'));
+    bindTemp('right', KEY_CONFIG.META, () => hlwmNudgeFloatingWindow('right'));
+    bindTemp('up', KEY_CONFIG.META, () => hlwmNudgeFloatingWindow('up'));
+    bindTemp('down', KEY_CONFIG.META, () => hlwmNudgeFloatingWindow('down'));
+    bindTemp('b', KEY_CONFIG.META, () => hlwmNudgeFloatingWindow('left'));
+    bindTemp('f', KEY_CONFIG.META, () => hlwmNudgeFloatingWindow('right'));
+    bindTemp('p', KEY_CONFIG.META, () => hlwmNudgeFloatingWindow('up'));
+    bindTemp('n', KEY_CONFIG.META, () => hlwmNudgeFloatingWindow('down'));
+  }
+
   // Shift+Arrows / Shift+HJKL in Resize Mode snaps a Virtual Monitor or floating window to edges/corners
   const shiftVmOrFloat = (dir: CardinalDirection) => {
     if (snapFocusedVirtualMonitorBox(dir)) return;
@@ -260,7 +282,9 @@ export function enterResizeMode(): void {
   notifyToast(
     inVm
       ? 'Resize Mode (VM): Arrows=split, Ctrl+Arrows=VM size, Shift+Arrows=snap, = reset, Esc exit'
-      : 'Resize Mode: Arrows/HJKL resize split (= reset, Esc/Enter exit)',
+      : STATE.fakeNotionWM
+        ? `Resize Mode: Arrows/HJKL/FBPN resize split, ${META_LABEL}+Arrows/FBPN move float (= reset, Esc/Enter exit)`
+        : 'Resize Mode: Arrows/HJKL resize split (= reset, Esc/Enter exit)',
     2.2
   );
 }

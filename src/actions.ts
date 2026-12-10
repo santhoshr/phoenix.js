@@ -60,8 +60,9 @@ import type {
 
 /**
  * Split current frame horizontally ('h' -> Top/Bottom) or vertically ('v' -> Left/Right).
- * Keeps existing tabs in the current frame (`firstFrame`), resizes all windows in the group
- * to the new split size, and STAYS in the current frame (`firstFrame`) without switching!
+ * - herbstluftwm mode: keeps existing tabs in `firstFrame` and stays focused on `firstFrame`.
+ * - fakeNotionWM mode (`WTiling.split_at(_, _sub, dir, true)`): moves the active tab into
+ *   the new `secondFrame` and focuses `secondFrame`.
  */
 export function splitActiveFrame(dir: SplitDirection): void {
   const ctx = getActiveTreeContext();
@@ -76,12 +77,29 @@ export function splitActiveFrame(dir: SplitDirection): void {
   const firstFrame = createFrameNode(ctx.isScratchpad ? 'SP' : 'F');
   const secondFrame = createFrameNode(ctx.isScratchpad ? 'SP' : 'F');
 
-  // Keep all existing tabs and scroll state in firstFrame
-  firstFrame.tabs = target.tabs.slice();
-  firstFrame.activeTab = target.activeTab;
-  firstFrame.tabScrollOffset = target.tabScrollOffset || 0;
-  for (const h of firstFrame.tabs) {
-    if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+  if (STATE.fakeNotionWM) {
+    const activeIdx =
+      target.tabs.length > 0 ? Math.max(0, Math.min(target.activeTab, target.tabs.length - 1)) : -1;
+    if (activeIdx >= 0) {
+      const movedHash = target.tabs[activeIdx];
+      firstFrame.tabs = target.tabs.filter((_, i) => i !== activeIdx);
+      firstFrame.activeTab = Math.max(0, Math.min(activeIdx, firstFrame.tabs.length - 1));
+      firstFrame.tabScrollOffset = 0;
+      normalizeFrameTabsAndScroll(firstFrame);
+      secondFrame.tabs = [movedHash];
+      secondFrame.activeTab = 0;
+    }
+    for (const h of [...firstFrame.tabs, ...secondFrame.tabs]) {
+      if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+    }
+  } else {
+    // Keep all existing tabs and scroll state in firstFrame
+    firstFrame.tabs = target.tabs.slice();
+    firstFrame.activeTab = target.activeTab;
+    firstFrame.tabScrollOffset = target.tabScrollOffset || 0;
+    for (const h of firstFrame.tabs) {
+      if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+    }
   }
 
   const splitNode: SplitNode = {
@@ -102,9 +120,29 @@ export function splitActiveFrame(dir: SplitDirection): void {
     parent.second = splitNode;
   }
 
-  // Stay in the current frame (firstFrame)!
-  ctx.activeFrameId = firstFrame.id;
-  applyLayout(ctx.screen, { forceResize: true, raiseActive: true, focusActive: true });
+  if (STATE.fakeNotionWM) {
+    ctx.activeFrameId = secondFrame.id;
+    if (secondFrame.tabs.length === 0) {
+      let originWinHash: number | null = null;
+      try {
+        const fw = Window.focused();
+        if (fw) originWinHash = registerWindow(fw);
+      } catch (e) {}
+      STATE.armedEmptyFrame = {
+        frameId: secondFrame.id,
+        originWinHash,
+        timestamp: nowMs(),
+      };
+      applyLayout(ctx.screen, { forceResize: true, raiseActive: false, focusActive: false });
+    } else {
+      STATE.armedEmptyFrame = null;
+      applyLayout(ctx.screen, { forceResize: true, raiseActive: true, focusActive: true });
+    }
+  } else {
+    // Stay in the current frame (firstFrame)!
+    ctx.activeFrameId = firstFrame.id;
+    applyLayout(ctx.screen, { forceResize: true, raiseActive: true, focusActive: true });
+  }
 }
 
 /**

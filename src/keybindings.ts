@@ -624,13 +624,15 @@ function registerNotionWMKeybindings(): void {
   bindKey(']', MOD, () => moveTabInActiveFrame(1), 'move_tab next');
   bindKey('[', MOD, () => moveTabInActiveFrame(-1), 'move_tab prev');
 
-  // Tilings (raboof/notion META+W / ALTMETA+W: vertical / sub-level frame navigation)
+  // Tilings (raboof/notion cfg_tiling.lua: META+W/ALTMETA+W down/up, META+I columns, ALTMETA+I rows)
   bindNavKey('w', MOD, () => notionCycleVerticalSubLevel(1), 'notion_sub next');
   bindNavKey('w', ALTMOD, () => notionCycleVerticalSubLevel(-1), 'notion_sub prev');
-  bindKey('i', MOD, () => splitActiveFrame('h'), 'split h');
-  bindKey('i', ALTMOD, () => splitActiveFrame('v'), 'split v');
+  bindKey('i', MOD, () => splitActiveFrame('v'), 'split v');
+  bindKey('i', ALTMOD, () => splitActiveFrame('h'), 'split h');
   bindKey('x', MOD, () => destroyActiveFrame(), 'remove');
   bindKey('x', ALTMOD, () => createRootFrame(), 'create_frame');
+  bindKey('b', ALTMOD, () => createRootFrame(), 'create_frame');
+  bindKey('n', ALTMOD, () => queryPullWindowToActiveFrame(), 'pull');
 
   // Utilities
   bindNavKey('o', MOD, () => jumpToNextUrgent(), 'jump_urgent');
@@ -925,7 +927,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     name: 'split',
     options: '<h|v>',
     defaultKeys: 'META+U (h), META+O (v)',
-    fakeNotionKeys: 'META+I (h), ALTMETA+I (v)',
+    fakeNotionKeys: 'META+I (v/cols), ALTMETA+I (h/rows)',
     desc: 'Split active frame horizontally (bottom) or vertically (right)',
     resolve: (arg) => {
       const a = (arg || '').toLowerCase();
@@ -1131,7 +1133,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
   {
     name: 'create_frame',
     defaultKeys: 'none',
-    fakeNotionKeys: 'ALTMETA+X',
+    fakeNotionKeys: 'ALTMETA+X, ALTMETA+B',
     desc: 'Stop workspace floating and enable tiling with a single root frame',
     resolve: () => () => createRootFrame(),
   },
@@ -1513,6 +1515,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
   {
     name: 'pull',
     defaultKeys: 'ALTMETA+G',
+    fakeNotionKeys: 'ALTMETA+G, ALTMETA+N',
     desc: 'Pull a window from another workspace into the active frame',
     resolve: () => () => queryPullWindowToActiveFrame(),
   },

@@ -93,7 +93,7 @@ Workspace / Scratchpad
 ### Modes (`F11`)
 
 - **`META + F11` (`herbstluftwm`, default)**: Single root frame (`vertical`), directional `HJKL` focus/shift, `u`/`o` splits, `Space` layout cycle.
-- **`ALTMETA + F11` (`fakeNotionWM`)**: 1/2 vertical split with `max` frames, NotionWM keys (`META + Tab` / `ALTMETA + Tab` left/right or top-level, `META + W` / `ALTMETA + W` down/up sub-level, `META + O` jump urgent, `META + A/S/D/F` tabs, `META + .`/`,` tab cycle, `META + X` / `ALTMETA + X` remove/create root frame), and `look_newviolet` styling when `desktop_bg` is enabled.
+- **`ALTMETA + F11` (`fakeNotionWM`)**: 1/2 vertical split with `max` frames, NotionWM keys (`META + Tab` / `ALTMETA + Tab` left/right or top-level, `META + W` / `ALTMETA + W` down/up sub-level, `META + I` / `ALTMETA + I` split columns/rows moving active window to new frame, `META + O` jump urgent, `META + A/S/D/F` tabs, `META + .`/`,` tab cycle, `META + X` / `ALTMETA + X` (`B`) remove/create root frame, `ALTMETA + N` pull client), and `look_newviolet` styling when `desktop_bg` is enabled.
 
 Both modes share preferences and rules while keeping separate session snapshots.
 
