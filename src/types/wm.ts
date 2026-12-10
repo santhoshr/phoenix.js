@@ -218,6 +218,8 @@ export interface WindowMeta {
   bundleId: string | null;
   pid: number | null;
   floatRect: Rectangle | null;
+  floatMaxH?: { x: number; width: number } | null;
+  floatMaxV?: { y: number; height: number } | null;
   lastAppliedRect: Rectangle | null;
   lastPlacement: WindowPlacement | null;
 }

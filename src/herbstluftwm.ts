@@ -513,7 +513,7 @@ function findFloatingCollisionDelta(
   return { dx: Math.round(dx), dy: Math.round(dy) };
 }
 
-function applyFloatingRect(win: Window, hash: number, rect: Rectangle): void {
+export function applyFloatingRect(win: Window, hash: number, rect: Rectangle): void {
   setEventGuard(180);
   if (STATE.windows[hash]) {
     STATE.windows[hash].floatRect = { ...rect };
@@ -623,6 +623,10 @@ export function resetFocusedFloatingWindow(): boolean {
     height: Math.round(svf.height * 0.68),
   };
   applyFloatingRect(fl.win, fl.hash, rect);
+  if (STATE.windows[fl.hash]) {
+    STATE.windows[fl.hash].floatMaxH = null;
+    STATE.windows[fl.hash].floatMaxV = null;
+  }
   return true;
 }
 
@@ -648,6 +652,10 @@ export function centerFocusedFloatingWindow(): boolean {
     height: h,
   };
   applyFloatingRect(fl.win, fl.hash, rect);
+  if (STATE.windows[fl.hash]) {
+    STATE.windows[fl.hash].floatMaxH = null;
+    STATE.windows[fl.hash].floatMaxV = null;
+  }
   return true;
 }
 

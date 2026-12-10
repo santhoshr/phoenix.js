@@ -1,4 +1,5 @@
 import { CONFIG, META_LABEL } from './config';
+import { applyFloatingRect, getFocusedFloatingWindow } from './herbstluftwm';
 import { notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
 import {
   applyLayout,
@@ -17,6 +18,7 @@ import {
   currentScreen,
   getActiveTreeContext,
   getActiveWorkspace,
+  getEffectivePhysicalBounds,
   getScreenState,
   nextNodeId,
   nowMs,
@@ -942,6 +944,61 @@ export function toggleShadeFocusedWindow(): void {
 }
 
 export function toggleMaximizeFrameDirection(dir: SplitDirection): void {
+  const fl = getFocusedFloatingWindow();
+  if (fl && STATE.windows[fl.hash]) {
+    const meta = STATE.windows[fl.hash];
+    let liveRect: Rectangle | null = null;
+    try {
+      liveRect = fl.win.frame();
+    } catch (e) {}
+    const baseRect =
+      STATE.shaded.has(fl.hash) && meta.floatRect
+        ? meta.floatRect
+        : liveRect || meta.floatRect;
+    if (!baseRect) return;
+
+    const ss = getScreenState(fl.screen);
+    const svf = fl.screen.flippedVisibleFrame();
+    const bounds = ss ? getEffectivePhysicalBounds(ss, svf, fl.screen) : svf;
+    const g = CONFIG.GAP;
+    const nextRect: Rectangle = {
+      x: Math.round(baseRect.x),
+      y: Math.round(baseRect.y),
+      width: Math.round(baseRect.width),
+      height: Math.round(baseRect.height),
+    };
+
+    if (dir === 'v') {
+      if (meta.floatMaxH) {
+        nextRect.x = meta.floatMaxH.x;
+        nextRect.width = meta.floatMaxH.width;
+        meta.floatMaxH = null;
+      } else {
+        meta.floatMaxH = { x: nextRect.x, width: nextRect.width };
+        nextRect.x = Math.round(bounds.x + g);
+        nextRect.width = Math.max(120, Math.round(bounds.width - g * 2));
+      }
+    } else {
+      if (STATE.shaded.has(fl.hash)) {
+        STATE.shaded.delete(fl.hash);
+      }
+      if (meta.floatMaxV) {
+        nextRect.y = meta.floatMaxV.y;
+        nextRect.height = meta.floatMaxV.height;
+        meta.floatMaxV = null;
+      } else {
+        meta.floatMaxV = { y: nextRect.y, height: nextRect.height };
+        nextRect.y = Math.round(bounds.y + g);
+        nextRect.height = Math.max(80, Math.round(bounds.height - g * 2));
+      }
+    }
+
+    applyFloatingRect(fl.win, fl.hash, nextRect);
+    renderPersistentHUD(fl.screen);
+    renderFrameTabBars(fl.screen);
+    return;
+  }
+
   const ctx = getActiveTreeContext();
   const frame = findFrameById(ctx.root, ctx.activeFrameId);
   if (!frame) return;
@@ -1155,6 +1212,10 @@ export function toggleFloatFocusedWindow(): void {
   if (!scr) return;
 
   if (STATE.floating.has(h)) {
+    if (STATE.windows[h]) {
+      STATE.windows[h].floatMaxH = null;
+      STATE.windows[h].floatMaxV = null;
+    }
     const ctx = getActiveTreeContext(scr);
     const frame = findFrameById(ctx.root, ctx.activeFrameId) || getLeafFrames(ctx.root)[0];
     if (frame) {
