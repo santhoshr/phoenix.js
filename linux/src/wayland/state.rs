@@ -229,6 +229,7 @@ struct DesktopBgSurface {
     height: u32,
     last_render_key: String,
     active_buffer: Option<wl_buffer::WlBuffer>,
+    anchored_bottom: bool,
 }
 
 struct LayerModalSurface {
@@ -1012,6 +1013,7 @@ impl RiverAppState {
                         height: oh,
                         last_render_key: String::new(),
                         active_buffer: None,
+                        anchored_bottom: false,
                     },
                 );
             } else {
@@ -1025,7 +1027,8 @@ impl RiverAppState {
                 }
             }
 
-            // 2. Slim 24px Layer::Top bar (~0.5 MB at 4K; redraws on tag/title/clock change)
+            // 2. Slim 18px Layer::Top bar (~0.5 MB at 4K; top in herbstluftwm, bottom in Notion mode)
+            let want_bottom = parsed_snap.as_ref().is_some_and(|s| s.is_notion());
             if !self.bar_surfaces.contains_key(&oid) {
                 let tag = BAR_SURFACE_ID_BASE | oid;
                 let surface = compositor.create_surface(qh, tag);
@@ -1042,8 +1045,13 @@ impl RiverAppState {
                     qh,
                     tag,
                 );
-                layer_surface.set_anchor(
+                let v_anchor = if want_bottom {
+                    zwlr_layer_surface_v1::Anchor::Bottom
+                } else {
                     zwlr_layer_surface_v1::Anchor::Top
+                };
+                layer_surface.set_anchor(
+                    v_anchor
                         | zwlr_layer_surface_v1::Anchor::Left
                         | zwlr_layer_surface_v1::Anchor::Right,
                 );
@@ -1067,9 +1075,26 @@ impl RiverAppState {
                         height: TOP_BAR_LOGICAL_HEIGHT,
                         last_render_key: String::new(),
                         active_buffer: None,
+                        anchored_bottom: want_bottom,
                     },
                 );
             } else {
+                if let Some(bar) = self.bar_surfaces.get_mut(&oid)
+                    && bar.anchored_bottom != want_bottom
+                {
+                    bar.anchored_bottom = want_bottom;
+                    let v_anchor = if want_bottom {
+                        zwlr_layer_surface_v1::Anchor::Bottom
+                    } else {
+                        zwlr_layer_surface_v1::Anchor::Top
+                    };
+                    bar.layer_surface.set_anchor(
+                        v_anchor
+                            | zwlr_layer_surface_v1::Anchor::Left
+                            | zwlr_layer_surface_v1::Anchor::Right,
+                    );
+                    bar.surface.commit();
+                }
                 let needs_bar = self.bar_surfaces.get(&oid).is_some_and(|bar| {
                     bar.configured
                         && bar.last_render_key

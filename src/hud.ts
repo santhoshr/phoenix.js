@@ -169,6 +169,8 @@ export function computeHudOrigin(modalFrame: Rectangle, screen: Screen): Point {
 let lastLiveHudJson = '';
 let macHudSendTimer: number | null = null;
 let pendingMacHudJson: string | null = null;
+let macHudSendInFlight = false;
+let macHudQueuedJson: string | null = null;
 let macDesktopBgBinPath: string | null = null;
 let macDesktopBgResolving = false;
 
@@ -200,10 +202,24 @@ function resolveMacDesktopBgBin(onResolved?: (bin: string) => void): void {
 }
 
 function sendMacLiveHudOverSocket(jsonPayload: string): void {
+  if (macHudSendInFlight) {
+    macHudQueuedJson = jsonPayload;
+    return;
+  }
   const sendNow = (bin: string) => {
+    macHudSendInFlight = true;
     try {
-      Task.run(bin, ['--send', jsonPayload]);
-    } catch (e) {}
+      Task.run(bin, ['--send', jsonPayload], () => {
+        macHudSendInFlight = false;
+        const next = macHudQueuedJson;
+        macHudQueuedJson = null;
+        if (next !== null) {
+          sendMacLiveHudOverSocket(next);
+        }
+      });
+    } catch (e) {
+      macHudSendInFlight = false;
+    }
   };
   if (macDesktopBgBinPath) {
     sendNow(macDesktopBgBinPath);
@@ -220,6 +236,7 @@ function cancelPendingMacHudSend(): void {
     macHudSendTimer = null;
   }
   pendingMacHudJson = null;
+  macHudQueuedJson = null;
 }
 
 export function syncMacDesktopBgDaemon(enabled: boolean): void {

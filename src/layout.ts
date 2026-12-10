@@ -262,16 +262,31 @@ export function getWindowTargetRect(winHash: number, frameRect: Rectangle): Rect
   return target;
 }
 
+export const NOTION_TAB_STRIP_HEIGHT = 20;
+
 /**
  * Computes per-window rects inside a frame according to its herbstluftwm-style layout algorithm:
  * - 'max'        : all windows fill the frame (tabbed/stacked, active on top)
  * - 'vertical'   : windows stacked top-to-bottom inside the frame
  * - 'horizontal' : windows tiled left-to-right inside the frame
  * - 'grid'       : windows arranged in a balanced 2D grid (last row expands to fill width)
+ *
+ * In fakeNotionWM + live desktopBg mode, reserves the top `NOTION_TAB_STRIP_HEIGHT` px
+ * for the native look_newviolet segmented tab strip so every code path (applyLayout,
+ * switchTabInActiveFrame, etc.) keeps client windows aligned flush below the strip.
  */
-export function computeFrameClientRects(frame: FrameNode, rect: Rectangle): Rectangle[] {
+export function computeFrameClientRects(frame: FrameNode, rawRect: Rectangle): Rectangle[] {
   const n = frame.tabs.length;
   if (n === 0) return [];
+  const rect: Rectangle =
+    STATE.fakeNotionWM && STATE.desktopBg && rawRect.height > NOTION_TAB_STRIP_HEIGHT + 40
+      ? {
+          x: rawRect.x,
+          y: rawRect.y + NOTION_TAB_STRIP_HEIGHT,
+          width: rawRect.width,
+          height: rawRect.height - NOTION_TAB_STRIP_HEIGHT,
+        }
+      : rawRect;
   const algo = frame.layout || 'vertical';
   if (n === 1 || algo === 'max') {
     return frame.tabs.map(() => ({ ...rect }));
@@ -370,8 +385,6 @@ function applyWindowFrameIfNeeded(
  * Resizes/positions all windows in a frame (inactive tabs first, active tab LAST),
  * and focuses BEFORE raising so Tab 1 (index 0) and same-app windows always switch reliably.
  */
-export const NOTION_TAB_STRIP_HEIGHT = 20;
-
 export function applyFrameTabsGeometry(
   frame: FrameNode | null | undefined,
   rect: Rectangle | undefined,
@@ -383,19 +396,7 @@ export function applyFrameTabsGeometry(
   normalizeFrameTabsAndScroll(frame);
   if (frame.tabs.length === 0) return;
 
-  // In fakeNotionWM + live desktopBg mode, reserve the top 20px of each frame for the
-  // native look_newviolet segmented tab strip so client windows align flush underneath it.
-  const effectiveRect: Rectangle =
-    STATE.fakeNotionWM && STATE.desktopBg && rect.height > NOTION_TAB_STRIP_HEIGHT + 40
-      ? {
-          x: rect.x,
-          y: rect.y + NOTION_TAB_STRIP_HEIGHT,
-          width: rect.width,
-          height: rect.height - NOTION_TAB_STRIP_HEIGHT,
-        }
-      : rect;
-
-  const clientRects = computeFrameClientRects(frame, effectiveRect);
+  const clientRects = computeFrameClientRects(frame, rect);
   const effectiveAlgo = frame.layout || 'vertical';
   const isMultiTiled = frame.tabs.length > 1 && effectiveAlgo !== 'max';
   const activeHashPre = frame.tabs[frame.activeTab];
@@ -418,7 +419,7 @@ export function applyFrameTabsGeometry(
       continue;
     }
 
-    const targetRect = getWindowTargetRect(h, clientRects[i] || effectiveRect);
+    const targetRect = getWindowTargetRect(h, clientRects[i] || rect);
     const wasParked = unparkWindow(h);
     if (applyWindowFrameIfNeeded(meta, targetRect, Boolean(opts.forceResize), wasParked)) {
       anyMovedOrUnparked = true;
@@ -450,7 +451,7 @@ export function applyFrameTabsGeometry(
   const activeMeta = STATE.windows[activeHash];
   if (!activeMeta || !activeMeta.win) return;
 
-  const activeTargetRect = getWindowTargetRect(activeHash, clientRects[frame.activeTab] || effectiveRect);
+  const activeTargetRect = getWindowTargetRect(activeHash, clientRects[frame.activeTab] || rect);
   const activeWasParked = unparkWindow(activeHash);
   if (applyWindowFrameIfNeeded(activeMeta, activeTargetRect, Boolean(opts.forceResize), activeWasParked)) {
     anyMovedOrUnparked = true;

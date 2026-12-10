@@ -309,7 +309,19 @@ export function getEffectiveMonitorBoxes(screenState: ScreenState): {
 
 export function getEffectivePhysicalBounds(screenState: ScreenState, svf: Rectangle): Rectangle {
   const { physicalBox } = getEffectiveMonitorBoxes(screenState);
-  return applyMonitorPadding(physicalBox ? boxToRect(svf, physicalBox) : svf, screenState.physicalPad);
+  const rawPad = screenState.physicalPad;
+  // In fakeNotionWM + live desktopBg mode, the 18px status bar moves to the bottom:
+  // reclaim top bar padding and reserve 18px at the bottom without mutating saved herbstluftwm padding.
+  const effectivePad: MonitorPadding | undefined =
+    STATE.fakeNotionWM && STATE.desktopBg
+      ? {
+          top: 0,
+          right: rawPad?.right || 0,
+          bottom: Math.max(18, rawPad?.bottom || 0),
+          left: rawPad?.left || 0,
+        }
+      : rawPad;
+  return applyMonitorPadding(physicalBox ? boxToRect(svf, physicalBox) : svf, effectivePad);
 }
 
 export function getEffectiveVmBounds(

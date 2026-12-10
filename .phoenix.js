@@ -576,7 +576,14 @@
   }
   function getEffectivePhysicalBounds(screenState, svf) {
     const { physicalBox } = getEffectiveMonitorBoxes(screenState);
-    return applyMonitorPadding(physicalBox ? boxToRect(svf, physicalBox) : svf, screenState.physicalPad);
+    const rawPad = screenState.physicalPad;
+    const effectivePad = STATE.fakeNotionWM && STATE.desktopBg ? {
+      top: 0,
+      right: rawPad?.right || 0,
+      bottom: Math.max(18, rawPad?.bottom || 0),
+      left: rawPad?.left || 0
+    } : rawPad;
+    return applyMonitorPadding(physicalBox ? boxToRect(svf, physicalBox) : svf, effectivePad);
   }
   function getEffectiveVmBounds(screenState, vm, svf) {
     const { vmBoxes } = getEffectiveMonitorBoxes(screenState);
@@ -6709,9 +6716,16 @@
     }
     return target;
   }
-  function computeFrameClientRects(frame, rect) {
+  var NOTION_TAB_STRIP_HEIGHT = 20;
+  function computeFrameClientRects(frame, rawRect) {
     const n = frame.tabs.length;
     if (n === 0) return [];
+    const rect = STATE.fakeNotionWM && STATE.desktopBg && rawRect.height > NOTION_TAB_STRIP_HEIGHT + 40 ? {
+      x: rawRect.x,
+      y: rawRect.y + NOTION_TAB_STRIP_HEIGHT,
+      width: rawRect.width,
+      height: rawRect.height - NOTION_TAB_STRIP_HEIGHT
+    } : rawRect;
     const algo = frame.layout || "vertical";
     if (n === 1 || algo === "max") {
       return frame.tabs.map(() => ({ ...rect }));
@@ -6784,19 +6798,12 @@
       return false;
     }
   }
-  var NOTION_TAB_STRIP_HEIGHT = 20;
   function applyFrameTabsGeometry(frame, rect, options) {
     if (!frame || !rect) return;
     const opts = options || {};
     normalizeFrameTabsAndScroll(frame);
     if (frame.tabs.length === 0) return;
-    const effectiveRect = STATE.fakeNotionWM && STATE.desktopBg && rect.height > NOTION_TAB_STRIP_HEIGHT + 40 ? {
-      x: rect.x,
-      y: rect.y + NOTION_TAB_STRIP_HEIGHT,
-      width: rect.width,
-      height: rect.height - NOTION_TAB_STRIP_HEIGHT
-    } : rect;
-    const clientRects = computeFrameClientRects(frame, effectiveRect);
+    const clientRects = computeFrameClientRects(frame, rect);
     const effectiveAlgo = frame.layout || "vertical";
     const isMultiTiled = frame.tabs.length > 1 && effectiveAlgo !== "max";
     const activeHashPre = frame.tabs[frame.activeTab];
@@ -6811,7 +6818,7 @@
         parkWindow(h);
         continue;
       }
-      const targetRect = getWindowTargetRect(h, clientRects[i] || effectiveRect);
+      const targetRect = getWindowTargetRect(h, clientRects[i] || rect);
       const wasParked = unparkWindow(h);
       if (applyWindowFrameIfNeeded(meta, targetRect, Boolean(opts.forceResize), wasParked)) {
         anyMovedOrUnparked = true;
@@ -6838,7 +6845,7 @@
     const activeHash = frame.tabs[frame.activeTab];
     const activeMeta = STATE.windows[activeHash];
     if (!activeMeta || !activeMeta.win) return;
-    const activeTargetRect = getWindowTargetRect(activeHash, clientRects[frame.activeTab] || effectiveRect);
+    const activeTargetRect = getWindowTargetRect(activeHash, clientRects[frame.activeTab] || rect);
     const activeWasParked = unparkWindow(activeHash);
     if (applyWindowFrameIfNeeded(activeMeta, activeTargetRect, Boolean(opts.forceResize), activeWasParked)) {
       anyMovedOrUnparked = true;
@@ -7437,6 +7444,8 @@
   var lastLiveHudJson = "";
   var macHudSendTimer = null;
   var pendingMacHudJson = null;
+  var macHudSendInFlight = false;
+  var macHudQueuedJson = null;
   var macDesktopBgBinPath = null;
   var macDesktopBgResolving = false;
   function resolveMacDesktopBgBin(onResolved) {
@@ -7463,10 +7472,23 @@
     }
   }
   function sendMacLiveHudOverSocket(jsonPayload) {
+    if (macHudSendInFlight) {
+      macHudQueuedJson = jsonPayload;
+      return;
+    }
     const sendNow = (bin) => {
+      macHudSendInFlight = true;
       try {
-        Task.run(bin, ["--send", jsonPayload]);
+        Task.run(bin, ["--send", jsonPayload], () => {
+          macHudSendInFlight = false;
+          const next = macHudQueuedJson;
+          macHudQueuedJson = null;
+          if (next !== null) {
+            sendMacLiveHudOverSocket(next);
+          }
+        });
       } catch (e) {
+        macHudSendInFlight = false;
       }
     };
     if (macDesktopBgBinPath) {
@@ -7484,6 +7506,7 @@
       macHudSendTimer = null;
     }
     pendingMacHudJson = null;
+    macHudQueuedJson = null;
   }
   function syncMacDesktopBgDaemon(enabled) {
     if (isNonMac()) return;

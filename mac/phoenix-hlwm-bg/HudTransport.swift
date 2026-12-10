@@ -199,6 +199,18 @@ final class HudTransport {
     }
 
     private func handleSocketClient(_ clientFD: Int32) {
+        // On macOS/BSD, accepted sockets inherit O_NONBLOCK from the listening socket.
+        // Clear O_NONBLOCK and apply a short receive timeout so read() waits for the
+        // client's write() + EOF instead of dropping the snapshot on EAGAIN.
+        let flags = fcntl(clientFD, F_GETFL)
+        if flags >= 0 && (flags & O_NONBLOCK) != 0 {
+            _ = fcntl(clientFD, F_SETFL, flags & ~O_NONBLOCK)
+        }
+        var tv = timeval(tv_sec: 0, tv_usec: 150_000)
+        _ = withUnsafePointer(to: &tv) { ptr in
+            setsockopt(clientFD, SOL_SOCKET, SO_RCVTIMEO, ptr, socklen_t(MemoryLayout<timeval>.size))
+        }
+
         var buffer = Data()
         var chunk = [UInt8](repeating: 0, count: 4096)
         while true {
@@ -208,6 +220,8 @@ final class HudTransport {
                 if buffer.count > 1_048_576 {
                     break
                 }
+            } else if n < 0 && errno == EINTR {
+                continue
             } else {
                 break
             }

@@ -129,7 +129,8 @@ public sealed class TopBarForm : Form
     {
         _snapshot = snapshot;
         int barH = ComputeBarHeight(dpi);
-        var bounds = new Rectangle(monitorWorkArea.Left, monitorWorkArea.Top, monitorWorkArea.Width, barH);
+        int barTop = snapshot.IsNotionMode ? (monitorWorkArea.Bottom - barH) : monitorWorkArea.Top;
+        var bounds = new Rectangle(monitorWorkArea.Left, barTop, monitorWorkArea.Width, barH);
         bool boundsChanged = _targetBounds != bounds;
         _targetBounds = bounds;
 

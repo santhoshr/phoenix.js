@@ -132,7 +132,7 @@ final class TopBarWindow: NSWindow {
     override var canBecomeMain: Bool { false }
 
     init(screen: NSScreen) {
-        let rect = TopBarWindow.barFrame(for: screen)
+        let rect = TopBarWindow.barFrame(for: screen, isBottom: false)
         super.init(
             contentRect: rect,
             styleMask: [.borderless],
@@ -152,7 +152,16 @@ final class TopBarWindow: NSWindow {
         contentView = barView
     }
 
-    static func barFrame(for screen: NSScreen) -> NSRect {
+    static func barFrame(for screen: NSScreen, isBottom: Bool) -> NSRect {
+        if isBottom {
+            let vf = screen.visibleFrame
+            return NSRect(
+                x: vf.minX,
+                y: vf.minY,
+                width: vf.width,
+                height: topBarLogicalHeight
+            )
+        }
         let sf = screen.frame
         return NSRect(
             x: sf.minX,
@@ -162,8 +171,8 @@ final class TopBarWindow: NSWindow {
         )
     }
 
-    func syncScreenGeometry(_ screen: NSScreen) {
-        let rect = TopBarWindow.barFrame(for: screen)
+    func syncScreenGeometry(_ screen: NSScreen, isBottom: Bool = false) {
+        let rect = TopBarWindow.barFrame(for: screen, isBottom: isBottom)
         if frame != rect {
             setFrame(rect, display: false)
             lastBarKey = nil
@@ -219,7 +228,7 @@ final class TopBarWindow: NSWindow {
     }
 
     func apply(snapshot: LiveHudSnapshot?, screen: NSScreen, minuteBucket: UInt64, hiddenByFullscreen: Bool = false) {
-        syncScreenGeometry(screen)
+        syncScreenGeometry(screen, isBottom: snapshot?.isNotionMode ?? false)
         guard let snap = snapshot, !hiddenByFullscreen else {
             if snapshot == nil {
                 lastBarKey = nil
