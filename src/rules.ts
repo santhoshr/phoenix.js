@@ -4,8 +4,10 @@ import { applyLayout } from './layout';
 import { markWindowUrgent } from './urgent';
 import {
   STATE,
+  createFloatingFrameNode,
   createFrameNode,
   currentScreen,
+  ensureContainerFloatingFrames,
   getActiveTreeContext,
   getActiveWorkspace,
   getScreenState,
@@ -1353,41 +1355,49 @@ function applyCombinedActionsToWindow(
       }
     }
   } else if (wantFloating) {
-    detachWindowEverywhere(hash);
-    STATE.floating.add(hash);
-    if (meta) {
-      const wsIdx = targetWs ? targetWs.index : ss.activeWsIndex;
-      meta.lastPlacement = {
-        screenId: ss.screenId,
-        isScratchpad: false,
-        wsIndex: wsIdx,
-        frameId: meta.lastPlacement?.frameId || '',
-      };
-      if (!meta.floatRect) {
-        try {
-          const live = win.frame();
-          if (live && live.width >= 100 && live.height >= 60) {
-            meta.floatRect = { ...live };
-          }
-        } catch (e) {}
-      }
-    }
-    const fallbackRect = meta?.floatRect || (() => {
+    const destWs = targetWs || ss.workspaces[ss.activeWsIndex];
+    const wsIdx = destWs ? destWs.index : ss.activeWsIndex;
+    let initRect = meta?.floatRect || null;
+    if (!initRect) {
       try {
-        return win.frame();
-      } catch (e) {
-        return null;
-      }
-    })();
-    const ruleFloatRect = resolveRuleFloatRectFromActions(actions, scr, fallbackRect);
-    if (ruleFloatRect) {
-      try {
-        win.setFrame(ruleFloatRect);
-        if (meta) {
-          meta.floatRect = { ...ruleFloatRect };
-          meta.lastAppliedRect = { ...ruleFloatRect };
+        const live = win.frame();
+        if (live && live.width >= 100 && live.height >= 60) {
+          initRect = { ...live };
         }
       } catch (e) {}
+    }
+    const resolvedRuleRect = resolveRuleFloatRectFromActions(actions, scr, initRect);
+    const finalRect = resolvedRuleRect || initRect || {
+      x: Math.round(scr.flippedVisibleFrame().x + scr.flippedVisibleFrame().width * 0.18),
+      y: Math.round(scr.flippedVisibleFrame().y + scr.flippedVisibleFrame().height * 0.15),
+      width: Math.round(scr.flippedVisibleFrame().width * 0.64),
+      height: Math.round(scr.flippedVisibleFrame().height * 0.68),
+    };
+    if (destWs) {
+      const floatFrames = ensureContainerFloatingFrames(destWs);
+      const ff = createFloatingFrameNode(finalRect);
+      floatFrames.push(ff);
+      attachWindowToFrame(win, ff);
+    } else {
+      detachWindowEverywhere(hash);
+      STATE.floating.add(hash);
+    }
+    if (meta) {
+      meta.floatRect = { ...finalRect };
+      if (!meta.lastPlacement) {
+        meta.lastPlacement = {
+          screenId: ss.screenId,
+          isScratchpad: false,
+          wsIndex: wsIdx,
+          frameId: '',
+        };
+      }
+      if (resolvedRuleRect) {
+        try {
+          win.setFrame(resolvedRuleRect);
+          meta.lastAppliedRect = { ...resolvedRuleRect };
+        } catch (e) {}
+      }
     }
   } else if (targetWs) {
     detachWindowEverywhere(hash);
@@ -1400,7 +1410,7 @@ function applyCombinedActionsToWindow(
     }
   } else if (wantTiled || (isNewWindow && !findWindowLocation(hash))) {
     const loc = findWindowLocation(hash);
-    if (!loc || loc.type === 'floating') {
+    if (!loc || loc.type === 'floating' || loc.type === 'floating_frame') {
       detachWindowEverywhere(hash);
       STATE.floating.delete(hash);
       const ctx = getActiveTreeContext(scr);
@@ -1424,7 +1434,8 @@ function applyCombinedActionsToWindow(
   // Also apply reactive float size/pos if window is already floating (e.g. via toggle, WS-float, or SP-float)
   const curLoc = findWindowLocation(hash);
   const isInFloatingContainer = Boolean(
-    (curLoc && curLoc.type === 'workspace' && curLoc.workspace.floating) ||
+    (curLoc && curLoc.type === 'floating_frame') ||
+      (curLoc && curLoc.type === 'workspace' && curLoc.workspace.floating) ||
       (curLoc && curLoc.type === 'scratchpad' && curLoc.screenState.scratchpad.floating)
   );
   if (!wantFloating && (STATE.floating.has(hash) || isInFloatingContainer)) {
@@ -1531,6 +1542,11 @@ export function applyRulesToNewWindow(
     (postLoc &&
       postLoc.type === 'workspace' &&
       !getVisibleWorkspaceIndices(postLoc.screenState).has(postLoc.workspace.index)) ||
+    (postLoc &&
+      postLoc.type === 'floating_frame' &&
+      (postLoc.isScratchpad
+        ? !postLoc.screenState.scratchpad.visible
+        : !postLoc.workspace || !getVisibleWorkspaceIndices(postLoc.screenState).has(postLoc.workspace.index))) ||
     (postLoc && postLoc.type === 'scratchpad' && !postLoc.screenState.scratchpad.visible)
   ) {
     markWindowUrgent(hash, 'spawn');

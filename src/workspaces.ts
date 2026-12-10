@@ -7,8 +7,10 @@ import {
   STATE,
   createDefaultWorkspaceTree,
   currentScreen,
+  ensureContainerFloatingFrames,
   getActiveTreeContext,
   getActiveWorkspace,
+  getContainerFloatingFrames,
   getFocusedVirtualMonitor,
   getScreenState,
   isVirtualMonitorActiveForCurrentWs,
@@ -919,6 +921,18 @@ export function removeDynamicWorkspace(targetIndex: number): boolean {
       if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
     }
     normalizeFrameTabsAndScroll(fallbackFrame);
+  }
+  const removedFfs = getContainerFloatingFrames(removedWs);
+  if (removedFfs.length > 0) {
+    const dstFfs = ensureContainerFloatingFrames(fallbackWs);
+    for (const ff of removedFfs) {
+      dstFfs.push(ff);
+      for (const h of ff.tabs) {
+        if (STATE.windows[h]?.lastPlacement) {
+          STATE.windows[h].lastPlacement!.wsIndex = fallbackWs.index;
+        }
+      }
+    }
   }
 
   // Remove the workspace and re-index subsequent dynamic workspaces

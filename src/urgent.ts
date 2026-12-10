@@ -50,6 +50,12 @@ export function isWindowCurrentlyFocusedInView(winHash: number): boolean {
     return loc.frame.tabs[loc.frame.activeTab] === h;
   }
 
+  if (loc.type === 'floating_frame') {
+    if (loc.frame.tabs[loc.frame.activeTab] !== h) return false;
+    if (loc.isScratchpad) return Boolean(loc.screenState.scratchpad.visible);
+    return loc.workspace ? getVisibleWorkspaceIndices(loc.screenState).has(loc.workspace.index) : false;
+  }
+
   // Workspace location
   const ss = loc.screenState;
   if (!getVisibleWorkspaceIndices(ss).has(loc.workspace.index)) {

@@ -3,6 +3,7 @@ import {
   findPreviousTabInCurrentContext,
   getActiveContextWindow,
   getCurrentActiveTabHash,
+  resolveActiveActionFrame,
 } from './actions';
 import { ALTMETA_LABEL, CONFIG, META_LABEL, OFFSCREEN_ORIGIN } from './config';
 import { hlwmMoveFocusedWindowToWorkspace, unminimizeWindowByHash } from './herbstluftwm';
@@ -276,9 +277,9 @@ function focusWindowByHash(h: number): boolean {
   }
 
   const loc = findWindowLocation(h);
-  if (loc && loc.type === 'workspace') {
+  if (loc && (loc.type === 'workspace' || (loc.type === 'floating_frame' && !loc.isScratchpad)) && loc.workspace) {
     const matchingVm = loc.screenState.virtualMonitors.find(
-      (v) => (v.visible || v.pinned) && v.wsIndex === loc.workspace.index
+      (v) => (v.visible || v.pinned) && v.wsIndex === loc.workspace!.index
     );
     if (matchingVm) {
       matchingVm.visible = true;
@@ -305,7 +306,12 @@ function focusWindowByHash(h: number): boolean {
         { type: 'workspace', wsIndex: loc.workspace.index }
       );
     }
-    loc.workspace.activeFrameId = loc.frame.id;
+    if (loc.type === 'workspace') {
+      loc.workspace.activeFrameId = loc.frame.id;
+      loc.workspace.activeFloatingFrameId = null;
+    } else {
+      loc.workspace.activeFloatingFrameId = loc.frame.id;
+    }
     loc.frame.activeTab = loc.tabIndex;
     normalizeFrameTabsAndScroll(loc.frame);
     loc.screenState.scratchpad.focused = false;
@@ -315,10 +321,15 @@ function focusWindowByHash(h: number): boolean {
     applyLayout(targetScr, { forceResize: true, raiseActive: true, focusActive: true });
     return true;
   }
-  if (loc && loc.type === 'scratchpad') {
+  if (loc && (loc.type === 'scratchpad' || (loc.type === 'floating_frame' && loc.isScratchpad))) {
     loc.screenState.scratchpad.visible = true;
     loc.screenState.scratchpad.focused = true;
-    loc.screenState.scratchpad.activeFrameId = loc.frame.id;
+    if (loc.type === 'scratchpad') {
+      loc.screenState.scratchpad.activeFrameId = loc.frame.id;
+      loc.screenState.scratchpad.activeFloatingFrameId = null;
+    } else {
+      loc.screenState.scratchpad.activeFloatingFrameId = loc.frame.id;
+    }
     loc.frame.activeTab = loc.tabIndex;
     normalizeFrameTabsAndScroll(loc.frame);
     recordWindowFocus(h);
@@ -501,12 +512,22 @@ export function queryGoToWindow(): void {
 }
 
 export function queryPullWindowToActiveFrame(): void {
+  const initialCtx = getActiveTreeContext();
+  const initialTarget = resolveActiveActionFrame(initialCtx);
+  const preFocusedFloatHash = initialTarget && initialTarget.isFloating
+    ? initialTarget.frame.tabs[initialTarget.frame.activeTab] || null
+    : null;
   openInputPrompt(
-    'Pull window to active frame (name/title substring):',
+    initialTarget && initialTarget.isFloating
+      ? `Pull window into floating frame ${initialTarget.frame.id} (name/title):`
+      : `Pull window into ${initialTarget ? initialTarget.frame.id : 'active frame'} (name/title):`,
     (query) => {
       const q = query.toLowerCase();
       const ctx = getActiveTreeContext();
-      const targetFrame = findFrameById(ctx.root, ctx.activeFrameId) || getLeafFrames(ctx.root)[0];
+      const targetFrame =
+        (initialTarget && initialTarget.isFloating && initialTarget.frame.tabs.length > 0
+          ? initialTarget.frame
+          : findFrameById(ctx.root, ctx.activeFrameId)) || getLeafFrames(ctx.root)[0];
       if (!targetFrame) return;
 
       let matchedHash: number | null = null;
@@ -538,7 +559,7 @@ export function queryPullWindowToActiveFrame(): void {
       const meta = STATE.windows[h];
       if (!meta || !meta.win) return;
 
-      const curHash = getCurrentActiveTabHash(ctx);
+      const curHash = preFocusedFloatHash || getCurrentActiveTabHash(ctx);
       if (curHash && curHash !== h) recordWindowFocus(curHash);
 
       const prevLoc = findWindowLocation(h);
@@ -548,7 +569,12 @@ export function queryPullWindowToActiveFrame(): void {
           : null;
 
       attachWindowToFrame(meta.win, targetFrame);
-      ctx.activeFrameId = targetFrame.id;
+      if (!targetFrame.isFloating) {
+        ctx.activeFrameId = targetFrame.id;
+        ctx.activeFloatingFrameId = null;
+      } else {
+        ctx.activeFloatingFrameId = targetFrame.id;
+      }
       recordWindowFocus(h);
 
       if (sourceFrame) {
@@ -739,7 +765,9 @@ function resolveAllWindowHashesForClass(kb: {
     const wsOrder =
       loc && loc.type === 'workspace'
         ? loc.workspace.index
-        : loc && loc.type === 'scratchpad'
+        : loc && loc.type === 'floating_frame' && !loc.isScratchpad && loc.workspace
+        ? loc.workspace.index
+        : loc && (loc.type === 'scratchpad' || (loc.type === 'floating_frame' && loc.isScratchpad))
         ? 1000
         : 2000;
     matches.push({ hash: h, wsOrder });
@@ -885,7 +913,13 @@ function describeWindowKeybindLocation(kb: {
   if (h === null) return 'not open';
   const loc = findWindowLocation(h);
   if (!loc) return 'floating';
-  if (loc.type === 'scratchpad') return 'Scratchpad';
+  if (loc.type === 'scratchpad' || (loc.type === 'floating_frame' && loc.isScratchpad)) {
+    return loc.type === 'floating_frame' ? 'Scratchpad (float)' : 'Scratchpad';
+  }
+  if (loc.type === 'floating_frame' && loc.workspace) {
+    const vm = loc.screenState.virtualMonitors.find((v) => v.wsIndex === loc.workspace!.index);
+    return vm ? `${vm.name}:${loc.workspace.name} (float)` : `${loc.workspace.name} (float)`;
+  }
   if (loc.type === 'workspace') {
     const vm = loc.screenState.virtualMonitors.find((v) => v.wsIndex === loc.workspace.index);
     return vm ? `${vm.name}:${loc.workspace.name}` : loc.workspace.name;

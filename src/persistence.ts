@@ -10,9 +10,12 @@ import { applyLayout } from './layout';
 import {
   STATE,
   createDefaultWorkspaceTree,
+  createFloatingFrameNode,
   createFrameNode,
   currentScreen,
+  ensureContainerFloatingFrames,
   getActiveWorkspace,
+  getContainerFloatingFrames,
   getScreenState,
   nextNodeId,
   nowMs,
@@ -32,6 +35,7 @@ import type {
   FrameNode,
   LayoutNode,
   SavedFrameWindows,
+  SavedLayoutFrame,
   SavedLayoutNode,
   SavedLayoutPayload,
   SavedScreen,
@@ -48,13 +52,16 @@ import type {
 export function serializeLayoutNode(node: LayoutNode | null | undefined): SavedLayoutNode | null {
   if (!node) return null;
   if (node.type === 'frame') {
-    return {
+    const out: SavedLayoutFrame = {
       type: 'frame',
       id: node.id,
       maxH: Boolean(node.maxH),
       maxV: Boolean(node.maxV),
       layout: node.layout,
     };
+    if (node.isFloating) out.isFloating = true;
+    if (node.floatRect) out.floatRect = { ...node.floatRect };
+    return out;
   }
   return {
     type: 'split',
@@ -82,6 +89,8 @@ export function deserializeLayoutNode(
     } else {
       frame.layout = STATE.fakeNotionWM ? 'max' : 'vertical';
     }
+    if (savedNode.isFloating) frame.isFloating = true;
+    if (savedNode.floatRect) frame.floatRect = { ...savedNode.floatRect };
     if (savedNode.id) idMap[savedNode.id] = frame.id;
     return frame;
   }
@@ -307,6 +316,18 @@ export function applySavedLayoutToScreen(scr: Screen, savedScreen: SavedScreen):
             ? leaves[0].id
             : ws.activeFrameId;
       }
+      if (Array.isArray(sws.floatingFrames)) {
+        const ffIdMap: Record<string, string> = {};
+        const rebuiltFfs: FrameNode[] = [];
+        for (const sff of sws.floatingFrames) {
+          const rf = deserializeLayoutNode(sff, 'FF', ffIdMap);
+          if (rf && rf.type === 'frame') {
+            rf.isFloating = true;
+            rebuiltFfs.push(rf);
+          }
+        }
+        ws.floatingFrames = rebuiltFfs;
+      }
     }
   }
 
@@ -354,6 +375,18 @@ export function applySavedLayoutToScreen(scr: Screen, savedScreen: SavedScreen):
             ? spLeaves[0].id
             : ss.scratchpad.activeFrameId;
       }
+    }
+    if (Array.isArray(ssp.floatingFrames)) {
+      const spFfIdMap: Record<string, string> = {};
+      const rebuiltSpFfs: FrameNode[] = [];
+      for (const sff of ssp.floatingFrames) {
+        const rf = deserializeLayoutNode(sff, 'FF', spFfIdMap);
+        if (rf && rf.type === 'frame') {
+          rf.isFloating = true;
+          rebuiltSpFfs.push(rf);
+        }
+      }
+      ss.scratchpad.floatingFrames = rebuiltSpFfs;
     }
   }
 
@@ -413,12 +446,18 @@ export function saveCurrentLayout(): boolean {
         activeFrameId: ws.activeFrameId,
         floating: Boolean(ws.floating),
         root: serializeLayoutNode(ws.root),
+        floatingFrames: getContainerFloatingFrames(ws)
+          .map((ff) => serializeLayoutNode(ff))
+          .filter((n): n is SavedLayoutFrame => Boolean(n && n.type === 'frame')),
       })),
       scratchpad: {
         box: { ...ss.scratchpad.box },
         activeFrameId: ss.scratchpad.activeFrameId,
         floating: Boolean(ss.scratchpad.floating),
         root: serializeLayoutNode(ss.scratchpad.root),
+        floatingFrames: getContainerFloatingFrames(ss.scratchpad)
+          .map((ff) => serializeLayoutNode(ff))
+          .filter((n): n is SavedLayoutFrame => Boolean(n && n.type === 'frame')),
       },
       virtualMonitors: savedVms,
       activeVirtualMonitorId: ss.activeVirtualMonitorId,
@@ -709,12 +748,20 @@ export function saveWindowAssignments(silent?: boolean, forceFakeNotion?: boolea
       for (const item of wsFrames) {
         serializeFrame(item.frame, item.path, false, ws.index, ws.name, Boolean(ws.floating));
       }
+      const wsFloatFrames = getContainerFloatingFrames(ws);
+      for (let fi = 0; fi < wsFloatFrames.length; fi++) {
+        serializeFrame(wsFloatFrames[fi], `FF:${fi}`, false, ws.index, ws.name, true);
+      }
     }
 
     const spFrames: { frame: FrameNode; path: string }[] = [];
     collectFramesWithPaths(ss.scratchpad.root, '', spFrames);
     for (const item of spFrames) {
       serializeFrame(item.frame, item.path, true, -1, 'Scratchpad', false);
+    }
+    const spFloatFrames = getContainerFloatingFrames(ss.scratchpad);
+    for (let fi = 0; fi < spFloatFrames.length; fi++) {
+      serializeFrame(spFloatFrames[fi], `FF:${fi}`, true, -1, 'Scratchpad', true);
     }
 
     screensPayload[sid] = { screenId: sid, frames: framesOut };
@@ -793,7 +840,23 @@ export function restoreWindowAssignments(silent?: boolean): boolean {
     for (const sf of savedScr.frames) {
       if (!sf || !Array.isArray(sf.windows) || sf.windows.length === 0) continue;
       let targetFrame: FrameNode | null = null;
-      if (sf.isScratchpad) {
+      if (sf.framePath.startsWith('FF:')) {
+        const ffIdx = parseInt(sf.framePath.slice(3), 10);
+        const container = sf.isScratchpad ? ss.scratchpad : ss.workspaces[sf.wsIndex];
+        if (container && !isNaN(ffIdx) && ffIdx >= 0) {
+          const ffList = ensureContainerFloatingFrames(container);
+          while (ffList.length <= ffIdx) {
+            const sampleRect = sf.windows.find((w) => w.floatRect)?.floatRect || {
+              x: 200,
+              y: 140,
+              width: 800,
+              height: 560,
+            };
+            ffList.push(createFloatingFrameNode(sampleRect));
+          }
+          targetFrame = ffList[ffIdx];
+        }
+      } else if (sf.isScratchpad) {
         targetFrame = findFrameByTreePath(ss.scratchpad.root, sf.framePath);
       } else {
         const ws = ss.workspaces[sf.wsIndex];
@@ -897,11 +960,17 @@ export function restoreWindowAssignments(silent?: boolean): boolean {
         if (!rt.targetFrame.tabs.includes(h)) {
           rt.targetFrame.tabs.push(h);
         }
+        if (rt.targetFrame.isFloating) {
+          STATE.floating.add(h);
+        }
         if (STATE.windows[h]) {
           STATE.windows[h].lastAppliedRect = null;
           const savedFloat = rt.savedFrame.windows[i].floatRect;
           if (savedFloat && savedFloat.width >= 100 && savedFloat.height >= 60) {
             STATE.windows[h].floatRect = { ...savedFloat };
+            if (rt.targetFrame.isFloating) {
+              rt.targetFrame.floatRect = { ...savedFloat };
+            }
           }
           if (rt.savedFrame.windows[i].pseudotiled) {
             STATE.pseudotiled.add(h);
@@ -1076,7 +1145,26 @@ export function restoreAndLaunchWindowAssignments(silent?: boolean): boolean {
       if (!sf || !Array.isArray(sf.windows) || sf.windows.length === 0) continue;
       let targetFrame: FrameNode | null = null;
       let wsLabel = 'SP';
-      if (sf.isScratchpad) {
+      if (sf.framePath.startsWith('FF:')) {
+        const ffIdx = parseInt(sf.framePath.slice(3), 10);
+        const container = sf.isScratchpad ? ss.scratchpad : ss.workspaces[sf.wsIndex];
+        if (!sf.isScratchpad && ss.workspaces[sf.wsIndex]) {
+          wsLabel = String(ss.workspaces[sf.wsIndex].index + 1);
+        }
+        if (container && !isNaN(ffIdx) && ffIdx >= 0) {
+          const ffList = ensureContainerFloatingFrames(container);
+          while (ffList.length <= ffIdx) {
+            const sampleRect = sf.windows.find((w) => w.floatRect)?.floatRect || {
+              x: 200,
+              y: 140,
+              width: 800,
+              height: 560,
+            };
+            ffList.push(createFloatingFrameNode(sampleRect));
+          }
+          targetFrame = ffList[ffIdx];
+        }
+      } else if (sf.isScratchpad) {
         targetFrame = findFrameByTreePath(ss.scratchpad.root, sf.framePath);
       } else {
         const ws = ss.workspaces[sf.wsIndex];
@@ -1196,10 +1284,16 @@ export function restoreAndLaunchWindowAssignments(silent?: boolean): boolean {
         if (!rt.targetFrame.tabs.includes(h)) {
           rt.targetFrame.tabs.push(h);
         }
+        if (rt.targetFrame.isFloating) {
+          STATE.floating.add(h);
+        }
         if (STATE.windows[h]) {
           STATE.windows[h].lastAppliedRect = null;
           if (entry.floatRect && entry.floatRect.width >= 100 && entry.floatRect.height >= 60) {
             STATE.windows[h].floatRect = { ...entry.floatRect };
+            if (rt.targetFrame.isFloating) {
+              rt.targetFrame.floatRect = { ...entry.floatRect };
+            }
           }
           if (entry.pseudotiled) {
             STATE.pseudotiled.add(h);

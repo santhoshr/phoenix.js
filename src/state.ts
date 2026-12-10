@@ -5,6 +5,7 @@ import type {
   LayoutNode,
   MonitorPadding,
   ScratchpadBox,
+  ScratchpadState,
   ScreenState,
   SplitNode,
   TreeContext,
@@ -381,6 +382,55 @@ export function getVisibleWorkspaceIndices(screenState: ScreenState): Set<number
   return set;
 }
 
+export function ensureContainerFloatingFrames(
+  container: Pick<WorkspaceState, 'floatingFrames'> | Pick<ScratchpadState, 'floatingFrames'> | null | undefined
+): FrameNode[] {
+  if (!container) return [];
+  if (!container.floatingFrames) container.floatingFrames = [];
+  return container.floatingFrames;
+}
+
+export function getContainerFloatingFrames(
+  container: Pick<WorkspaceState, 'floatingFrames'> | Pick<ScratchpadState, 'floatingFrames'> | null | undefined
+): FrameNode[] {
+  return container && Array.isArray(container.floatingFrames) ? container.floatingFrames : [];
+}
+
+export function getContextFloatingFrames(ctx: {
+  isScratchpad: boolean;
+  screenState: ScreenState;
+  workspace?: WorkspaceState;
+}): FrameNode[] {
+  return ctx.isScratchpad
+    ? getContainerFloatingFrames(ctx.screenState.scratchpad)
+    : getContainerFloatingFrames(ctx.workspace);
+}
+
+export function ensureContextFloatingFrames(ctx: {
+  isScratchpad: boolean;
+  screenState: ScreenState;
+  workspace?: WorkspaceState;
+}): FrameNode[] {
+  return ctx.isScratchpad
+    ? ensureContainerFloatingFrames(ctx.screenState.scratchpad)
+    : ensureContainerFloatingFrames(ctx.workspace);
+}
+
+export function createFloatingFrameNode(rect: Rectangle, initialHash?: number): FrameNode {
+  return {
+    id: nextNodeId('FF'),
+    type: 'frame',
+    tabs: initialHash !== undefined ? [initialHash] : [],
+    activeTab: 0,
+    tabScrollOffset: 0,
+    maxH: false,
+    maxV: false,
+    layout: 'max',
+    isFloating: true,
+    floatRect: { ...rect },
+  };
+}
+
 export function getActiveTreeContext(screen?: Screen): TreeContext {
   const scr = (screen || currentScreen())!;
   const ss = getScreenState(scr)!;
@@ -403,6 +453,12 @@ export function getActiveTreeContext(screen?: Screen): TreeContext {
       },
       set activeFrameId(val: string) {
         ss.scratchpad.activeFrameId = val;
+      },
+      get activeFloatingFrameId(): string | null {
+        return ss.scratchpad.activeFloatingFrameId || null;
+      },
+      set activeFloatingFrameId(val: string | null) {
+        ss.scratchpad.activeFloatingFrameId = val;
       },
     };
   }
@@ -429,6 +485,12 @@ export function getActiveTreeContext(screen?: Screen): TreeContext {
       set activeFrameId(val: string) {
         ws.activeFrameId = val;
       },
+      get activeFloatingFrameId(): string | null {
+        return ws.activeFloatingFrameId || null;
+      },
+      set activeFloatingFrameId(val: string | null) {
+        ws.activeFloatingFrameId = val;
+      },
     };
   }
 
@@ -451,6 +513,12 @@ export function getActiveTreeContext(screen?: Screen): TreeContext {
     },
     set activeFrameId(val: string) {
       ws.activeFrameId = val;
+    },
+    get activeFloatingFrameId(): string | null {
+      return ws.activeFloatingFrameId || null;
+    },
+    set activeFloatingFrameId(val: string | null) {
+      ws.activeFloatingFrameId = val;
     },
   };
 }

@@ -6,6 +6,7 @@ import {
   boxToRect,
   currentScreen,
   getActiveWorkspace,
+  getContainerFloatingFrames,
   getEffectivePhysicalBounds,
   getEffectiveVmBounds,
   getFocusedVirtualMonitor,
@@ -423,14 +424,19 @@ function publishLiveHudSnapshot(scr: Screen, ss: ReturnType<typeof getScreenStat
       }
       for (const w of ss.workspaces) {
         if (urgentWsIndices.has(w.index)) continue;
-        if (getLeafFrames(w.root).some((f) => f.tabs.some((h) => STATE.urgent.has(h)))) {
+        if (
+          getLeafFrames(w.root).some((f) => f.tabs.some((h) => STATE.urgent.has(h))) ||
+          getContainerFloatingFrames(w).some((f) => f.tabs.some((h) => STATE.urgent.has(h)))
+        ) {
           urgentWsIndices.add(w.index);
         }
       }
     }
 
     const workspaces = ss.workspaces.map((w) => {
-      const count = getLeafFrames(w.root).reduce((acc, f) => acc + f.tabs.length, 0);
+      const count =
+        getLeafFrames(w.root).reduce((acc, f) => acc + f.tabs.length, 0) +
+        getContainerFloatingFrames(w).reduce((acc, f) => acc + f.tabs.length, 0);
       const active = w.index === ss.activeWsIndex;
       return {
         index: w.index,
@@ -567,7 +573,7 @@ export function renderPersistentHUD(screen?: Screen): void {
           return `${prefix}${vm ? vm.name.slice(0, 7) : f.id}`;
         })
       : buildAsciiSplitMap(activeTreeRoot, activeId, svf);
-  const isPhysicalFocused = (!sp.visible || !sp.focused) && !focusedVm;
+  const isPhysicalFocused = (!sp.visible || !sp.focused) && !focusedVm && !physWs.activeFloatingFrameId;
   const wsDiagram = formatTreeDiagram(
     physWs.root,
     isPhysicalFocused ? physWs.activeFrameId : null,
@@ -585,6 +591,15 @@ export function renderPersistentHUD(screen?: Screen): void {
     );
   }
   lines.push(asciiMap, '─── Desktop Splits (< >) ───', wsDiagram);
+
+  const physFloatFrames = getContainerFloatingFrames(physWs);
+  if (physFloatFrames.length > 0) {
+    lines.push('─── Floating Groups ───');
+    for (const ff of physFloatFrames) {
+      const isFocused = (!sp.visible || !sp.focused) && !focusedVm && physWs.activeFloatingFrameId === ff.id;
+      lines.push(formatTreeDiagram(ff, isFocused ? ff.id : null, ''));
+    }
+  }
 
   if (ss.virtualMonitors.length > 0) {
     lines.push('─── Virtual Monitors ───');
@@ -683,12 +698,6 @@ export function hideAllPooledFrameBars(fromIndex?: number): void {
 }
 
 export function renderFrameTabBars(screen?: Screen): void {
-  const scratchpadOnly = !CONFIG.SHOW_FRAME_TAB_BARS && STATE.fakeNotionWM && STATE.desktopBg;
-  if (!CONFIG.SHOW_FRAME_TAB_BARS && !scratchpadOnly) {
-    hideAllPooledFrameBars(0);
-    return;
-  }
-
   const scr = screen || currentScreen();
   const ss = getScreenState(scr);
   if (!scr || !ss) return;
@@ -699,6 +708,22 @@ export function renderFrameTabBars(screen?: Screen): void {
   const focusedVm = getFocusedVirtualMonitor(ss);
   const sp = ss.scratchpad;
   const spFocused = Boolean(sp.visible && sp.focused);
+  const physWs = ss.workspaces[ss.activeWsIndex];
+
+  const hasMultiTabFloat =
+    getContainerFloatingFrames(physWs).some((f) => f.tabs.length > 1) ||
+    ss.virtualMonitors.some(
+      (vm) =>
+        isVirtualMonitorActiveForCurrentWs(vm, ss) &&
+        getContainerFloatingFrames(ss.workspaces[vm.wsIndex]).some((f) => f.tabs.length > 1)
+    ) ||
+    (sp.visible && getContainerFloatingFrames(sp).some((f) => f.tabs.length > 1));
+
+  const floatOrScratchOnly = !CONFIG.SHOW_FRAME_TAB_BARS && (STATE.fakeNotionWM || hasMultiTabFloat);
+  if (!CONFIG.SHOW_FRAME_TAB_BARS && !floatOrScratchOnly) {
+    hideAllPooledFrameBars(0);
+    return;
+  }
 
   let slotIdx = 0;
 
@@ -720,6 +745,24 @@ export function renderFrameTabBars(screen?: Screen): void {
       x: Math.round(rect.x + 4),
       y: Math.round(unflippedY),
     };
+  };
+
+  const renderFloatingGroupBars = (
+    floatingFrames: FrameNode[],
+    activeFloatId: string | null | undefined,
+    bounds: Rectangle,
+    isContainerFocused: boolean
+  ) => {
+    for (const ff of floatingFrames) {
+      if (ff.tabs.length === 0) continue;
+      if (!CONFIG.SHOW_FRAME_TAB_BARS && !STATE.fakeNotionWM && ff.tabs.length < 2) continue;
+      const baseRect = ff.floatRect;
+      if (!baseRect || baseRect.width < 80 || baseRect.height < 40) continue;
+      const effRect = getEffectiveFrameRect(ff, baseRect, bounds, CONFIG.GAP);
+      const isFocused = isContainerFocused && Boolean(activeFloatId) && activeFloatId === ff.id;
+      const tabsViewport = formatFixedWidthTabs(ff, CONFIG.BAR_VISIBLE_TABS);
+      placeBar(`${isFocused ? '▶▓' : ' ░'} ⧉${ff.id} │ ${tabsViewport}`, effRect, isFocused);
+    }
   };
 
   const renderTreeBars = (
@@ -805,12 +848,17 @@ export function renderFrameTabBars(screen?: Screen): void {
     }
   };
 
-  // 1. Physical monitor (skip if in workspace floating mode or scratchpadOnly mode)
-  if (!scratchpadOnly) {
-    const physWs = ss.workspaces[ss.activeWsIndex];
+  // 1. Physical monitor (skip tiled bars if in workspace floating mode or floatOrScratchOnly mode)
+  const physBounds = getEffectivePhysicalBounds(ss, svf, scr);
+  if (!floatOrScratchOnly) {
     if (physWs && !physWs.floating) {
-      const physBounds = getEffectivePhysicalBounds(ss, svf, scr);
-      renderTreeBars(physWs.root, physWs.activeFrameId, physBounds, !focusedVm && !spFocused, physWs.zoomed);
+      renderTreeBars(
+        physWs.root,
+        physWs.activeFrameId,
+        physBounds,
+        !focusedVm && !spFocused && !physWs.activeFloatingFrameId,
+        physWs.zoomed
+      );
     }
 
     // 2. All active Virtual Monitors for current workspace (skip any VM whose workspace is in floating mode)
@@ -818,7 +866,9 @@ export function renderFrameTabBars(screen?: Screen): void {
       if (!isVirtualMonitorActiveForCurrentWs(vm, ss)) continue;
       const vmWs = ss.workspaces[vm.wsIndex];
       if (!vmWs || vmWs.floating) continue;
-      const isVmFocused = Boolean(focusedVm && focusedVm.id === vm.id && !spFocused);
+      const isVmFocused = Boolean(
+        focusedVm && focusedVm.id === vm.id && !spFocused && !vmWs.activeFloatingFrameId
+      );
       renderTreeBars(
         vmWs.root,
         vmWs.activeFrameId,
@@ -829,9 +879,34 @@ export function renderFrameTabBars(screen?: Screen): void {
     }
   }
 
-  // 3. Scratchpad (if visible and not in floating mode)
-  if (sp.visible && !sp.floating) {
-    renderTreeBars(sp.root, sp.activeFrameId, boxToRect(svf, sp.box), spFocused, sp.zoomed);
+  // Render floating group tab bars for visible physical/VM workspaces
+  if (physWs) {
+    renderFloatingGroupBars(
+      getContainerFloatingFrames(physWs),
+      physWs.activeFloatingFrameId,
+      physBounds,
+      !focusedVm && !spFocused
+    );
+  }
+  for (const vm of ss.virtualMonitors) {
+    if (!isVirtualMonitorActiveForCurrentWs(vm, ss)) continue;
+    const vmWs = ss.workspaces[vm.wsIndex];
+    if (!vmWs) continue;
+    renderFloatingGroupBars(
+      getContainerFloatingFrames(vmWs),
+      vmWs.activeFloatingFrameId,
+      getEffectiveVmBounds(ss, vm, svf),
+      Boolean(focusedVm && focusedVm.id === vm.id && !spFocused)
+    );
+  }
+
+  // 3. Scratchpad (if visible)
+  if (sp.visible) {
+    const spBounds = boxToRect(svf, sp.box);
+    if (!sp.floating) {
+      renderTreeBars(sp.root, sp.activeFrameId, spBounds, spFocused && !sp.activeFloatingFrameId, sp.zoomed);
+    }
+    renderFloatingGroupBars(getContainerFloatingFrames(sp), sp.activeFloatingFrameId, spBounds, spFocused);
   }
 
   // Park any unused modal slots off-screen immediately (zero residue!)

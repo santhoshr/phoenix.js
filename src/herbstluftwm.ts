@@ -6,10 +6,13 @@ import { resolveRuleFloatRectForHash, resolveRulePseudotileRectForHash } from '.
 import { saveUserPrefs } from './userPrefs';
 import {
   STATE,
+  createFloatingFrameNode,
   createFrameNode,
   currentScreen,
+  ensureContainerFloatingFrames,
   getActiveTreeContext,
   getActiveWorkspace,
+  getContainerFloatingFrames,
   getEffectivePhysicalBounds,
   getEffectiveVmBounds,
   getFocusedVirtualMonitor,
@@ -515,13 +518,29 @@ function findFloatingCollisionDelta(
 
 export function applyFloatingRect(win: Window, hash: number, rect: Rectangle): void {
   setEventGuard(180);
-  if (STATE.windows[hash]) {
+  const loc = findWindowLocation(hash);
+  if (loc && loc.type === 'floating_frame') {
+    loc.frame.floatRect = { ...rect };
+    for (const th of loc.frame.tabs) {
+      if (STATE.windows[th]) {
+        STATE.windows[th].floatRect = { ...rect };
+        STATE.windows[th].lastAppliedRect = th === hash ? { ...rect } : null;
+      }
+    }
+  } else if (STATE.windows[hash]) {
     STATE.windows[hash].floatRect = { ...rect };
     STATE.windows[hash].lastAppliedRect = { ...rect };
   }
   try {
     win.setFrame(rect);
     win.raise();
+  } catch (e) {}
+  try {
+    const scr = win.screen() || currentScreen();
+    if (scr) {
+      renderFrameTabBars(scr);
+      renderPersistentHUD(scr);
+    }
   } catch (e) {}
 }
 
@@ -566,6 +585,25 @@ export function hlwmResizeFloatingWindow(dir: CardinalDirection): boolean {
     return false;
   }
 
+  const clearAxisMax = (horizontal: boolean) => {
+    const loc = findWindowLocation(fl.hash);
+    const meta = STATE.windows[fl.hash];
+    if (loc && loc.type === 'floating_frame') {
+      if (horizontal) {
+        loc.frame.maxH = false;
+        loc.frame.floatMaxH = null;
+      } else {
+        loc.frame.maxV = false;
+        loc.frame.floatMaxV = null;
+      }
+    }
+    if (meta) {
+      if (horizontal) meta.floatMaxH = null;
+      else meta.floatMaxV = null;
+    }
+  };
+  const isHoriz = dir === 'left' || dir === 'right';
+
   // 1. Try to grow into `dir` up to collision edge
   const { dx, dy } = findFloatingCollisionDelta(fl.screen, fl.hash, curRect, dir);
   if (dx !== 0 || dy !== 0) {
@@ -581,6 +619,7 @@ export function hlwmResizeFloatingWindow(dir: CardinalDirection): boolean {
       growRect.y = Math.round(curRect.y + dy);
       growRect.height = Math.round(curRect.height - dy);
     }
+    clearAxisMax(isHoriz);
     applyFloatingRect(fl.win, fl.hash, growRect);
     return true;
   }
@@ -608,6 +647,7 @@ export function hlwmResizeFloatingWindow(dir: CardinalDirection): boolean {
     shrinkRect.height = Math.max(MIN_H, Math.round(curRect.height / 2));
   }
 
+  clearAxisMax(isHoriz);
   applyFloatingRect(fl.win, fl.hash, shrinkRect);
   return true;
 }
@@ -750,10 +790,20 @@ function hlwmFocusFromFloating(dir: CardinalDirection): boolean {
     const loc = findWindowLocation(best.hash);
     if (loc && loc.type === 'workspace') {
       loc.workspace.activeFrameId = loc.frame.id;
+      loc.workspace.activeFloatingFrameId = null;
+      loc.frame.activeTab = loc.tabIndex;
+      normalizeFrameTabsAndScroll(loc.frame);
+    } else if (loc && loc.type === 'floating_frame') {
+      if (loc.isScratchpad) {
+        loc.screenState.scratchpad.activeFloatingFrameId = loc.frame.id;
+      } else if (loc.workspace) {
+        loc.workspace.activeFloatingFrameId = loc.frame.id;
+      }
       loc.frame.activeTab = loc.tabIndex;
       normalizeFrameTabsAndScroll(loc.frame);
     } else if (loc && loc.type === 'scratchpad') {
       loc.screenState.scratchpad.activeFrameId = loc.frame.id;
+      loc.screenState.scratchpad.activeFloatingFrameId = null;
       loc.frame.activeTab = loc.tabIndex;
       normalizeFrameTabsAndScroll(loc.frame);
     }
@@ -935,6 +985,7 @@ export function hlwmFocusDirection(dir: CardinalDirection): void {
   if (originWinHash) recordWindowFocus(originWinHash);
 
   ctx.activeFrameId = neighbor.id;
+  ctx.activeFloatingFrameId = null;
   normalizeFrameTabsAndScroll(neighbor);
 
   if (neighbor.tabs.length === 0) {
@@ -1286,9 +1337,17 @@ export function hlwmMinimizeFocusedWindow(): void {
   const loc = findWindowLocation(h);
   const screenId = ctx.screenState.screenId;
   const isScratchpad =
-    loc && loc.type === 'scratchpad' ? true : loc && loc.type === 'workspace' ? false : ctx.isScratchpad;
+    loc && loc.type === 'scratchpad'
+      ? true
+      : loc && loc.type === 'floating_frame'
+      ? loc.isScratchpad
+      : loc && loc.type === 'workspace'
+      ? false
+      : ctx.isScratchpad;
   const wsIndex =
     loc && loc.type === 'workspace'
+      ? loc.workspace.index
+      : loc && loc.type === 'floating_frame' && loc.workspace
       ? loc.workspace.index
       : ctx.workspace
       ? ctx.workspace.index
@@ -1346,14 +1405,34 @@ export function unminimizeWindowByHash(h: number): boolean {
 
   unparkWindow(h);
   if (entry.wasFloating) {
-    STATE.floating.add(h);
-    meta.lastPlacement = {
-      screenId: ss.screenId,
-      isScratchpad: entry.isScratchpad,
-      wsIndex: entry.wsIndex,
-      frameId: entry.frameId,
-    };
-    meta.lastAppliedRect = null;
+    const targetContainer = entry.isScratchpad
+      ? ss.scratchpad
+      : ss.workspaces[entry.wsIndex] || ss.workspaces[ss.activeWsIndex];
+    if (targetContainer) {
+      const floatFrames = ensureContainerFloatingFrames(targetContainer);
+      let ff = floatFrames.find((f) => f.id === entry.frameId) || null;
+      if (!ff) {
+        const svf = targetScr.flippedVisibleFrame();
+        const fallbackRect: Rectangle = meta.floatRect || {
+          x: Math.round(svf.x + svf.width * 0.18),
+          y: Math.round(svf.y + svf.height * 0.15),
+          width: Math.round(svf.width * 0.64),
+          height: Math.round(svf.height * 0.68),
+        };
+        ff = createFloatingFrameNode(fallbackRect);
+        floatFrames.push(ff);
+      }
+      attachWindowToFrame(meta.win, ff);
+    } else {
+      STATE.floating.add(h);
+      meta.lastPlacement = {
+        screenId: ss.screenId,
+        isScratchpad: entry.isScratchpad,
+        wsIndex: entry.wsIndex,
+        frameId: entry.frameId,
+      };
+      meta.lastAppliedRect = null;
+    }
   } else {
     let targetFrame: FrameNode | null = null;
     if (entry.isScratchpad) {

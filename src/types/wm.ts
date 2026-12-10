@@ -13,6 +13,10 @@ export interface FrameNode {
   maxH: boolean;
   maxV: boolean;
   layout?: FrameLayoutAlgorithm;
+  isFloating?: boolean;
+  floatRect?: Rectangle;
+  floatMaxH?: { x: number; width: number } | null;
+  floatMaxV?: { y: number; height: number } | null;
 }
 
 export interface SplitNode {
@@ -33,6 +37,8 @@ export interface WorkspaceState {
   activeFrameId: string;
   floating?: boolean;
   zoomed?: boolean;
+  floatingFrames?: FrameNode[];
+  activeFloatingFrameId?: string | null;
 }
 
 export interface ScratchpadBox {
@@ -50,6 +56,8 @@ export interface ScratchpadState {
   box: ScratchpadBox;
   floating?: boolean;
   zoomed?: boolean;
+  floatingFrames?: FrameNode[];
+  activeFloatingFrameId?: string | null;
 }
 
 export interface MonitorPadding {
@@ -263,6 +271,7 @@ export interface TreeContext {
   bounds: Rectangle;
   root: LayoutNode;
   activeFrameId: string;
+  activeFloatingFrameId?: string | null;
 }
 
 export interface WindowLocationWorkspace {
@@ -284,9 +293,19 @@ export interface WindowLocationFloating {
   type: 'floating';
 }
 
+export interface WindowLocationFloatingFrame {
+  type: 'floating_frame';
+  screenState: ScreenState;
+  isScratchpad: boolean;
+  workspace: WorkspaceState | null;
+  frame: FrameNode;
+  tabIndex: number;
+}
+
 export type WindowLocation =
   | WindowLocationWorkspace
   | WindowLocationScratchpad
+  | WindowLocationFloatingFrame
   | WindowLocationFloating;
 
 export interface ApplyFrameOptions {
@@ -338,6 +357,8 @@ export interface SavedLayoutFrame {
   maxH: boolean;
   maxV: boolean;
   layout?: FrameLayoutAlgorithm;
+  isFloating?: boolean;
+  floatRect?: Rectangle;
 }
 
 export interface SavedLayoutSplit {
@@ -357,6 +378,7 @@ export interface SavedWorkspace {
   activeFrameId: string;
   floating?: boolean;
   root: SavedLayoutNode | null;
+  floatingFrames?: SavedLayoutFrame[];
 }
 
 export interface SavedScratchpad {
@@ -364,6 +386,7 @@ export interface SavedScratchpad {
   box: ScratchpadBox;
   floating?: boolean;
   root: SavedLayoutNode | null;
+  floatingFrames?: SavedLayoutFrame[];
 }
 
 export interface SavedVirtualMonitor {

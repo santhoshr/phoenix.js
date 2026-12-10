@@ -1,6 +1,6 @@
 import { CONFIG } from './config';
 import { isNonMac } from './platform';
-import { STATE, getVisibleWorkspaceIndices, recordWindowFocus } from './state';
+import { STATE, getContainerFloatingFrames, getVisibleWorkspaceIndices, recordWindowFocus } from './state';
 import { getLeafFrames, normalizeFrameTabsAndScroll, rectAlmostEqual } from './tree';
 import type { FrameNode, WindowLocation } from './types/wm';
 
@@ -330,6 +330,19 @@ export function findWindowLocation(winHash: number | null | undefined): WindowLo
         };
       }
     }
+    for (const frame of getContainerFloatingFrames(ss.scratchpad)) {
+      const idx = frame.tabs.indexOf(target);
+      if (idx !== -1) {
+        return {
+          type: 'floating_frame',
+          screenState: ss,
+          isScratchpad: true,
+          workspace: null,
+          frame,
+          tabIndex: idx,
+        };
+      }
+    }
     for (const ws of ss.workspaces) {
       const frames = getLeafFrames(ws.root);
       for (const frame of frames) {
@@ -344,12 +357,60 @@ export function findWindowLocation(winHash: number | null | undefined): WindowLo
           };
         }
       }
+      for (const frame of getContainerFloatingFrames(ws)) {
+        const idx = frame.tabs.indexOf(target);
+        if (idx !== -1) {
+          return {
+            type: 'floating_frame',
+            screenState: ss,
+            isScratchpad: false,
+            workspace: ws,
+            frame,
+            tabIndex: idx,
+          };
+        }
+      }
     }
   }
   if (STATE.floating.has(target)) {
     return { type: 'floating' };
   }
   return null;
+}
+
+function detachHashFromFloatingFrames(
+  container: { floatingFrames?: FrameNode[]; activeFloatingFrameId?: string | null } | null | undefined,
+  h: number,
+  screenId: string,
+  isScratchpad: boolean,
+  wsIndex: number
+): void {
+  if (!container || !Array.isArray(container.floatingFrames) || container.floatingFrames.length === 0) {
+    return;
+  }
+  for (let fi = container.floatingFrames.length - 1; fi >= 0; fi--) {
+    const frame = container.floatingFrames[fi];
+    let idx = frame.tabs.indexOf(h);
+    while (idx !== -1) {
+      if (STATE.windows[h]) {
+        STATE.windows[h].lastPlacement = {
+          screenId,
+          isScratchpad,
+          wsIndex,
+          frameId: frame.id,
+        };
+      }
+      frame.tabs.splice(idx, 1);
+      normalizeFrameTabsAndScroll(frame);
+      idx = frame.tabs.indexOf(h);
+    }
+    if (frame.tabs.length === 0) {
+      if (container.activeFloatingFrameId === frame.id) {
+        container.activeFloatingFrameId = null;
+      }
+      container.floatingFrames.splice(fi, 1);
+    }
+  }
 }
 
 export function detachWindowEverywhere(winHash: number): void {
@@ -373,6 +434,7 @@ export function detachWindowEverywhere(winHash: number): void {
         idx = frame.tabs.indexOf(h);
       }
     }
+    detachHashFromFloatingFrames(ss.scratchpad, h, ss.screenId, true, ss.activeWsIndex);
     for (const ws of ss.workspaces) {
       for (const frame of getLeafFrames(ws.root)) {
         let idx = frame.tabs.indexOf(h);
@@ -390,6 +452,7 @@ export function detachWindowEverywhere(winHash: number): void {
           idx = frame.tabs.indexOf(h);
         }
       }
+      detachHashFromFloatingFrames(ws, h, ss.screenId, false, ws.index);
     }
   }
   STATE.floating.delete(h);
@@ -462,12 +525,29 @@ export function syncActiveTabFromFocusedWindow(): void {
         if (loc.type === 'scratchpad') {
           if (loc.screenState.scratchpad.visible) {
             loc.screenState.scratchpad.activeFrameId = loc.frame.id;
+            loc.screenState.scratchpad.activeFloatingFrameId = null;
+            loc.frame.activeTab = loc.tabIndex;
+            normalizeFrameTabsAndScroll(loc.frame);
+            recordWindowFocus(h);
+          }
+        } else if (loc.type === 'floating_frame') {
+          if (
+            loc.isScratchpad
+              ? loc.screenState.scratchpad.visible
+              : loc.workspace && getVisibleWorkspaceIndices(loc.screenState).has(loc.workspace.index)
+          ) {
+            if (loc.isScratchpad) {
+              loc.screenState.scratchpad.activeFloatingFrameId = loc.frame.id;
+            } else if (loc.workspace) {
+              loc.workspace.activeFloatingFrameId = loc.frame.id;
+            }
             loc.frame.activeTab = loc.tabIndex;
             normalizeFrameTabsAndScroll(loc.frame);
             recordWindowFocus(h);
           }
         } else if (getVisibleWorkspaceIndices(loc.screenState).has(loc.workspace.index)) {
           loc.workspace.activeFrameId = loc.frame.id;
+          loc.workspace.activeFloatingFrameId = null;
           loc.frame.activeTab = loc.tabIndex;
           normalizeFrameTabsAndScroll(loc.frame);
           recordWindowFocus(h);
@@ -495,6 +575,21 @@ export function syncActiveTabFromFocusedWindow(): void {
           const loc = findWindowLocation(existingHash);
           if (loc && loc.type === 'scratchpad' && loc.screenState.scratchpad.visible) {
             loc.screenState.scratchpad.activeFrameId = loc.frame.id;
+            loc.screenState.scratchpad.activeFloatingFrameId = null;
+            loc.frame.activeTab = loc.tabIndex;
+            normalizeFrameTabsAndScroll(loc.frame);
+          } else if (
+            loc &&
+            loc.type === 'floating_frame' &&
+            (loc.isScratchpad
+              ? loc.screenState.scratchpad.visible
+              : loc.workspace && getVisibleWorkspaceIndices(loc.screenState).has(loc.workspace.index))
+          ) {
+            if (loc.isScratchpad) {
+              loc.screenState.scratchpad.activeFloatingFrameId = loc.frame.id;
+            } else if (loc.workspace) {
+              loc.workspace.activeFloatingFrameId = loc.frame.id;
+            }
             loc.frame.activeTab = loc.tabIndex;
             normalizeFrameTabsAndScroll(loc.frame);
           } else if (
@@ -503,6 +598,7 @@ export function syncActiveTabFromFocusedWindow(): void {
             getVisibleWorkspaceIndices(loc.screenState).has(loc.workspace.index)
           ) {
             loc.workspace.activeFrameId = loc.frame.id;
+            loc.workspace.activeFloatingFrameId = null;
             loc.frame.activeTab = loc.tabIndex;
             normalizeFrameTabsAndScroll(loc.frame);
           }
@@ -521,6 +617,25 @@ export function attachWindowToFrame(win: Window | null | undefined, frame: Frame
   frame.tabs.push(h);
   frame.activeTab = frame.tabs.length - 1;
   normalizeFrameTabsAndScroll(frame);
+  if (frame.isFloating) {
+    STATE.floating.add(h);
+    const attachedLoc = findWindowLocation(h);
+    if (attachedLoc && attachedLoc.type === 'floating_frame' && STATE.windows[h]) {
+      STATE.windows[h].lastPlacement = {
+        screenId: attachedLoc.screenState.screenId,
+        isScratchpad: attachedLoc.isScratchpad,
+        wsIndex: attachedLoc.workspace
+          ? attachedLoc.workspace.index
+          : attachedLoc.screenState.activeWsIndex,
+        frameId: frame.id,
+      };
+      if (frame.floatRect) {
+        STATE.windows[h].floatRect = { ...frame.floatRect };
+      }
+    }
+  } else {
+    STATE.floating.delete(h);
+  }
   if (STATE.windows[h]) {
     STATE.windows[h].lastAppliedRect = null;
   }

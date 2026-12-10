@@ -327,6 +327,7 @@ export function routeWindowToActiveSplit(win: Window | null | undefined, options
   if (targetFrame) {
     attachWindowToFrame(win, targetFrame);
     ctx.activeFrameId = targetFrame.id;
+    ctx.activeFloatingFrameId = null;
     STATE.armedEmptyFrame = null;
     applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
     return true;
@@ -439,6 +440,16 @@ export function handleClosedWindow(win: Window | null | undefined): void {
     let wasInFocusedContainer = false;
     if (loc.type === 'scratchpad') {
       wasInFocusedContainer = spFocused;
+    } else if (loc.type === 'floating_frame') {
+      if (loc.isScratchpad) {
+        wasInFocusedContainer = spFocused;
+      } else if (!spFocused && loc.workspace) {
+        if (focusedVm) {
+          wasInFocusedContainer = loc.workspace.index === focusedVm.wsIndex;
+        } else {
+          wasInFocusedContainer = loc.workspace.index === loc.screenState.activeWsIndex;
+        }
+      }
     } else if (loc.type === 'workspace') {
       if (!spFocused) {
         if (focusedVm) {
@@ -449,7 +460,13 @@ export function handleClosedWindow(win: Window | null | undefined): void {
       }
     }
 
-    if (loc.type !== 'floating') {
+    if (loc.type === 'floating_frame') {
+      normalizeFrameTabsAndScroll(loc.frame);
+      if (loc.frame.tabs.length > 0 && wasInFocusedContainer) {
+        const nextHash = loc.frame.tabs[loc.frame.activeTab];
+        if (nextHash) recordWindowFocus(nextHash);
+      }
+    } else if (loc.type !== 'floating') {
       normalizeFrameTabsAndScroll(loc.frame);
       // If the closed window emptied its frame, focus a sibling non-empty frame in the SAME container
       // so macOS keeps focus on this monitor/workspace instead of jumping to another monitor.
@@ -534,6 +551,11 @@ export function registerEvents(): void {
             (loc &&
               loc.type === 'workspace' &&
               !getVisibleWorkspaceIndices(loc.screenState).has(loc.workspace.index)) ||
+            (loc &&
+              loc.type === 'floating_frame' &&
+              (loc.isScratchpad
+                ? !loc.screenState.scratchpad.visible
+                : !loc.workspace || !getVisibleWorkspaceIndices(loc.screenState).has(loc.workspace.index))) ||
             (loc && loc.type === 'scratchpad' && !loc.screenState.scratchpad.visible);
           if (isHidden) {
             markWindowUrgent(ch, 'activate');
@@ -737,6 +759,7 @@ export function registerEvents(): void {
       const wasSpFocused = loc.screenState.scratchpad.focused;
       loc.screenState.scratchpad.focused = true;
       loc.screenState.scratchpad.activeFrameId = loc.frame.id;
+      loc.screenState.scratchpad.activeFloatingFrameId = null;
       loc.frame.activeTab = loc.tabIndex;
       normalizeFrameTabsAndScroll(loc.frame);
       recordWindowFocus(h);
@@ -745,6 +768,36 @@ export function registerEvents(): void {
         const hasMultipleSpWindows =
           spFrames.reduce((sum, f) => sum + f.tabs.length, 0) > 1;
         if (hasMultipleSpWindows) {
+          const targetScr =
+            Screen.all().find((s) => s.identifier() === loc.screenState.screenId) || currentScreen();
+          applyLayout(targetScr, { forceResize: false, raiseActive: true, focusActive: true });
+          return;
+        }
+      }
+    } else if (loc.type === 'floating_frame') {
+      loc.frame.activeTab = loc.tabIndex;
+      normalizeFrameTabsAndScroll(loc.frame);
+      recordWindowFocus(h);
+      if (loc.isScratchpad) {
+        loc.screenState.scratchpad.focused = true;
+        loc.screenState.scratchpad.activeFloatingFrameId = loc.frame.id;
+      } else if (loc.workspace) {
+        const prevVmId = loc.screenState.activeVirtualMonitorId;
+        const prevSpFocused = loc.screenState.scratchpad.focused;
+        const matchingVm = loc.screenState.virtualMonitors.find(
+          (v) => v.visible && v.wsIndex === loc.workspace!.index
+        );
+        if (matchingVm) {
+          loc.screenState.scratchpad.focused = false;
+          loc.screenState.activeVirtualMonitorId = matchingVm.id;
+          loc.screenState.lastVirtualMonitorId = matchingVm.id;
+          loc.workspace.activeFloatingFrameId = loc.frame.id;
+        } else if (loc.workspace.index === loc.screenState.activeWsIndex) {
+          loc.screenState.scratchpad.focused = false;
+          loc.screenState.activeVirtualMonitorId = null;
+          loc.workspace.activeFloatingFrameId = loc.frame.id;
+        }
+        if ((prevSpFocused || prevVmId !== loc.screenState.activeVirtualMonitorId) && loc.screenState.virtualMonitors.some((v) => v.visible)) {
           const targetScr =
             Screen.all().find((s) => s.identifier() === loc.screenState.screenId) || currentScreen();
           applyLayout(targetScr, { forceResize: false, raiseActive: true, focusActive: true });
@@ -764,6 +817,7 @@ export function registerEvents(): void {
         loc.screenState.activeVirtualMonitorId = matchingVm.id;
         loc.screenState.lastVirtualMonitorId = matchingVm.id;
         loc.workspace.activeFrameId = loc.frame.id;
+        loc.workspace.activeFloatingFrameId = null;
         loc.frame.activeTab = loc.tabIndex;
         normalizeFrameTabsAndScroll(loc.frame);
         recordWindowFocus(h);
@@ -772,6 +826,7 @@ export function registerEvents(): void {
         loc.screenState.scratchpad.focused = false;
         loc.screenState.activeVirtualMonitorId = null;
         loc.workspace.activeFrameId = loc.frame.id;
+        loc.workspace.activeFloatingFrameId = null;
         loc.frame.activeTab = loc.tabIndex;
         normalizeFrameTabsAndScroll(loc.frame);
         recordWindowFocus(h);
@@ -794,6 +849,41 @@ export function registerEvents(): void {
     renderPersistentHUD();
     renderFrameTabBars();
   });
+
+  const syncFloatingFrameFromMouseGeometry = (win: Window, isResize: boolean) => {
+    if (STATE.wmPaused || STATE.isApplyingLayout || isEventGuarded() || !win) return;
+    const h = findExistingRegisteredHash(win);
+    if (!h || STATE.parked.has(h) || STATE.shaded.has(h)) return;
+    const loc = findWindowLocation(h);
+    if (!loc || loc.type !== 'floating_frame') return;
+    const ff = loc.frame;
+    if (ff.tabs[ff.activeTab] !== h) return;
+    if (isResize && (ff.maxH || ff.maxV)) {
+      ff.maxH = false;
+      ff.maxV = false;
+      ff.floatMaxH = null;
+      ff.floatMaxV = null;
+    } else if (ff.maxH || ff.maxV) {
+      return;
+    }
+    try {
+      const live = win.frame();
+      if (!live || live.width < 100 || live.height < 60) return;
+      ff.floatRect = { ...live };
+      for (const th of ff.tabs) {
+        if (STATE.windows[th]) {
+          STATE.windows[th].floatRect = { ...live };
+          STATE.windows[th].lastAppliedRect = th === h ? { ...live } : null;
+        }
+      }
+      const scr =
+        Screen.all().find((s) => s.identifier() === loc.screenState.screenId) || currentScreen();
+      if (scr) renderFrameTabBars(scr);
+    } catch (e) {}
+  };
+
+  Event.on('windowDidMove', (win: Window) => syncFloatingFrameFromMouseGeometry(win, false));
+  Event.on('windowDidResize', (win: Window) => syncFloatingFrameFromMouseGeometry(win, true));
 
   Event.on('screensDidChange', () => {
     if (STATE.wmPaused) return;

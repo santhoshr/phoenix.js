@@ -6,6 +6,7 @@ import {
   STATE,
   boxToRect,
   currentScreen,
+  getContainerFloatingFrames,
   getEffectivePhysicalBounds,
   getEffectiveVmBounds,
   getFocusedVirtualMonitor,
@@ -135,13 +136,25 @@ function getWorkspacePreferredFocusHash(ws: WorkspaceState, screenId: string): n
     }
   }
 
-  // Also check if a client-floating window (STATE.floating) belonging to this workspace
-  // was focused MORE recently than the workspace's active tiled window.
+  // Also check if a client-floating window (floatingFrames or ungrouped STATE.floating)
+  // belonging to this workspace was focused MORE recently than the workspace's active tiled window.
   let bestFloatHash: number | null = null;
   let bestFloatRank = Infinity;
+  for (const ff of getContainerFloatingFrames(ws)) {
+    normalizeFrameTabsAndScroll(ff);
+    if (ff.tabs.length === 0) continue;
+    const ah = ff.tabs[ff.activeTab];
+    if (!ah || !STATE.windows[ah]?.win) continue;
+    const rank = STATE.focusHistory.indexOf(ah);
+    if (rank !== -1 && rank < bestFloatRank) {
+      bestFloatRank = rank;
+      bestFloatHash = ah;
+    }
+  }
   for (const fh of STATE.floating) {
     const meta = STATE.windows[fh];
     if (!meta || !meta.win) continue;
+    if (getContainerFloatingFrames(ws).some((ff) => ff.tabs.includes(fh))) continue;
     const lp = meta.lastPlacement;
     if (lp && !lp.isScratchpad && (!lp.screenId || lp.screenId === screenId) && lp.wsIndex === ws.index) {
       const rank = STATE.focusHistory.indexOf(fh);
@@ -478,7 +491,142 @@ export function applyFrameTabsGeometry(
 
 function workspaceHasAnyWindow(ws: WorkspaceState | undefined): boolean {
   if (!ws) return false;
-  return getLeafFrames(ws.root).some((f) => f.tabs.some((h) => Boolean(STATE.windows[h]?.win)));
+  if (getLeafFrames(ws.root).some((f) => f.tabs.some((h) => Boolean(STATE.windows[h]?.win)))) {
+    return true;
+  }
+  return getContainerFloatingFrames(ws).some((f) => f.tabs.some((h) => Boolean(STATE.windows[h]?.win)));
+}
+
+function snapshotAndParkFloatingFrames(floatingFrames: FrameNode[], scr: Screen): void {
+  for (const ff of floatingFrames) {
+    for (let i = 0; i < ff.tabs.length; i++) {
+      const h = ff.tabs[i];
+      if (i === ff.activeTab && !STATE.parked.has(h) && !ff.maxH && !ff.maxV && !STATE.shaded.has(h)) {
+        const meta = STATE.windows[h];
+        if (meta && meta.win) {
+          try {
+            const live = meta.win.frame();
+            if (live && live.width >= 100 && live.height >= 60) {
+              ff.floatRect = { ...live };
+              meta.floatRect = { ...live };
+            }
+          } catch (e) {}
+        }
+      }
+      parkWindow(h, scr);
+    }
+  }
+}
+
+function pickMostRecentFloatingFrameHash(floatingFrames: FrameNode[]): number | null {
+  let bestHash: number | null = null;
+  let bestRank = Infinity;
+  for (const ff of floatingFrames) {
+    normalizeFrameTabsAndScroll(ff);
+    if (ff.tabs.length === 0) continue;
+    const ah = ff.tabs[ff.activeTab];
+    if (!ah || !STATE.windows[ah]?.win) continue;
+    const rank = STATE.focusHistory.indexOf(ah);
+    if (rank !== -1 && rank < bestRank) {
+      bestRank = rank;
+      bestHash = ah;
+    } else if (bestHash === null) {
+      bestHash = ah;
+    }
+  }
+  return bestHash;
+}
+
+function layoutFloatingFramesList(
+  container: { floatingFrames?: FrameNode[] },
+  bounds: Rectangle,
+  scr: Screen,
+  shouldFocusContainer: boolean,
+  bringLayerToFront: boolean,
+  opts: ApplyLayoutOptions,
+  preferredHash: number | null
+): void {
+  if (!container.floatingFrames || container.floatingFrames.length === 0) return;
+  for (let i = container.floatingFrames.length - 1; i >= 0; i--) {
+    const ff = container.floatingFrames[i];
+    ff.tabs = ff.tabs.filter((h) => Boolean(STATE.windows[h] && STATE.windows[h].win));
+    if (ff.tabs.length === 0) {
+      container.floatingFrames.splice(i, 1);
+      continue;
+    }
+    normalizeFrameTabsAndScroll(ff);
+  }
+  if (container.floatingFrames.length === 0) return;
+
+  const order = [...container.floatingFrames].sort((a, b) => {
+    const aPref = preferredHash !== null && a.tabs[a.activeTab] === preferredHash ? 1 : 0;
+    const bPref = preferredHash !== null && b.tabs[b.activeTab] === preferredHash ? 1 : 0;
+    return aPref - bPref;
+  });
+
+  for (const ff of order) {
+    for (let i = 0; i < ff.tabs.length; i++) {
+      if (i !== ff.activeTab) {
+        parkWindow(ff.tabs[i], scr);
+      }
+    }
+    const activeHash = ff.tabs[ff.activeTab];
+    const meta = STATE.windows[activeHash];
+    if (!meta || !meta.win) continue;
+    const win = refreshActiveNativeTabHandle(meta);
+    const wasParked = unparkWindow(activeHash);
+
+    if (!ff.floatRect || ff.floatRect.width < 100 || ff.floatRect.height < 60) {
+      if (meta.floatRect && meta.floatRect.width >= 100 && meta.floatRect.height >= 60) {
+        ff.floatRect = { ...meta.floatRect };
+      } else {
+        const w = Math.max(240, Math.round(bounds.width * 0.64));
+        const h = Math.max(180, Math.round(bounds.height * 0.68));
+        ff.floatRect = {
+          x: Math.round(bounds.x + (bounds.width - w) / 2),
+          y: Math.round(bounds.y + (bounds.height - h) / 2),
+          width: w,
+          height: h,
+        };
+      }
+    } else if (!wasParked && !ff.maxH && !ff.maxV && !STATE.shaded.has(activeHash)) {
+      try {
+        const live = win.frame();
+        if (
+          live &&
+          live.width >= 100 &&
+          live.height >= 60 &&
+          (!opts.forceResize ||
+            (meta.lastAppliedRect &&
+              rectAlmostEqual(meta.lastAppliedRect, ff.floatRect, 3) &&
+              !rectAlmostEqual(live, meta.lastAppliedRect, 3)))
+        ) {
+          if (!rectAlmostEqual(live, ff.floatRect, 3)) {
+            for (const th of ff.tabs) {
+              if (th !== activeHash && STATE.windows[th]) {
+                STATE.windows[th].lastAppliedRect = null;
+              }
+            }
+          }
+          ff.floatRect = { ...live };
+        }
+      } catch (e) {}
+    }
+
+    meta.floatRect = { ...ff.floatRect };
+    const effRect = getEffectiveFrameRect(ff, ff.floatRect, bounds, CONFIG.GAP);
+    const targetRect = getWindowTargetRect(activeHash, effRect);
+    const moved = applyWindowFrameIfNeeded(meta, targetRect, Boolean(opts.forceResize), wasParked);
+    const isPref = preferredHash !== null && activeHash === preferredHash;
+    if (isPref && shouldFocusContainer) {
+      recordWindowFocus(activeHash);
+      focusWindowReliably(win);
+    } else if (bringLayerToFront || opts.raiseActive || moved || isPref) {
+      try {
+        win.raise();
+      } catch (e) {}
+    }
+  }
 }
 
 export function computeZoomRect(bounds: Rectangle): Rectangle {
@@ -689,6 +837,15 @@ function layoutWorkspaceInBounds(
     if (activeWinHash !== null) {
       placeFloatingWsWin(activeWinHash, true);
     }
+    layoutFloatingFramesList(
+      ws,
+      bounds,
+      scr,
+      shouldFocusWs,
+      bringLayerToFront,
+      opts,
+      getWorkspacePreferredFocusHash(ws, scr.identifier())
+    );
     return;
   }
 
@@ -714,16 +871,27 @@ function layoutWorkspaceInBounds(
   }
 
   const activeWsFrame = findFrameById(ws.root, ws.activeFrameId);
+  const preferredFocus = getWorkspacePreferredFocusHash(ws, scr.identifier());
   if (activeWsFrame) {
     const effRect = getEffectiveFrameRect(activeWsFrame, wsRects[activeWsFrame.id], bounds, CONFIG.GAP);
     applyFrameTabsGeometry(activeWsFrame, effRect, {
       forceResize: opts.forceResize,
       raiseActive: shouldFocusWs || bringLayerToFront || Boolean(opts.raiseActive) || activeWsFrame.maxH || activeWsFrame.maxV,
       bringToFront: bringLayerToFront,
-      focusActive: shouldFocusWs,
+      focusActive: shouldFocusWs && (!preferredFocus || activeWsFrame.tabs.includes(preferredFocus)),
       screen: scr,
     });
   }
+
+  layoutFloatingFramesList(
+    ws,
+    bounds,
+    scr,
+    shouldFocusWs,
+    bringLayerToFront,
+    opts,
+    preferredFocus
+  );
 }
 
 export function applyLayout(screen?: Screen, options?: ApplyLayoutOptions): void {
@@ -753,7 +921,9 @@ export function applyLayout(screen?: Screen, options?: ApplyLayoutOptions): void
     const sp = ss.scratchpad;
     const spFrames = getLeafFrames(sp.root);
     const spFocused = Boolean(sp.visible && sp.focused);
-    const spHasWindow = spFrames.some((f) => f.tabs.some((h) => Boolean(STATE.windows[h]?.win)));
+    const spHasWindow =
+      spFrames.some((f) => f.tabs.some((h) => Boolean(STATE.windows[h]?.win))) ||
+      getContainerFloatingFrames(sp).some((f) => f.tabs.some((h) => Boolean(STATE.windows[h]?.win)));
 
     // 1. Park windows belonging to workspaces not visible on physical monitor or any visible VM
     for (let i = 0; i < ss.workspaces.length; i++) {
@@ -764,6 +934,7 @@ export function applyLayout(screen?: Screen, options?: ApplyLayoutOptions): void
           parkWindow(h, scr);
         }
       }
+      snapshotAndParkFloatingFrames(getContainerFloatingFrames(ss.workspaces[i]), scr);
     }
 
     const physWs = ss.workspaces[ss.activeWsIndex];
@@ -948,15 +1119,34 @@ export function applyLayout(screen?: Screen, options?: ApplyLayoutOptions): void
             });
           }
           const activeSpFrame = findFrameById(sp.root, sp.activeFrameId);
+          const spPreferredFloat = pickMostRecentFloatingFrameHash(getContainerFloatingFrames(sp));
+          const activeSpTiledHash =
+            activeSpFrame && activeSpFrame.tabs.length > 0 ? activeSpFrame.tabs[activeSpFrame.activeTab] : null;
+          const spFloatIsNewer = Boolean(
+            spPreferredFloat !== null &&
+              (activeSpTiledHash === null ||
+                (STATE.focusHistory.indexOf(spPreferredFloat) !== -1 &&
+                  (STATE.focusHistory.indexOf(activeSpTiledHash) === -1 ||
+                    STATE.focusHistory.indexOf(spPreferredFloat) < STATE.focusHistory.indexOf(activeSpTiledHash))))
+          );
           if (activeSpFrame) {
             const effRect = getEffectiveFrameRect(activeSpFrame, spRects[activeSpFrame.id], spBounds, CONFIG.GAP);
             applyFrameTabsGeometry(activeSpFrame, effRect, {
               forceResize: opts.forceResize,
               raiseActive: bringSpToFront || spFocused,
               bringToFront: bringSpToFront,
-              focusActive: Boolean(opts.focusActive) && spFocused,
+              focusActive: Boolean(opts.focusActive) && spFocused && !spFloatIsNewer,
             });
           }
+          layoutFloatingFramesList(
+            sp,
+            spBounds,
+            scr,
+            Boolean(opts.focusActive) && spFocused,
+            bringSpToFront || spFocused,
+            opts,
+            spFloatIsNewer ? spPreferredFloat : null
+          );
         }
       }
     } else {
@@ -976,10 +1166,21 @@ export function applyLayout(screen?: Screen, options?: ApplyLayoutOptions): void
           parkWindow(h, scr);
         }
       }
+      snapshotAndParkFloatingFrames(getContainerFloatingFrames(sp), scr);
     }
 
     // 4. Park or restore individually floated windows (STATE.floating) scoped to visible workspaces/Scratchpad
+    const groupedFloatingHashes = new Set<number>();
+    for (const ff of getContainerFloatingFrames(sp)) {
+      for (const gh of ff.tabs) groupedFloatingHashes.add(gh);
+    }
+    for (const w of ss.workspaces) {
+      for (const ff of getContainerFloatingFrames(w)) {
+        for (const gh of ff.tabs) groupedFloatingHashes.add(gh);
+      }
+    }
     for (const h of STATE.floating) {
+      if (groupedFloatingHashes.has(h)) continue;
       const meta = STATE.windows[h];
       if (!meta || !meta.win) continue;
       const lp = meta.lastPlacement;
@@ -1033,6 +1234,14 @@ export function applyLayout(screen?: Screen, options?: ApplyLayoutOptions): void
         if (spFrame && spFrame.tabs.length > 0) {
           normalizeFrameTabsAndScroll(spFrame);
           finalFocusHash = spFrame.tabs[spFrame.activeTab] || null;
+        }
+        const spPreferredFloat = pickMostRecentFloatingFrameHash(getContainerFloatingFrames(sp));
+        if (spPreferredFloat !== null) {
+          const ffRank = STATE.focusHistory.indexOf(spPreferredFloat);
+          const tiledRank = finalFocusHash !== null ? STATE.focusHistory.indexOf(finalFocusHash) : -1;
+          if (finalFocusHash === null || (ffRank !== -1 && (tiledRank === -1 || ffRank < tiledRank))) {
+            finalFocusHash = spPreferredFloat;
+          }
         }
       } else {
         const activeWs = focusedVm ? ss.workspaces[focusedVm.wsIndex] : physWs;
