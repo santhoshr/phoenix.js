@@ -131,7 +131,7 @@ final class TopBarWindow: NSWindow {
             defer: false
         )
         level = .statusBar
-        collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+        collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]
         ignoresMouseEvents = true
         isOpaque = true
         hasShadow = false
@@ -161,10 +161,60 @@ final class TopBarWindow: NSWindow {
         }
     }
 
-    func apply(snapshot: LiveHudSnapshot?, screen: NSScreen, minuteBucket: UInt64) {
+    /// Returns true if a native macOS Full-Screen Space or borderless fullscreen app
+    /// is covering this screen (layer-0 window matching full screen bounds).
+    static func isScreenCoveredByFullscreenApp(_ screen: NSScreen) -> Bool {
+        guard let primaryHeight = NSScreen.screens.first?.frame.height else { return false }
+        let sf = screen.frame
+        // Convert Cocoa bottom-left screen.frame to CoreGraphics top-left coordinates
+        let cgScreen = CGRect(
+            x: sf.minX,
+            y: primaryHeight - sf.maxY,
+            width: sf.width,
+            height: sf.height
+        )
+
+        guard let list = CGWindowListCopyWindowInfo(
+            [.optionOnScreenOnly, .excludeDesktopElements],
+            kCGNullWindowID
+        ) as? [[String: Any]] else {
+            return false
+        }
+
+        let myPid = getpid()
+        let ignoredOwners: Set<String> = [
+            "Dock", "Window Server", "SystemUIServer", "Control Center",
+            "Notification Center", "Spotlight", "Phoenix", "phoenix-hlwm-bg"
+        ]
+
+        for info in list {
+            guard let layer = info[kCGWindowLayer as String] as? Int, layer == 0 else { continue }
+            if let pid = info[kCGWindowOwnerPID as String] as? pid_t, pid == myPid { continue }
+            if let alpha = info[kCGWindowAlpha as String] as? Double, alpha <= 0.01 { continue }
+            if let owner = info[kCGWindowOwnerName as String] as? String, ignoredOwners.contains(owner) {
+                continue
+            }
+            guard let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
+                  let rect = CGRect(dictionaryRepresentation: boundsDict) else {
+                continue
+            }
+            // Fullscreen app covers the entire screen including the top bar strip
+            if abs(rect.minX - cgScreen.minX) <= 2.0 &&
+               abs(rect.minY - cgScreen.minY) <= 1.0 &&
+               rect.width >= cgScreen.width - 2.0 &&
+               rect.height >= cgScreen.height - 1.0 {
+                return true
+            }
+        }
+        return false
+    }
+
+    func apply(snapshot: LiveHudSnapshot?, screen: NSScreen, minuteBucket: UInt64, hiddenByFullscreen: Bool = false) {
         syncScreenGeometry(screen)
-        guard let snap = snapshot else {
-            lastBarKey = nil
+        guard let snap = snapshot, !hiddenByFullscreen else {
+            if snapshot == nil {
+                lastBarKey = nil
+            }
             orderOut(nil)
             return
         }

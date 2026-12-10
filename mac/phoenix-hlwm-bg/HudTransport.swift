@@ -234,4 +234,44 @@ final class HudTransport {
             self?.onSnapshot(snap)
         }
     }
+
+    /// Lightweight synchronous Unix domain socket client (zero disk I/O, zero AppKit init).
+    static func sendToSocket(socketPath: String, payload: String) -> Bool {
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let pathBytes = socketPath.utf8CString
+        let maxLen = MemoryLayout.size(ofValue: addr.sun_path)
+        guard pathBytes.count <= maxLen else { return false }
+        withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
+            ptr.withMemoryRebound(to: CChar.self, capacity: maxLen) { dst in
+                for i in 0..<pathBytes.count {
+                    dst[i] = pathBytes[i]
+                }
+            }
+        }
+
+        let connRes = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                connect(fd, sa, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        guard connRes == 0 else { return false }
+
+        let line = payload.hasSuffix("\n") ? payload : (payload + "\n")
+        let bytes = Array(line.utf8)
+        var offset = 0
+        while offset < bytes.count {
+            let written = bytes.withUnsafeBytes { rawBuf -> Int in
+                guard let base = rawBuf.baseAddress else { return -1 }
+                return write(fd, base.advanced(by: offset), bytes.count - offset)
+            }
+            if written <= 0 { return false }
+            offset += written
+        }
+        return true
+    }
 }

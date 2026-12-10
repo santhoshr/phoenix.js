@@ -1363,41 +1363,85 @@
         };
     }
   }
-  var MAC_LIVE_HUD_STORAGE_KEY = "hlwm_hud_live_v1";
   var lastLiveHudJson = "";
-  var macHudWriteTimer = null;
-  var pendingMacHudPayload = null;
-  var macHudHasWritten = false;
-  function clearMacLiveHudStorage(forceRemove) {
-    if (macHudWriteTimer !== null) {
+  var macHudSendTimer = null;
+  var pendingMacHudJson = null;
+  var macDesktopBgBinPath = null;
+  var macDesktopBgResolving = false;
+  function resolveMacDesktopBgBin(onResolved) {
+    if (macDesktopBgBinPath) {
+      if (onResolved) onResolved(macDesktopBgBinPath);
+      return;
+    }
+    if (macDesktopBgResolving) return;
+    macDesktopBgResolving = true;
+    try {
+      runShell(
+        'for BIN in "$HOME/.local/bin/phoenix-hlwm-bg" /opt/homebrew/bin/phoenix-hlwm-bg /usr/local/bin/phoenix-hlwm-bg; do   if [ -x "$BIN" ]; then printf "%s" "$BIN"; exit 0; fi; done; command -v phoenix-hlwm-bg 2>/dev/null || true',
+        (task) => {
+          macDesktopBgResolving = false;
+          const found = (task.output || "").trim();
+          if (found) {
+            macDesktopBgBinPath = found;
+            if (onResolved) onResolved(found);
+          }
+        }
+      );
+    } catch (e) {
+      macDesktopBgResolving = false;
+    }
+  }
+  function sendMacLiveHudOverSocket(jsonPayload) {
+    const sendNow = (bin) => {
       try {
-        Timer.off(macHudWriteTimer);
+        Task.run(bin, ["--send", jsonPayload]);
       } catch (e) {
       }
-      macHudWriteTimer = null;
+    };
+    if (macDesktopBgBinPath) {
+      sendNow(macDesktopBgBinPath);
+    } else {
+      resolveMacDesktopBgBin(sendNow);
     }
-    pendingMacHudPayload = null;
-    if (forceRemove || macHudHasWritten) {
-      macHudHasWritten = false;
+  }
+  function cancelPendingMacHudSend() {
+    if (macHudSendTimer !== null) {
       try {
-        Storage.remove(MAC_LIVE_HUD_STORAGE_KEY);
+        Timer.off(macHudSendTimer);
       } catch (e) {
       }
+      macHudSendTimer = null;
     }
+    pendingMacHudJson = null;
   }
   function syncMacDesktopBgDaemon(enabled) {
     if (isNonMac()) return;
     if (typeof Phoenix !== "undefined" && typeof Phoenix.publishHud === "function") return;
     if (enabled) {
-      try {
-        runShell(
-          'PIDFILE=/tmp/phoenix-hlwm-bg.pid; if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null; then exit 0; fi; for BIN in "$HOME/.local/bin/phoenix-hlwm-bg" /opt/homebrew/bin/phoenix-hlwm-bg /usr/local/bin/phoenix-hlwm-bg; do   if [ -x "$BIN" ]; then nohup "$BIN" >/dev/null 2>&1 & exit 0; fi; done; BIN=$(command -v phoenix-hlwm-bg 2>/dev/null || true); if [ -n "$BIN" ] && [ -x "$BIN" ]; then nohup "$BIN" >/dev/null 2>&1 & fi'
-        );
-      } catch (e) {
-      }
+      const startDaemon = (bin) => {
+        try {
+          runShell(
+            `PIDFILE=/tmp/phoenix-hlwm-bg.pid; if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null; then exit 0; fi; nohup "${bin}" >/dev/null 2>&1 &`,
+            () => {
+              if (STATE.desktopBg && lastLiveHudJson) {
+                Timer.after(0.15, () => {
+                  if (STATE.desktopBg && lastLiveHudJson) {
+                    sendMacLiveHudOverSocket(lastLiveHudJson);
+                  }
+                });
+              }
+            }
+          );
+        } catch (e) {
+        }
+      };
+      resolveMacDesktopBgBin(startDaemon);
     } else {
       lastLiveHudJson = "";
-      clearMacLiveHudStorage(true);
+      cancelPendingMacHudSend();
+      if (macDesktopBgBinPath) {
+        sendMacLiveHudOverSocket("null");
+      }
       try {
         runShell(
           'PIDFILE=/tmp/phoenix-hlwm-bg.pid; if [ -f "$PIDFILE" ]; then   PID=$(cat "$PIDFILE" 2>/dev/null);   if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then kill -TERM "$PID" 2>/dev/null || true; fi; fi'
@@ -1408,18 +1452,21 @@
   }
   function publishLiveHudSnapshot(scr, ss) {
     const hasNativePublish = typeof Phoenix !== "undefined" && typeof Phoenix.publishHud === "function";
-    const useMacStorage = !hasNativePublish && !isNonMac();
-    if (!hasNativePublish && !useMacStorage) return;
+    const useMacSocket = !hasNativePublish && !isNonMac();
+    if (!hasNativePublish && !useMacSocket) return;
     if (!STATE.desktopBg) {
-      if (lastLiveHudJson !== "" || macHudHasWritten || macHudWriteTimer !== null) {
+      if (lastLiveHudJson !== "" || macHudSendTimer !== null) {
         lastLiveHudJson = "";
         if (hasNativePublish) {
           try {
             Phoenix.publishHud(null);
           } catch (e) {
           }
-        } else if (useMacStorage) {
-          clearMacLiveHudStorage(true);
+        } else if (useMacSocket) {
+          cancelPendingMacHudSend();
+          if (macDesktopBgBinPath) {
+            sendMacLiveHudOverSocket("null");
+          }
         }
       }
       return;
@@ -1493,25 +1540,21 @@
         lastLiveHudJson = serialized;
         if (hasNativePublish) {
           Phoenix.publishHud(payload);
-        } else if (useMacStorage) {
-          pendingMacHudPayload = payload;
-          if (macHudWriteTimer !== null) {
+        } else if (useMacSocket) {
+          pendingMacHudJson = serialized;
+          if (macHudSendTimer !== null) {
             try {
-              Timer.off(macHudWriteTimer);
+              Timer.off(macHudSendTimer);
             } catch (e) {
             }
           }
-          macHudWriteTimer = Timer.after(0.03, () => {
-            macHudWriteTimer = null;
+          macHudSendTimer = Timer.after(0.025, () => {
+            macHudSendTimer = null;
             if (!STATE.desktopBg) return;
-            const toWrite = pendingMacHudPayload;
-            pendingMacHudPayload = null;
-            if (toWrite !== null && toWrite !== void 0) {
-              try {
-                Storage.set(MAC_LIVE_HUD_STORAGE_KEY, toWrite);
-                macHudHasWritten = true;
-              } catch (e) {
-              }
+            const toSend = pendingMacHudJson;
+            pendingMacHudJson = null;
+            if (toSend) {
+              sendMacLiveHudOverSocket(toSend);
             }
           });
         }

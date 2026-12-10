@@ -8,6 +8,7 @@ struct DaemonConfig {
     var socketPath: String = "/tmp/phoenix-hlwm-hud.sock"
     var pidFilePath: String = "/tmp/phoenix-hlwm-bg.pid"
     var watchPhoenix: Bool = true
+    var sendPayload: String? = nil
 }
 
 func parseArgs() -> DaemonConfig {
@@ -32,13 +33,19 @@ func parseArgs() -> DaemonConfig {
             }
         case "--no-phoenix-watch":
             cfg.watchPhoenix = false
+        case "--send":
+            if i + 1 < args.count {
+                i += 1
+                cfg.sendPayload = args[i]
+            }
         case "-h", "--help":
             print("""
-            phoenix-hlwm-bg — Native macOS herbstluftwm desktop background & optional panel.sh top bar
+            phoenix-hlwm-bg — Native macOS herbstluftwm desktop background & panel.sh top bar
 
             Usage: phoenix-hlwm-bg [options]
-              --bar                  Show 18pt panel.sh top bar (for auto-hidden macOS menu bar)
-              --no-bar               Background frames only (default on macOS)
+              --bar                  Show 18pt panel.sh top bar (default)
+              --no-bar               Background frames only
+              --send <json|null>     Send snapshot over Unix socket and exit (zero disk I/O)
               --storage-path <path>  Phoenix storage.json path (default: ~/Library/Application Support/Phoenix/storage.json)
               --socket-path <path>   Unix socket path (default: /tmp/phoenix-hlwm-hud.sock)
               --no-phoenix-watch     Do not auto-exit when Phoenix.app quits
@@ -93,7 +100,10 @@ final class ScreenSurfacePair {
 
     func apply(snapshot: LiveHudSnapshot?, screen: NSScreen, minuteBucket: UInt64) {
         bgWindow.apply(snapshot: snapshot, screen: screen)
-        barWindow?.apply(snapshot: snapshot, screen: screen, minuteBucket: minuteBucket)
+        if let bar = barWindow {
+            let isFs = snapshot != nil && TopBarWindow.isScreenCoveredByFullscreenApp(screen)
+            bar.apply(snapshot: snapshot, screen: screen, minuteBucket: minuteBucket, hiddenByFullscreen: isFs)
+        }
     }
 
     func hide() {
@@ -135,6 +145,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             name: NSApplication.didChangeScreenParametersNotification,
             object: nil
         )
+
+        if config.enableBar {
+            let wsCenter = NSWorkspace.shared.notificationCenter
+            wsCenter.addObserver(
+                self,
+                selector: #selector(handleWorkspaceOrAppChange),
+                name: NSWorkspace.activeSpaceDidChangeNotification,
+                object: nil
+            )
+            wsCenter.addObserver(
+                self,
+                selector: #selector(handleWorkspaceOrAppChange),
+                name: NSWorkspace.didActivateApplicationNotification,
+                object: nil
+            )
+        }
 
         if config.watchPhoenix {
             setupPhoenixLifecycleWatch()
@@ -212,6 +238,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if app.bundleIdentifier == "org.khirviko.Phoenix" {
             cleanup()
             NSApp.terminate(nil)
+        }
+    }
+
+    @objc private func handleWorkspaceOrAppChange() {
+        renderAllScreens()
+        // Re-check after Space/fullscreen transition animation settles
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(250)) { [weak self] in
+            self?.renderAllScreens()
         }
     }
 
@@ -297,6 +331,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 let config = parseArgs()
+
+// Fast-path: send a single JSON snapshot over Unix socket without initializing AppKit
+if let payload = config.sendPayload {
+    let ok = HudTransport.sendToSocket(socketPath: config.socketPath, payload: payload)
+    exit(ok ? 0 : 1)
+}
+
 let pidLock = PidLock(path: config.pidFilePath)
 if !pidLock.acquire() {
     exit(0)
