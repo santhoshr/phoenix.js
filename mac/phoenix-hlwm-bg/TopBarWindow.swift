@@ -24,6 +24,7 @@ final class TopBarView: NSView {
 
         let barBg: NSColor = isNotion ? .notionBarBg : .hlwmBarBg
         let activeTagBg: NSColor = isNotion ? .notionTagActiveBg : .hlwmTagActiveBg
+        let urgentTagBg: NSColor = isNotion ? .notionTagUrgentBg : .hlwmTagUrgentBg
         let visibleTagBg: NSColor = isNotion ? .notionTagVisibleBg : .hlwmTagVisibleBg
         let visibleTagFg: NSColor = isNotion ? .notionTagVisibleFg : .hlwmTagVisibleFg
         let emptyTagFg: NSColor = isNotion ? .notionTagEmptyFg : .hlwmTagEmptyFg
@@ -51,6 +52,10 @@ final class TopBarView: NSView {
                 }
                 if w.isActive {
                     ctx.setFillColor(activeTagBg.cgColor)
+                    ctx.fill(CGRect(x: cursorX, y: 0, width: pillW, height: barH))
+                    drawText(label, x: cursorX + padX, y: textY, color: .hlwmTagOccupiedFg)
+                } else if w.isUrgent {
+                    ctx.setFillColor(urgentTagBg.cgColor)
                     ctx.fill(CGRect(x: cursorX, y: 0, width: pillW, height: barH))
                     drawText(label, x: cursorX + padX, y: textY, color: .hlwmTagOccupiedFg)
                 } else if w.isVisible {

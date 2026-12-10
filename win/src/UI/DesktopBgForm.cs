@@ -29,6 +29,8 @@ public sealed class DesktopBgForm : Form
     private static readonly SolidBrush ActiveOuterBrush = new(Color.FromArgb(0xCC, 0x22, 0x22, 0x22));
     private static readonly SolidBrush NormalInnerBrush = new(Color.FromArgb(0xAA, 0x56, 0x56, 0x56));
     private static readonly SolidBrush NormalOuterBrush = new(Color.FromArgb(0xCC, 0x10, 0x10, 0x10));
+    private static readonly SolidBrush UrgentInnerBrush = new(Color.FromArgb(0xDD, 0x78, 0x11, 0xA1));
+    private static readonly SolidBrush UrgentOuterBrush = new(Color.FromArgb(0xEE, 0x9A, 0x65, 0xB0));
 
     // NotionWM look_newviolet HiDPI palette (used ONLY when mode == "notion")
     private static readonly Color NotionDesktopBg = Color.FromArgb(0xFF, 0x1C, 0x1C, 0x22);
@@ -48,7 +50,12 @@ public sealed class DesktopBgForm : Form
     private static readonly SolidBrush NotionTabUnfInactHiBrush = new(Color.FromArgb(0xFF, 0x3E, 0x3E, 0x4E));
     private static readonly SolidBrush NotionTabUnfInactLoBrush = new(Color.FromArgb(0xFF, 0x18, 0x18, 0x20));
     private static readonly SolidBrush NotionTabEmptyActBgBrush = new(Color.FromArgb(0xFF, 0x48, 0x48, 0x6C));
+    private static readonly SolidBrush NotionUrgentTabSelBgBrush = new(Color.FromArgb(0xFF, 0xB0, 0x30, 0x30));
+    private static readonly SolidBrush NotionUrgentTabUnselBgBrush = new(Color.FromArgb(0xFF, 0x90, 0x10, 0x10));
+    private static readonly SolidBrush NotionUrgentTabBorderBrush = new(Color.FromArgb(0xFF, 0xC0, 0x40, 0x40));
     private static readonly SolidBrush NotionMarkDimBrush = new(Color.FromArgb(0xFF, 0xD8, 0xD8, 0xF0));
+
+    private static readonly Color NotionUrgentFg = Color.FromArgb(0xFF, 0xEE, 0xEE, 0xEE);
 
     private static readonly Color NotionEmptyActiveFg = Color.FromArgb(0xFF, 0xD8, 0xD8, 0xF0);
     private static readonly Color NotionEmptyNormalFg = Color.FromArgb(0xFF, 0x78, 0x78, 0x8C);
@@ -313,6 +320,11 @@ public sealed class DesktopBgForm : Form
                     FillHollowRect(g, ActiveInnerBrush, x0 + outerT, y0 + outerT, x1 - outerT, y1 - outerT, innerT);
                     FillHollowRect(g, ActiveOuterBrush, x0, y0, x1, y1, outerT);
                 }
+                else if (f.Urgent)
+                {
+                    FillHollowRect(g, UrgentInnerBrush, x0 + outerT, y0 + outerT, x1 - outerT, y1 - outerT, innerT);
+                    FillHollowRect(g, UrgentOuterBrush, x0, y0, x1, y1, outerT);
+                }
                 else
                 {
                     FillHollowRect(g, NormalInnerBrush, x0 + outerT, y0 + outerT, x1 - outerT, y1 - outerT, innerT);
@@ -445,11 +457,20 @@ public sealed class DesktopBgForm : Form
                         int sxEnd = (i == count - 1) ? x1 : (x0 + (int)Math.Round(i * (segW + gap) + segW));
                         var segRect = new Rectangle(sx, y0, Math.Max(4, sxEnd - sx), stripH);
                         bool isSel = i == activeIdx;
+                        bool isUrgent = f.UrgentTabs is not null && i < f.UrgentTabs.Count && f.UrgentTabs[i];
 
                         Brush bgBrush, hiBrush, loBrush;
                         Color fg;
                         Font font;
-                        if (f.Active && isSel)
+                        if (isUrgent)
+                        {
+                            bgBrush = isSel ? NotionUrgentTabSelBgBrush : NotionUrgentTabUnselBgBrush;
+                            hiBrush = NotionUrgentTabBorderBrush;
+                            loBrush = NotionUrgentTabBorderBrush;
+                            fg = isSel ? Color.White : NotionUrgentFg;
+                            font = isSel ? _tabBoldFont! : _tabFont!;
+                        }
+                        else if (f.Active && isSel)
                         {
                             bgBrush = NotionActiveMidBrush;
                             hiBrush = NotionActiveHiBrush;

@@ -31,6 +31,8 @@ public sealed class LiveHudFrame
     [JsonPropertyName("activeTab")] public int ActiveTab { get; set; }
     [JsonPropertyName("tabs")] public List<string>? Tabs { get; set; }
     [JsonPropertyName("taggedTabs")] public List<bool>? TaggedTabs { get; set; }
+    [JsonPropertyName("urgentTabs")] public List<bool>? UrgentTabs { get; set; }
+    [JsonPropertyName("urgent")] public bool Urgent { get; set; }
 }
 
 public sealed class LiveHudWorkspace
@@ -40,6 +42,7 @@ public sealed class LiveHudWorkspace
     [JsonPropertyName("count")] public int Count { get; set; }
     [JsonPropertyName("active")] public bool Active { get; set; }
     [JsonPropertyName("visible")] public bool Visible { get; set; }
+    [JsonPropertyName("urgent")] public bool Urgent { get; set; }
 }
 
 public sealed class LiveHudSnapshot
@@ -85,7 +88,7 @@ public sealed class LiveHudSnapshot
         foreach (var f in Frames)
         {
             sb.Append(CultureInfo.InvariantCulture,
-                $"{f.Id}:{f.X:F4},{f.Y:F4},{f.W:F4},{f.H:F4},{(f.Active ? 1 : 0)},{f.Count};");
+                $"{f.Id}:{f.X:F4},{f.Y:F4},{f.W:F4},{f.H:F4},{(f.Active ? 1 : 0)},{f.Count},{(f.Urgent ? 1 : 0)};");
             if (notion)
             {
                 sb.Append(CultureInfo.InvariantCulture, $"at:{f.ActiveTab}|tabs:");
@@ -103,6 +106,14 @@ public sealed class LiveHudSnapshot
                     foreach (bool t in f.TaggedTabs)
                     {
                         sb.Append(t ? '1' : '0');
+                    }
+                }
+                sb.Append("|urg:");
+                if (f.UrgentTabs is not null)
+                {
+                    foreach (bool u in f.UrgentTabs)
+                    {
+                        sb.Append(u ? '1' : '0');
                     }
                 }
                 sb.Append(';');
@@ -127,7 +138,7 @@ public sealed class LiveHudSnapshot
         foreach (var w in Workspaces)
         {
             sb.Append(CultureInfo.InvariantCulture,
-                $"{w.Index}:{(w.Active ? 1 : 0)}:{(w.Visible ? 1 : 0)}:{w.Count};");
+                $"{w.Index}:{(w.Active ? 1 : 0)}:{(w.Visible ? 1 : 0)}:{(w.Urgent ? 1 : 0)}:{w.Count};");
         }
         return sb.ToString();
     }

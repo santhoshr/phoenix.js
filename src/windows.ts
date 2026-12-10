@@ -209,12 +209,15 @@ export function registerWindow(win: Window | null | undefined): number | null {
     const app = win.app();
     const rawTitle = (win.title() || '').trim();
     if (!STATE.windows[h]) {
+      const safeT = safeWindowTitle(win);
       STATE.windows[h] = {
         win,
         hash: h,
         pid: app ? app.processIdentifier() : null,
         rawTitle,
-        title: safeWindowTitle(win),
+        title: safeT,
+        lastObservedTitle: safeT,
+        registeredAt: Date.now(),
         appName: app ? app.name() : 'App',
         bundleId: app ? app.bundleIdentifier() || null : null,
         floatRect: null,
@@ -222,9 +225,13 @@ export function registerWindow(win: Window | null | undefined): number | null {
         lastPlacement: null,
       };
     } else {
+      const safeT = safeWindowTitle(win);
       STATE.windows[h].win = win;
       STATE.windows[h].rawTitle = rawTitle;
-      STATE.windows[h].title = safeWindowTitle(win);
+      STATE.windows[h].title = safeT;
+      if (STATE.windows[h].lastObservedTitle === undefined) {
+        STATE.windows[h].lastObservedTitle = safeT;
+      }
       if (app) {
         STATE.windows[h].appName = app.name();
         STATE.windows[h].bundleId = app.bundleIdentifier() || STATE.windows[h].bundleId;
@@ -281,7 +288,7 @@ export function formatFixedWidthTabs(frame: FrameNode, visibleCount?: number): s
     const isTagged = STATE.tagged.has(h);
     const isShaded = STATE.shaded.has(h);
 
-    const prefix = `${idx + 1}:${isActive ? '*' : ''}${isTagged ? '+' : ''}${isShaded ? '=' : ''}`;
+    const prefix = `${idx + 1}:${isActive ? '*' : ''}${STATE.urgent.has(h) ? '!' : ''}${isTagged ? '+' : ''}${isShaded ? '=' : ''}`;
     const name = getWindowShortName(h);
     const combined = `${prefix}${name}`;
     const fixedInner =

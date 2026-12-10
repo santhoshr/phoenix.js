@@ -1,0 +1,188 @@
+import { notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
+import {
+  STATE,
+  getFocusedVirtualMonitor,
+  getVisibleWorkspaceIndices,
+  nowMs,
+} from './state';
+import { findWindowLocation, getWindowShortName, safeWindowTitle } from './windows';
+import type { UrgentReason } from './types/wm';
+
+let lastUrgentToastAt = 0;
+
+/**
+ * Returns true if `winHash` is currently visible and active in the user's view
+ * (either OS-focused or the active tab of a currently visible container without being parked).
+ */
+export function isWindowCurrentlyFocusedInView(winHash: number): boolean {
+  const h = Number(winHash);
+  const meta = STATE.windows[h];
+  if (!meta || !meta.win || STATE.parked.has(h)) return false;
+
+  try {
+    const fw = Window.focused();
+    if (fw && Number(fw.hash()) === h) return true;
+  } catch (e) {}
+
+  const loc = findWindowLocation(h);
+  if (!loc) return false;
+
+  if (loc.type === 'floating') {
+    const lp = meta.lastPlacement;
+    if (!lp) return false;
+    const ss = STATE.screens[lp.screenId];
+    if (!ss) return false;
+    if (lp.isScratchpad) return Boolean(ss.scratchpad.visible);
+    return getVisibleWorkspaceIndices(ss).has(lp.wsIndex);
+  }
+
+  if (loc.type === 'scratchpad') {
+    const sp = loc.screenState.scratchpad;
+    if (!sp.visible || !sp.focused) return false;
+    if (loc.frame.id !== sp.activeFrameId) return false;
+    return loc.frame.tabs[loc.frame.activeTab] === h;
+  }
+
+  // Workspace location
+  const ss = loc.screenState;
+  if (!getVisibleWorkspaceIndices(ss).has(loc.workspace.index)) {
+    return false;
+  }
+  const algo = loc.frame.layout || 'vertical';
+  if (algo === 'max' && loc.frame.tabs[loc.frame.activeTab] !== h) {
+    return false;
+  }
+  const focusedVm = getFocusedVirtualMonitor(ss);
+  const spFocused = Boolean(ss.scratchpad.visible && ss.scratchpad.focused);
+  if (spFocused) return false;
+  if (focusedVm) {
+    return focusedVm.wsIndex === loc.workspace.index && loc.frame.id === loc.workspace.activeFrameId;
+  }
+  return loc.workspace.index === ss.activeWsIndex && loc.frame.id === loc.workspace.activeFrameId;
+}
+
+export function clearWindowUrgent(winHash: number | null | undefined, skipHudRefresh?: boolean): boolean {
+  if (!winHash) return false;
+  const h = Number(winHash);
+  if (!STATE.urgent.delete(h)) return false;
+  if (!skipHudRefresh) {
+    renderPersistentHUD();
+    renderFrameTabBars();
+  }
+  return true;
+}
+
+export function pruneStaleUrgentWindows(): void {
+  for (const h of Array.from(STATE.urgent.keys())) {
+    const meta = STATE.windows[h];
+    const inMinimized = STATE.minimized.some((m) => m.hash === h);
+    if (!meta || !meta.win || (!findWindowLocation(h) && !inMinimized)) {
+      STATE.urgent.delete(h);
+    }
+  }
+}
+
+/**
+ * Flags a hidden/unfocused window as demanding attention (`activate`, `spawn`, or `title`),
+ * updates the live HUD / workspace tags, and shows a brief non-stealing toast.
+ */
+export function markWindowUrgent(
+  winHash: number | null | undefined,
+  reason: UrgentReason,
+  options?: { silent?: boolean }
+): boolean {
+  if (!winHash || STATE.wmPaused) return false;
+  const h = Number(winHash);
+  const meta = STATE.windows[h];
+  if (!meta || !meta.win) return false;
+  if (isWindowCurrentlyFocusedInView(h)) return false;
+
+  const isNew = !STATE.urgent.has(h);
+  const t = nowMs();
+  STATE.urgent.set(h, { hash: h, reason, at: t });
+
+  const loc = findWindowLocation(h);
+  const scr =
+    (loc && loc.type !== 'floating'
+      ? Screen.all().find((s) => s.identifier() === loc.screenState.screenId)
+      : null) || undefined;
+
+  renderPersistentHUD(scr);
+  renderFrameTabBars(scr);
+
+  if (isNew && !options?.silent && t - lastUrgentToastAt > 400) {
+    lastUrgentToastAt = t;
+    const locLabel =
+      loc && loc.type === 'workspace'
+        ? loc.workspace.name
+        : loc && loc.type === 'scratchpad'
+        ? 'Scratchpad'
+        : 'Float';
+    const keyHint = STATE.fakeNotionWM ? 'META+O' : 'META+I';
+    const reasonTag = reason === 'activate' ? 'Demand' : reason === 'spawn' ? 'Spawn' : 'Title';
+    notifyToast(`! [${reasonTag}] ${getWindowShortName(h).slice(0, 22)} (${locLabel}) · ${keyHint}`, 1.3);
+  }
+  return isNew;
+}
+
+/**
+ * Background poll (~2s) checking hidden/unfocused tracked windows for title changes
+ * (e.g. unread badges `(1) Slack`, terminal bell markers, browser tab notifications).
+ */
+export function pollHiddenWindowTitles(): void {
+  if (STATE.wmPaused || STATE.isApplyingLayout || STATE.helpOpen || STATE.promptModal) return;
+  const now = nowMs();
+
+  for (const key of Object.keys(STATE.windows)) {
+    const h = Number(key);
+    const meta = STATE.windows[h];
+    if (!meta || !meta.win) continue;
+
+    let curTitle = '';
+    try {
+      curTitle = safeWindowTitle(meta.win);
+    } catch (e) {
+      continue;
+    }
+    if (!curTitle || curTitle === 'Window') continue;
+
+    const prev = meta.lastObservedTitle;
+    if (prev === undefined) {
+      meta.lastObservedTitle = curTitle;
+      continue;
+    }
+
+    if (curTitle === prev) continue;
+
+    meta.lastObservedTitle = curTitle;
+    meta.title = curTitle;
+    try {
+      meta.rawTitle = (meta.win.title() || '').trim();
+    } catch (e) {}
+
+    // Ignore initial title settling right after window creation or currently-focused windows
+    if (meta.registeredAt && now - meta.registeredAt < 2500) continue;
+    if (isWindowCurrentlyFocusedInView(h)) continue;
+
+    markWindowUrgent(h, 'title');
+  }
+}
+
+/**
+ * Returns true if any window belonging to `wsIndex` on `screenState` is currently urgent.
+ */
+export function isWorkspaceUrgent(screenId: string, wsIndex: number): boolean {
+  for (const h of STATE.urgent.keys()) {
+    const loc = findWindowLocation(h);
+    if (loc && loc.type === 'workspace' && loc.screenState.screenId === screenId && loc.workspace.index === wsIndex) {
+      return true;
+    }
+    if (loc && loc.type === 'floating') {
+      const lp = STATE.windows[h]?.lastPlacement;
+      if (lp && !lp.isScratchpad && lp.screenId === screenId && lp.wsIndex === wsIndex) {
+        return true;
+      }
+    }
+  }
+  return false;
+}

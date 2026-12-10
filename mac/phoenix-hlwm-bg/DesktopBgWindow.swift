@@ -93,6 +93,20 @@ final class DesktopBgView: NSView {
                     thickness: outerT,
                     color: NSColor.hlwmOuterActive.cgColor
                 )
+            } else if f.urgent == true {
+                drawHollowRect(
+                    ctx: ctx,
+                    x0: x0 + outerT, y0: y0 + outerT,
+                    x1: x1 - outerT, y1: y1 - outerT,
+                    thickness: innerT,
+                    color: NSColor.hlwmInnerUrgent.cgColor
+                )
+                drawHollowRect(
+                    ctx: ctx,
+                    x0: x0, y0: y0, x1: x1, y1: y1,
+                    thickness: outerT,
+                    color: NSColor.hlwmOuterUrgent.cgColor
+                )
             } else {
                 drawHollowRect(
                     ctx: ctx,
@@ -228,6 +242,7 @@ final class DesktopBgView: NSView {
                     let sxEnd = (i == count - 1) ? x1 : (((x0 + CGFloat(i) * (segW + gap) + segW) * scale).rounded() / scale)
                     let segRect = CGRect(x: sx, y: stripY, width: max(4.0, sxEnd - sx), height: stripH)
                     let isSel = (i == activeIdx)
+                    let isUrgent = (f.urgentTabs != nil && i < f.urgentTabs!.count) ? f.urgentTabs![i] : false
 
                     let bg: CGColor
                     let hi: CGColor
@@ -235,7 +250,13 @@ final class DesktopBgView: NSView {
                     let fg: NSColor
                     let font: NSFont
 
-                    if f.active && isSel {
+                    if isUrgent {
+                        bg = isSel ? NSColor.notionUrgentTabSelBg.cgColor : NSColor.notionUrgentTabUnselBg.cgColor
+                        hi = NSColor.notionUrgentTabBorder.cgColor
+                        lo = NSColor.notionUrgentTabBorder.cgColor
+                        fg = isSel ? NSColor.white : NSColor.srgbHex(0xee, 0xee, 0xee)
+                        font = isSel ? tabBoldFont : tabFont
+                    } else if f.active && isSel {
                         bg = NSColor.notionActiveMid.cgColor
                         hi = NSColor.notionActiveHi.cgColor
                         lo = NSColor.notionActiveLo.cgColor

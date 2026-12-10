@@ -93,7 +93,7 @@ Workspace / Scratchpad
 ### Modes (`F11`)
 
 - **`META + F11` (`herbstluftwm`, default)**: Single root frame (`vertical`), directional `HJKL` focus/shift, `u`/`o` splits, `Space` layout cycle.
-- **`ALTMETA + F11` (`fakeNotionWM`)**: 1/2 vertical split with `max` frames, NotionWM keys (`META + Tab` / `ALTMETA + Tab` left/right or top-level, `META + W` / `ALTMETA + W` down/up sub-level, `META + A/S/D/F` tabs, `META + .`/`,` tab cycle, `META + X` / `ALTMETA + X` remove/create root frame), and `look_newviolet` styling when `desktop_bg` is enabled.
+- **`ALTMETA + F11` (`fakeNotionWM`)**: 1/2 vertical split with `max` frames, NotionWM keys (`META + Tab` / `ALTMETA + Tab` left/right or top-level, `META + W` / `ALTMETA + W` down/up sub-level, `META + O` jump urgent, `META + A/S/D/F` tabs, `META + .`/`,` tab cycle, `META + X` / `ALTMETA + X` remove/create root frame), and `look_newviolet` styling when `desktop_bg` is enabled.
 
 Both modes share preferences and rules while keeping separate session snapshots.
 
@@ -112,6 +112,7 @@ Default bindings in `herbstluftwm` mode. Press `META + /` for a live, searchable
 | `META + Tab` / `ALTMETA + Tab` | Cycle forward / backward through all windows in active workspace |
 | `META + C` | Cycle next tab in active frame |
 | `META + G` | Go to window by query (empty + `Enter`/`Tab`: toggle previous window across workspaces) |
+| `META + I` (`META + O` in `fakeNotionWM`) | Jump to next urgent / demanding window (background activate, hidden spawn, or title change) |
 | `ALTMETA + G` | Pull window by query into active frame |
 | `CTRL + META + G` | Send focused window to workspace by query |
 

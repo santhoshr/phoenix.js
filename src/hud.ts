@@ -332,12 +332,15 @@ function publishLiveHudSnapshot(scr: Screen, ss: ReturnType<typeof getScreenStat
       activeTab?: number;
       tabs?: string[];
       taggedTabs?: boolean[];
+      urgentTabs?: boolean[];
+      urgent?: boolean;
     }> = [];
 
     const appendFrameEntry = (f: FrameNode, r: Rectangle, isFocused: boolean) => {
       const activeHash = f.tabs[f.activeTab];
       const title = activeHash ? getWindowShortName(activeHash) : '';
       if (isFocused && title) activeTitle = title;
+      const hasUrgent = f.tabs.some((h) => STATE.urgent.has(h));
       const baseFrame = {
         id: f.id,
         x: Math.max(0, Math.min(1, (r.x - svf.x) / svf.width)),
@@ -348,6 +351,7 @@ function publishLiveHudSnapshot(scr: Screen, ss: ReturnType<typeof getScreenStat
         layout: f.layout || 'vertical',
         count: f.tabs.length,
         title,
+        urgent: hasUrgent,
       };
       if (isNotion) {
         frames.push({
@@ -355,6 +359,7 @@ function publishLiveHudSnapshot(scr: Screen, ss: ReturnType<typeof getScreenStat
           activeTab: Math.max(0, Math.min(f.activeTab, Math.max(0, f.tabs.length - 1))),
           tabs: f.tabs.map((h) => getWindowShortName(h) || 'Window'),
           taggedTabs: f.tabs.map((h) => STATE.tagged.has(h)),
+          urgentTabs: f.tabs.map((h) => STATE.urgent.has(h)),
         });
       } else {
         frames.push(baseFrame);
@@ -408,6 +413,22 @@ function publishLiveHudSnapshot(scr: Screen, ss: ReturnType<typeof getScreenStat
       }
     }
 
+    const urgentWsIndices = new Set<number>();
+    if (STATE.urgent.size > 0) {
+      for (const h of STATE.urgent.keys()) {
+        const lp = STATE.windows[h]?.lastPlacement;
+        if (lp && !lp.isScratchpad && lp.screenId === ss.screenId) {
+          urgentWsIndices.add(lp.wsIndex);
+        }
+      }
+      for (const w of ss.workspaces) {
+        if (urgentWsIndices.has(w.index)) continue;
+        if (getLeafFrames(w.root).some((f) => f.tabs.some((h) => STATE.urgent.has(h)))) {
+          urgentWsIndices.add(w.index);
+        }
+      }
+    }
+
     const workspaces = ss.workspaces.map((w) => {
       const count = getLeafFrames(w.root).reduce((acc, f) => acc + f.tabs.length, 0);
       const active = w.index === ss.activeWsIndex;
@@ -417,6 +438,7 @@ function publishLiveHudSnapshot(scr: Screen, ss: ReturnType<typeof getScreenStat
         count,
         active,
         visible: !active && visibleWsIndices.has(w.index),
+        urgent: urgentWsIndices.has(w.index),
       };
     });
 
@@ -503,6 +525,9 @@ export function renderPersistentHUD(screen?: Screen): void {
         ? `@W${focusedVm.boundWsIndex + 1}`
         : '';
     modeBadges.push(`▣ ${pin}${focusedVm.name}${tagBind}`);
+  }
+  if (STATE.urgent.size > 0) {
+    modeBadges.push(`! ${STATE.urgent.size} URG(${META_SYM}${STATE.fakeNotionWM ? 'O' : 'I'})`);
   }
   if (STATE.tagged.size > 0) modeBadges.push(`🏷 ${STATE.tagged.size}`);
   if (STATE.shaded.size > 0) modeBadges.push(`▬ ${STATE.shaded.size}`);

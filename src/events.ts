@@ -10,10 +10,17 @@ import {
   getActiveWorkspace,
   getFocusedVirtualMonitor,
   getScreenState,
+  getVisibleWorkspaceIndices,
   isEventGuarded,
+  nowMs,
   recordWindowFocus,
   setEventGuard,
 } from './state';
+import {
+  clearWindowUrgent,
+  markWindowUrgent,
+  pollHiddenWindowTitles,
+} from './urgent';
 import { findFrameById, getLeafFrames, normalizeFrameTabsAndScroll } from './tree';
 import {
   adoptNativeTabIntoExistingEntry,
@@ -264,6 +271,9 @@ export function routeWindowToActiveSplit(win: Window | null | undefined, options
               raiseActive: ssSpawn.scratchpad.visible,
               focusActive: ssSpawn.scratchpad.visible && ssSpawn.scratchpad.focused,
             });
+            if (!ssSpawn.scratchpad.visible) {
+              markWindowUrgent(h, 'spawn');
+            }
             return true;
           }
         } else {
@@ -281,6 +291,9 @@ export function routeWindowToActiveSplit(win: Window | null | undefined, options
                 raiseActive: ssSpawn.activeWsIndex === targetWs.index,
                 focusActive: ssSpawn.activeWsIndex === targetWs.index,
               });
+              if (!getVisibleWorkspaceIndices(ssSpawn).has(targetWs.index)) {
+                markWindowUrgent(h, 'spawn');
+              }
               return true;
             }
           }
@@ -392,6 +405,8 @@ export function handleClosedWindow(win: Window | null | undefined): void {
   }
 
   const loc = findWindowLocation(h);
+  STATE.lastWindowCloseAt = nowMs();
+  clearWindowUrgent(h, true);
   detachWindowEverywhere(h);
   STATE.tagged.delete(h);
   STATE.parked.delete(h);
@@ -506,6 +521,26 @@ export function registerEvents(): void {
 
     if (isExplicitlyArmed) {
       pollAppForNewWindow(app);
+    } else if (nowMs() - STATE.lastWindowCloseAt > 650) {
+      try {
+        const mw = app.mainWindow();
+        const candidates: Window[] = mw ? [mw] : app.windows() || [];
+        for (const w of candidates) {
+          const ch = findExistingRegisteredHash(w);
+          if (!ch) continue;
+          const loc = findWindowLocation(ch);
+          const isHidden =
+            STATE.parked.has(ch) ||
+            (loc &&
+              loc.type === 'workspace' &&
+              !getVisibleWorkspaceIndices(loc.screenState).has(loc.workspace.index)) ||
+            (loc && loc.type === 'scratchpad' && !loc.screenState.scratchpad.visible);
+          if (isHidden) {
+            markWindowUrgent(ch, 'activate');
+            break;
+          }
+        }
+      } catch (e) {}
     }
   });
 
@@ -536,6 +571,8 @@ export function registerEvents(): void {
       const h = Number(hStr);
       const meta = STATE.windows[h];
       if (meta && meta.pid === pid) {
+        STATE.lastWindowCloseAt = nowMs();
+        STATE.urgent.delete(h);
         detachWindowEverywhere(h);
         STATE.tagged.delete(h);
         STATE.parked.delete(h);
@@ -673,8 +710,12 @@ export function registerEvents(): void {
     );
 
     // Never steal a parked window (from Scratchpad or another workspace) when macOS auto-focuses
-    // after closing the last window in a workspace.
+    // after closing the last window in a workspace. External activations outside the close cooldown
+    // are flagged as urgent/demanding so META+O / META+I can jump to them.
     if (STATE.parked.has(h)) {
+      if (nowMs() - STATE.lastWindowCloseAt > 650) {
+        markWindowUrgent(h, 'activate');
+      }
       return;
     }
 
@@ -757,5 +798,9 @@ export function registerEvents(): void {
   Event.on('screensDidChange', () => {
     if (STATE.wmPaused) return;
     applyLayout(currentScreen(), { forceResize: true, focusActive: false });
+  });
+
+  Timer.every(2.0, () => {
+    pollHiddenWindowTitles();
   });
 }

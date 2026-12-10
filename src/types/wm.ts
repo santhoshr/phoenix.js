@@ -199,11 +199,21 @@ export interface WindowPlacement {
   frameId: string;
 }
 
+export type UrgentReason = 'activate' | 'spawn' | 'title';
+
+export interface UrgentEntry {
+  hash: number;
+  reason: UrgentReason;
+  at: number;
+}
+
 export interface WindowMeta {
   win: Window;
   hash: number;
   title: string;
   rawTitle: string;
+  lastObservedTitle?: string;
+  registeredAt?: number;
   appName: string;
   bundleId: string | null;
   pid: number | null;
@@ -485,6 +495,8 @@ export interface WMState {
   helpReturnFs: { screenId: string; spaceHash: number } | null;
   isApplyingLayout: boolean;
   ignoreEventsUntil: number;
+  lastWindowCloseAt: number;
+  urgent: Map<number, UrgentEntry>;
   restoreProgress: RestoreProgressState | null;
   windowKeybinds: WindowKeybind[];
   windowRules: WindowRule[];

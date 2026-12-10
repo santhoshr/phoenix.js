@@ -32,6 +32,10 @@ pub struct LiveHudFrame {
     pub tabs: Vec<String>,
     #[serde(rename = "taggedTabs", default)]
     pub tagged_tabs: Vec<bool>,
+    #[serde(rename = "urgentTabs", default)]
+    pub urgent_tabs: Vec<bool>,
+    #[serde(default)]
+    pub urgent: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -45,6 +49,8 @@ pub struct LiveHudWorkspace {
     pub active: bool,
     #[serde(default)]
     pub visible: bool,
+    #[serde(default)]
+    pub urgent: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -108,14 +114,15 @@ impl LiveHudSnapshot {
         };
         for f in &self.frames {
             s.push_str(&format!(
-                "{}:{:.4},{:.4},{:.4},{:.4},{},{};",
+                "{}:{:.4},{:.4},{:.4},{:.4},{},{},{};",
                 f.id,
                 f.x,
                 f.y,
                 f.w,
                 f.h,
                 u8::from(f.active),
-                f.count
+                f.count,
+                u8::from(f.urgent)
             ));
             if notion {
                 s.push_str(&format!("at:{}|tabs:", f.active_tab));
@@ -128,6 +135,10 @@ impl LiveHudSnapshot {
                 s.push_str("|tag:");
                 for &is_t in &f.tagged_tabs {
                     s.push(if is_t { '1' } else { '0' });
+                }
+                s.push_str("|urg:");
+                for &is_u in &f.urgent_tabs {
+                    s.push(if is_u { '1' } else { '0' });
                 }
                 s.push(';');
             }
@@ -147,10 +158,11 @@ impl LiveHudSnapshot {
         );
         for w in &self.workspaces {
             s.push_str(&format!(
-                "{}:{}:{}:{};",
+                "{}:{}:{}:{}:{};",
                 w.index,
                 u8::from(w.active),
                 u8::from(w.visible),
+                u8::from(w.urgent),
                 w.count
             ));
         }
@@ -248,6 +260,29 @@ pub fn render_bg_frames_argb8888(
                     y1,
                     outer_t,
                     (0x22, 0x22, 0x22, 0xcc),
+                );
+            } else if f.urgent {
+                blend_hollow_rect(
+                    &mut buf,
+                    px_w as i32,
+                    px_h as i32,
+                    x0 + outer_t,
+                    y0 + outer_t,
+                    x1 - outer_t,
+                    y1 - outer_t,
+                    inner_t,
+                    (0x78, 0x11, 0xa1, 0xdd),
+                );
+                blend_hollow_rect(
+                    &mut buf,
+                    px_w as i32,
+                    px_h as i32,
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    outer_t,
+                    (0x9a, 0x65, 0xb0, 0xee),
                 );
             } else {
                 // Inner 5px #565656aa (frame_bg_normal_color) + outer 1px #101010cc (frame_border_normal_color)
@@ -480,7 +515,23 @@ impl TopBarRenderer {
                         continue;
                     }
                     let is_sel = i == active_idx;
-                    let (bg, hi, lo, fg) = if f.active && is_sel {
+                    let is_urgent = f.urgent_tabs.get(i).copied().unwrap_or(false);
+                    let (bg, hi, lo, fg) = if is_urgent {
+                        (
+                            if is_sel {
+                                (0xb0, 0x30, 0x30, 0xff)
+                            } else {
+                                (0x90, 0x10, 0x10, 0xff)
+                            },
+                            (0xc0, 0x40, 0x40, 0xff),
+                            (0xc0, 0x40, 0x40, 0xff),
+                            if is_sel {
+                                TextColor::rgb(0xff, 0xff, 0xff)
+                            } else {
+                                TextColor::rgb(0xee, 0xee, 0xee)
+                            },
+                        )
+                    } else if f.active && is_sel {
                         (
                             (0x66, 0x66, 0x99, 0xff),
                             (0x99, 0x99, 0xcc, 0xff),
@@ -658,6 +709,11 @@ impl TopBarRenderer {
         } else {
             Color::from_rgba8(0x34, 0x5f, 0x0c, 0xff)
         };
+        let urgent_tag_bg = if is_notion {
+            Color::from_rgba8(0x90, 0x10, 0x10, 0xff)
+        } else {
+            Color::from_rgba8(0xd6, 0x15, 0x6c, 0xff)
+        };
         let visible_tag_bg = if is_notion {
             Color::from_rgba8(0x48, 0x48, 0x68, 0xff)
         } else {
@@ -711,6 +767,17 @@ impl TopBarRenderer {
                 }
                 if w.active {
                     fill_rect(&mut pixmap, cursor_x, 0.0, pill_w, bar_h, active_tag_bg);
+                    self.draw_text(
+                        &mut pixmap,
+                        &label,
+                        (cursor_x + pad_x).round() as i32,
+                        text_y,
+                        font_size,
+                        line_h,
+                        TextColor::rgb(0xff, 0xff, 0xff),
+                    );
+                } else if w.urgent {
+                    fill_rect(&mut pixmap, cursor_x, 0.0, pill_w, bar_h, urgent_tag_bg);
                     self.draw_text(
                         &mut pixmap,
                         &label,

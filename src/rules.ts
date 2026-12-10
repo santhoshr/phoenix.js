@@ -1,6 +1,7 @@
 import { openApp, runLoginShell } from './platform';
 import { CONFIG } from './config';
 import { applyLayout } from './layout';
+import { markWindowUrgent } from './urgent';
 import {
   STATE,
   createFrameNode,
@@ -8,6 +9,7 @@ import {
   getActiveTreeContext,
   getActiveWorkspace,
   getScreenState,
+  getVisibleWorkspaceIndices,
   nextNodeId,
   setEventGuard,
 } from './state';
@@ -1521,6 +1523,18 @@ export function applyRulesToNewWindow(
     raiseActive: shouldFocus,
     focusActive: shouldFocus,
   });
+
+  // Flag if the rule routed the new window onto a hidden workspace, closed Scratchpad, or parked tab
+  const postLoc = findWindowLocation(hash);
+  if (
+    STATE.parked.has(hash) ||
+    (postLoc &&
+      postLoc.type === 'workspace' &&
+      !getVisibleWorkspaceIndices(postLoc.screenState).has(postLoc.workspace.index)) ||
+    (postLoc && postLoc.type === 'scratchpad' && !postLoc.screenState.scratchpad.visible)
+  ) {
+    markWindowUrgent(hash, 'spawn');
+  }
   return 'handled';
 }
 

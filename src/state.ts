@@ -103,6 +103,8 @@ export const STATE: WMState = {
   helpReturnFs: null,
   isApplyingLayout: false,
   ignoreEventsUntil: 0,
+  lastWindowCloseAt: 0,
+  urgent: new Map(),
   restoreProgress: null,
   windowKeybinds: [],
   windowRules: [],
@@ -133,7 +135,15 @@ export function isEventGuarded(): boolean {
 export function recordWindowFocus(winHash: number | null | undefined): void {
   if (winHash === null || winHash === undefined) return;
   const h = Number(winHash);
-  if (!h || !STATE.windows[h] || !STATE.windows[h].win) return;
+  const meta = STATE.windows[h];
+  if (!h || !meta || !meta.win) return;
+  if (STATE.urgent.has(h)) {
+    STATE.urgent.delete(h);
+  }
+  try {
+    const t = (meta.win.title() || '').trim();
+    if (t) meta.lastObservedTitle = t;
+  } catch (e) {}
   const idx = STATE.focusHistory.indexOf(h);
   if (idx === 0) return;
   if (idx > 0) STATE.focusHistory.splice(idx, 1);

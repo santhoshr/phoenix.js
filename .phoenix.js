@@ -430,6 +430,8 @@
     helpReturnFs: null,
     isApplyingLayout: false,
     ignoreEventsUntil: 0,
+    lastWindowCloseAt: 0,
+    urgent: /* @__PURE__ */ new Map(),
     restoreProgress: null,
     windowKeybinds: [],
     windowRules: [],
@@ -456,7 +458,16 @@
   function recordWindowFocus(winHash) {
     if (winHash === null || winHash === void 0) return;
     const h = Number(winHash);
-    if (!h || !STATE.windows[h] || !STATE.windows[h].win) return;
+    const meta = STATE.windows[h];
+    if (!h || !meta || !meta.win) return;
+    if (STATE.urgent.has(h)) {
+      STATE.urgent.delete(h);
+    }
+    try {
+      const t = (meta.win.title() || "").trim();
+      if (t) meta.lastObservedTitle = t;
+    } catch (e) {
+    }
     const idx = STATE.focusHistory.indexOf(h);
     if (idx === 0) return;
     if (idx > 0) STATE.focusHistory.splice(idx, 1);
@@ -849,6 +860,566 @@
     return Math.abs(a.x - b.x) <= t && Math.abs(a.y - b.y) <= t && Math.abs(a.width - b.width) <= t && Math.abs(a.height - b.height) <= t;
   }
 
+  // src/windows.ts
+  var IGNORED_BUNDLE_IDS = /* @__PURE__ */ new Set([
+    "org.khirviko.Phoenix",
+    "com.apple.notificationcenterui",
+    "com.apple.controlcenter",
+    "com.apple.Spotlight",
+    "com.apple.systemuiserver",
+    "com.apple.WindowManager",
+    "com.apple.dock",
+    "com.apple.loginwindow",
+    "com.apple.UserNotificationCenter"
+  ]);
+  function isManageableWindow(win, allowUntitled) {
+    if (!win) return false;
+    try {
+      const h = Number(win.hash());
+      if (!h || h === 0) return false;
+      if (!win.isNormal() || win.isFullScreen() || win.isMinimized()) return false;
+      const app = win.app();
+      if (!app || app.isHidden() || app.isTerminated()) return false;
+      const bid = app.bundleIdentifier();
+      if (bid && IGNORED_BUNDLE_IDS.has(bid)) return false;
+      const appName = app.name();
+      if (appName && appName.trim().toLowerCase() === "phoenix-hlwm-bg") return false;
+      const sz = win.size();
+      if (!sz || sz.width < 100 || sz.height < 60) return false;
+      if (!allowUntitled) {
+        const t = win.title();
+        if (!t || t.trim().length === 0) {
+          const mw = app.mainWindow();
+          if (!mw || !win.isEqual(mw)) return false;
+        }
+      }
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+  function safeWindowTitle(win) {
+    try {
+      const t = win.title();
+      if (t && t.trim().length > 0) return t.trim();
+      const app = win.app();
+      return app ? app.name() : "Window";
+    } catch (e) {
+      return "Window";
+    }
+  }
+  function findExistingRegisteredHash(win) {
+    if (!win) return null;
+    try {
+      const rawHash = Number(win.hash());
+      if (rawHash && STATE.windows[rawHash]) {
+        return rawHash;
+      }
+      for (const hStr of Object.keys(STATE.windows)) {
+        const h = Number(hStr);
+        const meta = STATE.windows[h];
+        if (!meta || !meta.win) continue;
+        try {
+          if (win.isEqual(meta.win)) {
+            return h;
+          }
+        } catch (e) {
+        }
+      }
+    } catch (e) {
+    }
+    return null;
+  }
+  var NON_NATIVE_TAB_BUNDLE_PREFIXES = [
+    "org.mozilla.",
+    "app.zen-browser.",
+    "com.google.chrome",
+    "org.chromium.",
+    "com.brave.",
+    "com.microsoft.edgemac",
+    "company.thebrowser.",
+    "com.vivaldi.",
+    "com.operasoftware.",
+    "com.microsoft.vscode",
+    "com.todesktop.",
+    "com.tinyspeck.slackmacgap",
+    "com.hnc.discord",
+    "md.obsidian",
+    "com.electron."
+  ];
+  function appUsesNativeMacOSTabs(app) {
+    if (isNonMac() || !app) return false;
+    try {
+      const bid = (app.bundleIdentifier() || "").toLowerCase();
+      if (bid && NON_NATIVE_TAB_BUNDLE_PREFIXES.some((p) => bid.startsWith(p))) {
+        return false;
+      }
+      const name = (app.name() || "").toLowerCase();
+      if (name.includes("firefox") || name.includes("chrome") || name.includes("chromium") || name.includes("brave") || name.includes("vivaldi") || name.includes("electron") || name.includes("cursor")) {
+        return false;
+      }
+    } catch (e) {
+    }
+    return true;
+  }
+  function findNativeTabGroupOwnerHash(win) {
+    if (!win) return null;
+    try {
+      const app = win.app();
+      if (!appUsesNativeMacOSTabs(app)) return null;
+      const pid = app ? app.processIdentifier() : null;
+      const newRect = win.frame();
+      if (!pid || !newRect || newRect.width < 80 || newRect.height < 40) return null;
+      let visibleAppWins = null;
+      try {
+        visibleAppWins = app.windows({ visible: true }) || null;
+      } catch (e) {
+      }
+      for (const hStr of Object.keys(STATE.windows)) {
+        const h = Number(hStr);
+        if (STATE.parked.has(h) || STATE.fullScreenWinHashes.has(h)) continue;
+        const meta = STATE.windows[h];
+        if (!meta || !meta.win || meta.pid !== pid) continue;
+        try {
+          if (win.isEqual(meta.win)) return h;
+          const oldLive = meta.win.frame();
+          const oldApplied = meta.lastAppliedRect;
+          const sameLive = Boolean(oldLive && rectAlmostEqual(oldLive, newRect, 6));
+          const sameApplied = Boolean(oldApplied && rectAlmostEqual(oldApplied, newRect, 6));
+          if (sameLive || sameApplied) {
+            return h;
+          }
+          if (visibleAppWins && !visibleAppWins.some((vw) => {
+            try {
+              return vw.isEqual(meta.win);
+            } catch (e) {
+              return false;
+            }
+          }) && (oldLive && rectAlmostEqual(oldLive, newRect, 14) || oldApplied && rectAlmostEqual(oldApplied, newRect, 14))) {
+            return h;
+          }
+        } catch (e) {
+        }
+      }
+    } catch (e) {
+    }
+    return null;
+  }
+  function adoptNativeTabIntoExistingEntry(existingHash, win) {
+    const meta = STATE.windows[existingHash];
+    if (!meta || !win) return false;
+    try {
+      meta.win = win;
+      meta.rawTitle = (win.title() || "").trim();
+      meta.title = safeWindowTitle(win);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+  function registerWindow(win) {
+    if (!win) return null;
+    try {
+      const existingHash = findExistingRegisteredHash(win);
+      const h = existingHash || Number(win.hash());
+      if (!h || h === 0) return null;
+      const app = win.app();
+      const rawTitle = (win.title() || "").trim();
+      if (!STATE.windows[h]) {
+        const safeT = safeWindowTitle(win);
+        STATE.windows[h] = {
+          win,
+          hash: h,
+          pid: app ? app.processIdentifier() : null,
+          rawTitle,
+          title: safeT,
+          lastObservedTitle: safeT,
+          registeredAt: Date.now(),
+          appName: app ? app.name() : "App",
+          bundleId: app ? app.bundleIdentifier() || null : null,
+          floatRect: null,
+          lastAppliedRect: null,
+          lastPlacement: null
+        };
+      } else {
+        const safeT = safeWindowTitle(win);
+        STATE.windows[h].win = win;
+        STATE.windows[h].rawTitle = rawTitle;
+        STATE.windows[h].title = safeT;
+        if (STATE.windows[h].lastObservedTitle === void 0) {
+          STATE.windows[h].lastObservedTitle = safeT;
+        }
+        if (app) {
+          STATE.windows[h].appName = app.name();
+          STATE.windows[h].bundleId = app.bundleIdentifier() || STATE.windows[h].bundleId;
+          STATE.windows[h].pid = app.processIdentifier();
+        }
+      }
+      return h;
+    } catch (e) {
+      return null;
+    }
+  }
+  function getWindowShortName(winHash) {
+    const meta = STATE.windows[winHash];
+    if (!meta) return `#${winHash}`;
+    if (meta.win) {
+      meta.title = safeWindowTitle(meta.win);
+    }
+    const appPart = meta.appName || "App";
+    const titlePart = meta.title && meta.title !== appPart ? `:${meta.title}` : "";
+    return `${appPart}${titlePart}`;
+  }
+  function formatFixedWidthTabs(frame, visibleCount) {
+    const vis = visibleCount || CONFIG.HUD_VISIBLE_TABS;
+    const innerW = CONFIG.TAB_NAME_WIDTH;
+    const cellW = innerW + 2;
+    normalizeFrameTabsAndScroll(frame, vis, false);
+    if (frame.tabs.length === 0) {
+      const emptyLabel = "empty".padEnd(innerW, " ");
+      const cells2 = [` ${emptyLabel} `];
+      for (let i = 1; i < vis; i++) {
+        cells2.push(" ".repeat(cellW));
+      }
+      return `  ${cells2.join(" ")}  `;
+    }
+    const start = frame.tabScrollOffset;
+    const end = Math.min(frame.tabs.length, start + vis);
+    const hasLeft = start > 0;
+    const hasRight = end < frame.tabs.length;
+    const cells = [];
+    for (let idx = start; idx < end; idx++) {
+      const h = frame.tabs[idx];
+      const isActive = idx === frame.activeTab;
+      const isTagged = STATE.tagged.has(h);
+      const isShaded = STATE.shaded.has(h);
+      const prefix = `${idx + 1}:${isActive ? "*" : ""}${STATE.urgent.has(h) ? "!" : ""}${isTagged ? "+" : ""}${isShaded ? "=" : ""}`;
+      const name = getWindowShortName(h);
+      const combined = `${prefix}${name}`;
+      const fixedInner = combined.length > innerW ? combined.slice(0, innerW - 1) + "…" : combined.padEnd(innerW, " ");
+      if (isActive) {
+        cells.push(`[${fixedInner}]`);
+      } else {
+        cells.push(` ${fixedInner} `);
+      }
+    }
+    while (cells.length < vis) {
+      cells.push(" ".repeat(cellW));
+    }
+    const leftArrow = hasLeft ? "<" : " ";
+    const rightArrow = hasRight ? ">" : " ";
+    return `${leftArrow} ${cells.join(" ")} ${rightArrow}`;
+  }
+  function findWindowLocation(winHash) {
+    if (!winHash) return null;
+    const target = Number(winHash);
+    for (const screenId of Object.keys(STATE.screens)) {
+      const ss = STATE.screens[screenId];
+      const spFrames = getLeafFrames(ss.scratchpad.root);
+      for (const frame of spFrames) {
+        const idx = frame.tabs.indexOf(target);
+        if (idx !== -1) {
+          return {
+            type: "scratchpad",
+            screenState: ss,
+            frame,
+            tabIndex: idx
+          };
+        }
+      }
+      for (const ws of ss.workspaces) {
+        const frames = getLeafFrames(ws.root);
+        for (const frame of frames) {
+          const idx = frame.tabs.indexOf(target);
+          if (idx !== -1) {
+            return {
+              type: "workspace",
+              screenState: ss,
+              workspace: ws,
+              frame,
+              tabIndex: idx
+            };
+          }
+        }
+      }
+    }
+    if (STATE.floating.has(target)) {
+      return { type: "floating" };
+    }
+    return null;
+  }
+  function detachWindowEverywhere(winHash) {
+    const h = Number(winHash);
+    for (const screenId of Object.keys(STATE.screens)) {
+      const ss = STATE.screens[screenId];
+      for (const frame of getLeafFrames(ss.scratchpad.root)) {
+        let idx = frame.tabs.indexOf(h);
+        while (idx !== -1) {
+          if (STATE.windows[h]) {
+            STATE.windows[h].lastPlacement = {
+              screenId: ss.screenId,
+              isScratchpad: true,
+              wsIndex: ss.activeWsIndex,
+              frameId: frame.id
+            };
+          }
+          frame.tabs.splice(idx, 1);
+          normalizeFrameTabsAndScroll(frame);
+          idx = frame.tabs.indexOf(h);
+        }
+      }
+      for (const ws of ss.workspaces) {
+        for (const frame of getLeafFrames(ws.root)) {
+          let idx = frame.tabs.indexOf(h);
+          while (idx !== -1) {
+            if (STATE.windows[h]) {
+              STATE.windows[h].lastPlacement = {
+                screenId: ss.screenId,
+                isScratchpad: false,
+                wsIndex: ws.index,
+                frameId: frame.id
+              };
+            }
+            frame.tabs.splice(idx, 1);
+            normalizeFrameTabsAndScroll(frame);
+            idx = frame.tabs.indexOf(h);
+          }
+        }
+      }
+    }
+    STATE.floating.delete(h);
+    STATE.tagged.delete(h);
+  }
+  function syncNativeTabsInFrames(frames) {
+    const checkedPids = /* @__PURE__ */ new Set();
+    for (const frame of frames) {
+      const activeHash = frame.tabs.length > 0 ? frame.tabs[Math.min(frame.activeTab, frame.tabs.length - 1)] : null;
+      const activePid = activeHash && STATE.windows[activeHash] ? STATE.windows[activeHash].pid : null;
+      for (let i = 0; i < frame.tabs.length; i++) {
+        const h = frame.tabs[i];
+        const meta = STATE.windows[h];
+        if (!meta || !meta.win || !meta.pid) continue;
+        if (checkedPids.has(meta.pid)) continue;
+        checkedPids.add(meta.pid);
+        try {
+          const app = meta.win.app();
+          if (!app || !appUsesNativeMacOSTabs(app)) continue;
+          const mw = app.mainWindow();
+          if (!mw) continue;
+          const curRect = meta.win.frame();
+          const mwRect = mw.frame();
+          if (!curRect || !mwRect || !rectAlmostEqual(curRect, mwRect, 12)) continue;
+          const mwHash = findExistingRegisteredHash(mw);
+          if (mwHash && mwHash !== h && frame.tabs.includes(mwHash)) {
+            if (activePid && meta.pid === activePid) {
+              const mwIdx = frame.tabs.indexOf(mwHash);
+              if (frame.activeTab !== mwIdx) {
+                frame.activeTab = mwIdx;
+                normalizeFrameTabsAndScroll(frame);
+              }
+            }
+          } else if ((!mwHash || mwHash === h) && !mw.isEqual(meta.win)) {
+            meta.win = mw;
+            meta.rawTitle = (mw.title() || "").trim();
+            meta.title = safeWindowTitle(mw);
+          }
+        } catch (e) {
+        }
+      }
+    }
+  }
+  function syncActiveTabFromFocusedWindow() {
+    try {
+      const fw = Window.focused();
+      if (!fw) return;
+      const h = findExistingRegisteredHash(fw);
+      if (h) {
+        const loc = findWindowLocation(h);
+        if (loc && loc.type === "floating") {
+          recordWindowFocus(h);
+          return;
+        }
+        if (loc) {
+          if (loc.type === "scratchpad") {
+            if (loc.screenState.scratchpad.visible) {
+              loc.screenState.scratchpad.activeFrameId = loc.frame.id;
+              loc.frame.activeTab = loc.tabIndex;
+              normalizeFrameTabsAndScroll(loc.frame);
+              recordWindowFocus(h);
+            }
+          } else if (getVisibleWorkspaceIndices(loc.screenState).has(loc.workspace.index)) {
+            loc.workspace.activeFrameId = loc.frame.id;
+            loc.frame.activeTab = loc.tabIndex;
+            normalizeFrameTabsAndScroll(loc.frame);
+            recordWindowFocus(h);
+          }
+          return;
+        }
+      }
+      const app = fw.app();
+      const pid = app ? app.processIdentifier() : null;
+      const fwRect = fw.frame();
+      if (!pid || !fwRect) return;
+      for (const hStr of Object.keys(STATE.windows)) {
+        const existingHash = Number(hStr);
+        const meta = STATE.windows[existingHash];
+        if (!meta || !meta.win || meta.pid !== pid) continue;
+        try {
+          if (rectAlmostEqual(fwRect, meta.win.frame(), 12)) {
+            meta.win = fw;
+            meta.rawTitle = (fw.title() || "").trim();
+            meta.title = safeWindowTitle(fw);
+            const loc = findWindowLocation(existingHash);
+            if (loc && loc.type === "scratchpad" && loc.screenState.scratchpad.visible) {
+              loc.screenState.scratchpad.activeFrameId = loc.frame.id;
+              loc.frame.activeTab = loc.tabIndex;
+              normalizeFrameTabsAndScroll(loc.frame);
+            } else if (loc && loc.type === "workspace" && getVisibleWorkspaceIndices(loc.screenState).has(loc.workspace.index)) {
+              loc.workspace.activeFrameId = loc.frame.id;
+              loc.frame.activeTab = loc.tabIndex;
+              normalizeFrameTabsAndScroll(loc.frame);
+            }
+            return;
+          }
+        } catch (e) {
+        }
+      }
+    } catch (e) {
+    }
+  }
+  function attachWindowToFrame(win, frame) {
+    if (!win || !frame) return null;
+    const h = registerWindow(win);
+    if (!h) return null;
+    detachWindowEverywhere(h);
+    frame.tabs.push(h);
+    frame.activeTab = frame.tabs.length - 1;
+    normalizeFrameTabsAndScroll(frame);
+    if (STATE.windows[h]) {
+      STATE.windows[h].lastAppliedRect = null;
+    }
+    if (STATE.armedEmptyFrame && STATE.armedEmptyFrame.frameId === frame.id) {
+      STATE.armedEmptyFrame = null;
+    }
+    return h;
+  }
+
+  // src/urgent.ts
+  var lastUrgentToastAt = 0;
+  function isWindowCurrentlyFocusedInView(winHash) {
+    const h = Number(winHash);
+    const meta = STATE.windows[h];
+    if (!meta || !meta.win || STATE.parked.has(h)) return false;
+    try {
+      const fw = Window.focused();
+      if (fw && Number(fw.hash()) === h) return true;
+    } catch (e) {
+    }
+    const loc = findWindowLocation(h);
+    if (!loc) return false;
+    if (loc.type === "floating") {
+      const lp = meta.lastPlacement;
+      if (!lp) return false;
+      const ss2 = STATE.screens[lp.screenId];
+      if (!ss2) return false;
+      if (lp.isScratchpad) return Boolean(ss2.scratchpad.visible);
+      return getVisibleWorkspaceIndices(ss2).has(lp.wsIndex);
+    }
+    if (loc.type === "scratchpad") {
+      const sp = loc.screenState.scratchpad;
+      if (!sp.visible || !sp.focused) return false;
+      if (loc.frame.id !== sp.activeFrameId) return false;
+      return loc.frame.tabs[loc.frame.activeTab] === h;
+    }
+    const ss = loc.screenState;
+    if (!getVisibleWorkspaceIndices(ss).has(loc.workspace.index)) {
+      return false;
+    }
+    const algo = loc.frame.layout || "vertical";
+    if (algo === "max" && loc.frame.tabs[loc.frame.activeTab] !== h) {
+      return false;
+    }
+    const focusedVm = getFocusedVirtualMonitor(ss);
+    const spFocused = Boolean(ss.scratchpad.visible && ss.scratchpad.focused);
+    if (spFocused) return false;
+    if (focusedVm) {
+      return focusedVm.wsIndex === loc.workspace.index && loc.frame.id === loc.workspace.activeFrameId;
+    }
+    return loc.workspace.index === ss.activeWsIndex && loc.frame.id === loc.workspace.activeFrameId;
+  }
+  function clearWindowUrgent(winHash, skipHudRefresh) {
+    if (!winHash) return false;
+    const h = Number(winHash);
+    if (!STATE.urgent.delete(h)) return false;
+    if (!skipHudRefresh) {
+      renderPersistentHUD();
+      renderFrameTabBars();
+    }
+    return true;
+  }
+  function pruneStaleUrgentWindows() {
+    for (const h of Array.from(STATE.urgent.keys())) {
+      const meta = STATE.windows[h];
+      const inMinimized = STATE.minimized.some((m) => m.hash === h);
+      if (!meta || !meta.win || !findWindowLocation(h) && !inMinimized) {
+        STATE.urgent.delete(h);
+      }
+    }
+  }
+  function markWindowUrgent(winHash, reason, options) {
+    if (!winHash || STATE.wmPaused) return false;
+    const h = Number(winHash);
+    const meta = STATE.windows[h];
+    if (!meta || !meta.win) return false;
+    if (isWindowCurrentlyFocusedInView(h)) return false;
+    const isNew = !STATE.urgent.has(h);
+    const t = nowMs();
+    STATE.urgent.set(h, { hash: h, reason, at: t });
+    const loc = findWindowLocation(h);
+    const scr = (loc && loc.type !== "floating" ? Screen.all().find((s) => s.identifier() === loc.screenState.screenId) : null) || void 0;
+    renderPersistentHUD(scr);
+    renderFrameTabBars(scr);
+    if (isNew && !options?.silent && t - lastUrgentToastAt > 400) {
+      lastUrgentToastAt = t;
+      const locLabel = loc && loc.type === "workspace" ? loc.workspace.name : loc && loc.type === "scratchpad" ? "Scratchpad" : "Float";
+      const keyHint = STATE.fakeNotionWM ? "META+O" : "META+I";
+      const reasonTag = reason === "activate" ? "Demand" : reason === "spawn" ? "Spawn" : "Title";
+      notifyToast(`! [${reasonTag}] ${getWindowShortName(h).slice(0, 22)} (${locLabel}) · ${keyHint}`, 1.3);
+    }
+    return isNew;
+  }
+  function pollHiddenWindowTitles() {
+    if (STATE.wmPaused || STATE.isApplyingLayout || STATE.helpOpen || STATE.promptModal) return;
+    const now = nowMs();
+    for (const key of Object.keys(STATE.windows)) {
+      const h = Number(key);
+      const meta = STATE.windows[h];
+      if (!meta || !meta.win) continue;
+      let curTitle = "";
+      try {
+        curTitle = safeWindowTitle(meta.win);
+      } catch (e) {
+        continue;
+      }
+      if (!curTitle || curTitle === "Window") continue;
+      const prev = meta.lastObservedTitle;
+      if (prev === void 0) {
+        meta.lastObservedTitle = curTitle;
+        continue;
+      }
+      if (curTitle === prev) continue;
+      meta.lastObservedTitle = curTitle;
+      meta.title = curTitle;
+      try {
+        meta.rawTitle = (meta.win.title() || "").trim();
+      } catch (e) {
+      }
+      if (meta.registeredAt && now - meta.registeredAt < 2500) continue;
+      if (isWindowCurrentlyFocusedInView(h)) continue;
+      markWindowUrgent(h, "title");
+    }
+  }
+
   // src/userPrefs.ts
   var VALID_MODS = /* @__PURE__ */ new Set(["ctrl", "control", "alt", "option", "cmd", "command", "shift"]);
   function sanitizeModList(raw) {
@@ -1101,443 +1672,6 @@
       } catch (e) {
       }
     }
-  }
-
-  // src/windows.ts
-  var IGNORED_BUNDLE_IDS = /* @__PURE__ */ new Set([
-    "org.khirviko.Phoenix",
-    "com.apple.notificationcenterui",
-    "com.apple.controlcenter",
-    "com.apple.Spotlight",
-    "com.apple.systemuiserver",
-    "com.apple.WindowManager",
-    "com.apple.dock",
-    "com.apple.loginwindow",
-    "com.apple.UserNotificationCenter"
-  ]);
-  function isManageableWindow(win, allowUntitled) {
-    if (!win) return false;
-    try {
-      const h = Number(win.hash());
-      if (!h || h === 0) return false;
-      if (!win.isNormal() || win.isFullScreen() || win.isMinimized()) return false;
-      const app = win.app();
-      if (!app || app.isHidden() || app.isTerminated()) return false;
-      const bid = app.bundleIdentifier();
-      if (bid && IGNORED_BUNDLE_IDS.has(bid)) return false;
-      const appName = app.name();
-      if (appName && appName.trim().toLowerCase() === "phoenix-hlwm-bg") return false;
-      const sz = win.size();
-      if (!sz || sz.width < 100 || sz.height < 60) return false;
-      if (!allowUntitled) {
-        const t = win.title();
-        if (!t || t.trim().length === 0) {
-          const mw = app.mainWindow();
-          if (!mw || !win.isEqual(mw)) return false;
-        }
-      }
-      return true;
-    } catch (e) {
-      return false;
-    }
-  }
-  function safeWindowTitle(win) {
-    try {
-      const t = win.title();
-      if (t && t.trim().length > 0) return t.trim();
-      const app = win.app();
-      return app ? app.name() : "Window";
-    } catch (e) {
-      return "Window";
-    }
-  }
-  function findExistingRegisteredHash(win) {
-    if (!win) return null;
-    try {
-      const rawHash = Number(win.hash());
-      if (rawHash && STATE.windows[rawHash]) {
-        return rawHash;
-      }
-      for (const hStr of Object.keys(STATE.windows)) {
-        const h = Number(hStr);
-        const meta = STATE.windows[h];
-        if (!meta || !meta.win) continue;
-        try {
-          if (win.isEqual(meta.win)) {
-            return h;
-          }
-        } catch (e) {
-        }
-      }
-    } catch (e) {
-    }
-    return null;
-  }
-  var NON_NATIVE_TAB_BUNDLE_PREFIXES = [
-    "org.mozilla.",
-    "app.zen-browser.",
-    "com.google.chrome",
-    "org.chromium.",
-    "com.brave.",
-    "com.microsoft.edgemac",
-    "company.thebrowser.",
-    "com.vivaldi.",
-    "com.operasoftware.",
-    "com.microsoft.vscode",
-    "com.todesktop.",
-    "com.tinyspeck.slackmacgap",
-    "com.hnc.discord",
-    "md.obsidian",
-    "com.electron."
-  ];
-  function appUsesNativeMacOSTabs(app) {
-    if (isNonMac() || !app) return false;
-    try {
-      const bid = (app.bundleIdentifier() || "").toLowerCase();
-      if (bid && NON_NATIVE_TAB_BUNDLE_PREFIXES.some((p) => bid.startsWith(p))) {
-        return false;
-      }
-      const name = (app.name() || "").toLowerCase();
-      if (name.includes("firefox") || name.includes("chrome") || name.includes("chromium") || name.includes("brave") || name.includes("vivaldi") || name.includes("electron") || name.includes("cursor")) {
-        return false;
-      }
-    } catch (e) {
-    }
-    return true;
-  }
-  function findNativeTabGroupOwnerHash(win) {
-    if (!win) return null;
-    try {
-      const app = win.app();
-      if (!appUsesNativeMacOSTabs(app)) return null;
-      const pid = app ? app.processIdentifier() : null;
-      const newRect = win.frame();
-      if (!pid || !newRect || newRect.width < 80 || newRect.height < 40) return null;
-      let visibleAppWins = null;
-      try {
-        visibleAppWins = app.windows({ visible: true }) || null;
-      } catch (e) {
-      }
-      for (const hStr of Object.keys(STATE.windows)) {
-        const h = Number(hStr);
-        if (STATE.parked.has(h) || STATE.fullScreenWinHashes.has(h)) continue;
-        const meta = STATE.windows[h];
-        if (!meta || !meta.win || meta.pid !== pid) continue;
-        try {
-          if (win.isEqual(meta.win)) return h;
-          const oldLive = meta.win.frame();
-          const oldApplied = meta.lastAppliedRect;
-          const sameLive = Boolean(oldLive && rectAlmostEqual(oldLive, newRect, 6));
-          const sameApplied = Boolean(oldApplied && rectAlmostEqual(oldApplied, newRect, 6));
-          if (sameLive || sameApplied) {
-            return h;
-          }
-          if (visibleAppWins && !visibleAppWins.some((vw) => {
-            try {
-              return vw.isEqual(meta.win);
-            } catch (e) {
-              return false;
-            }
-          }) && (oldLive && rectAlmostEqual(oldLive, newRect, 14) || oldApplied && rectAlmostEqual(oldApplied, newRect, 14))) {
-            return h;
-          }
-        } catch (e) {
-        }
-      }
-    } catch (e) {
-    }
-    return null;
-  }
-  function adoptNativeTabIntoExistingEntry(existingHash, win) {
-    const meta = STATE.windows[existingHash];
-    if (!meta || !win) return false;
-    try {
-      meta.win = win;
-      meta.rawTitle = (win.title() || "").trim();
-      meta.title = safeWindowTitle(win);
-      return true;
-    } catch (e) {
-      return false;
-    }
-  }
-  function registerWindow(win) {
-    if (!win) return null;
-    try {
-      const existingHash = findExistingRegisteredHash(win);
-      const h = existingHash || Number(win.hash());
-      if (!h || h === 0) return null;
-      const app = win.app();
-      const rawTitle = (win.title() || "").trim();
-      if (!STATE.windows[h]) {
-        STATE.windows[h] = {
-          win,
-          hash: h,
-          pid: app ? app.processIdentifier() : null,
-          rawTitle,
-          title: safeWindowTitle(win),
-          appName: app ? app.name() : "App",
-          bundleId: app ? app.bundleIdentifier() || null : null,
-          floatRect: null,
-          lastAppliedRect: null,
-          lastPlacement: null
-        };
-      } else {
-        STATE.windows[h].win = win;
-        STATE.windows[h].rawTitle = rawTitle;
-        STATE.windows[h].title = safeWindowTitle(win);
-        if (app) {
-          STATE.windows[h].appName = app.name();
-          STATE.windows[h].bundleId = app.bundleIdentifier() || STATE.windows[h].bundleId;
-          STATE.windows[h].pid = app.processIdentifier();
-        }
-      }
-      return h;
-    } catch (e) {
-      return null;
-    }
-  }
-  function getWindowShortName(winHash) {
-    const meta = STATE.windows[winHash];
-    if (!meta) return `#${winHash}`;
-    if (meta.win) {
-      meta.title = safeWindowTitle(meta.win);
-    }
-    const appPart = meta.appName || "App";
-    const titlePart = meta.title && meta.title !== appPart ? `:${meta.title}` : "";
-    return `${appPart}${titlePart}`;
-  }
-  function formatFixedWidthTabs(frame, visibleCount) {
-    const vis = visibleCount || CONFIG.HUD_VISIBLE_TABS;
-    const innerW = CONFIG.TAB_NAME_WIDTH;
-    const cellW = innerW + 2;
-    normalizeFrameTabsAndScroll(frame, vis, false);
-    if (frame.tabs.length === 0) {
-      const emptyLabel = "empty".padEnd(innerW, " ");
-      const cells2 = [` ${emptyLabel} `];
-      for (let i = 1; i < vis; i++) {
-        cells2.push(" ".repeat(cellW));
-      }
-      return `  ${cells2.join(" ")}  `;
-    }
-    const start = frame.tabScrollOffset;
-    const end = Math.min(frame.tabs.length, start + vis);
-    const hasLeft = start > 0;
-    const hasRight = end < frame.tabs.length;
-    const cells = [];
-    for (let idx = start; idx < end; idx++) {
-      const h = frame.tabs[idx];
-      const isActive = idx === frame.activeTab;
-      const isTagged = STATE.tagged.has(h);
-      const isShaded = STATE.shaded.has(h);
-      const prefix = `${idx + 1}:${isActive ? "*" : ""}${isTagged ? "+" : ""}${isShaded ? "=" : ""}`;
-      const name = getWindowShortName(h);
-      const combined = `${prefix}${name}`;
-      const fixedInner = combined.length > innerW ? combined.slice(0, innerW - 1) + "…" : combined.padEnd(innerW, " ");
-      if (isActive) {
-        cells.push(`[${fixedInner}]`);
-      } else {
-        cells.push(` ${fixedInner} `);
-      }
-    }
-    while (cells.length < vis) {
-      cells.push(" ".repeat(cellW));
-    }
-    const leftArrow = hasLeft ? "<" : " ";
-    const rightArrow = hasRight ? ">" : " ";
-    return `${leftArrow} ${cells.join(" ")} ${rightArrow}`;
-  }
-  function findWindowLocation(winHash) {
-    if (!winHash) return null;
-    const target = Number(winHash);
-    for (const screenId of Object.keys(STATE.screens)) {
-      const ss = STATE.screens[screenId];
-      const spFrames = getLeafFrames(ss.scratchpad.root);
-      for (const frame of spFrames) {
-        const idx = frame.tabs.indexOf(target);
-        if (idx !== -1) {
-          return {
-            type: "scratchpad",
-            screenState: ss,
-            frame,
-            tabIndex: idx
-          };
-        }
-      }
-      for (const ws of ss.workspaces) {
-        const frames = getLeafFrames(ws.root);
-        for (const frame of frames) {
-          const idx = frame.tabs.indexOf(target);
-          if (idx !== -1) {
-            return {
-              type: "workspace",
-              screenState: ss,
-              workspace: ws,
-              frame,
-              tabIndex: idx
-            };
-          }
-        }
-      }
-    }
-    if (STATE.floating.has(target)) {
-      return { type: "floating" };
-    }
-    return null;
-  }
-  function detachWindowEverywhere(winHash) {
-    const h = Number(winHash);
-    for (const screenId of Object.keys(STATE.screens)) {
-      const ss = STATE.screens[screenId];
-      for (const frame of getLeafFrames(ss.scratchpad.root)) {
-        let idx = frame.tabs.indexOf(h);
-        while (idx !== -1) {
-          if (STATE.windows[h]) {
-            STATE.windows[h].lastPlacement = {
-              screenId: ss.screenId,
-              isScratchpad: true,
-              wsIndex: ss.activeWsIndex,
-              frameId: frame.id
-            };
-          }
-          frame.tabs.splice(idx, 1);
-          normalizeFrameTabsAndScroll(frame);
-          idx = frame.tabs.indexOf(h);
-        }
-      }
-      for (const ws of ss.workspaces) {
-        for (const frame of getLeafFrames(ws.root)) {
-          let idx = frame.tabs.indexOf(h);
-          while (idx !== -1) {
-            if (STATE.windows[h]) {
-              STATE.windows[h].lastPlacement = {
-                screenId: ss.screenId,
-                isScratchpad: false,
-                wsIndex: ws.index,
-                frameId: frame.id
-              };
-            }
-            frame.tabs.splice(idx, 1);
-            normalizeFrameTabsAndScroll(frame);
-            idx = frame.tabs.indexOf(h);
-          }
-        }
-      }
-    }
-    STATE.floating.delete(h);
-    STATE.tagged.delete(h);
-  }
-  function syncNativeTabsInFrames(frames) {
-    const checkedPids = /* @__PURE__ */ new Set();
-    for (const frame of frames) {
-      const activeHash = frame.tabs.length > 0 ? frame.tabs[Math.min(frame.activeTab, frame.tabs.length - 1)] : null;
-      const activePid = activeHash && STATE.windows[activeHash] ? STATE.windows[activeHash].pid : null;
-      for (let i = 0; i < frame.tabs.length; i++) {
-        const h = frame.tabs[i];
-        const meta = STATE.windows[h];
-        if (!meta || !meta.win || !meta.pid) continue;
-        if (checkedPids.has(meta.pid)) continue;
-        checkedPids.add(meta.pid);
-        try {
-          const app = meta.win.app();
-          if (!app || !appUsesNativeMacOSTabs(app)) continue;
-          const mw = app.mainWindow();
-          if (!mw) continue;
-          const curRect = meta.win.frame();
-          const mwRect = mw.frame();
-          if (!curRect || !mwRect || !rectAlmostEqual(curRect, mwRect, 12)) continue;
-          const mwHash = findExistingRegisteredHash(mw);
-          if (mwHash && mwHash !== h && frame.tabs.includes(mwHash)) {
-            if (activePid && meta.pid === activePid) {
-              const mwIdx = frame.tabs.indexOf(mwHash);
-              if (frame.activeTab !== mwIdx) {
-                frame.activeTab = mwIdx;
-                normalizeFrameTabsAndScroll(frame);
-              }
-            }
-          } else if ((!mwHash || mwHash === h) && !mw.isEqual(meta.win)) {
-            meta.win = mw;
-            meta.rawTitle = (mw.title() || "").trim();
-            meta.title = safeWindowTitle(mw);
-          }
-        } catch (e) {
-        }
-      }
-    }
-  }
-  function syncActiveTabFromFocusedWindow() {
-    try {
-      const fw = Window.focused();
-      if (!fw) return;
-      const h = findExistingRegisteredHash(fw);
-      if (h) {
-        const loc = findWindowLocation(h);
-        if (loc && loc.type === "floating") {
-          recordWindowFocus(h);
-          return;
-        }
-        if (loc) {
-          if (loc.type === "scratchpad") {
-            if (loc.screenState.scratchpad.visible) {
-              loc.screenState.scratchpad.activeFrameId = loc.frame.id;
-              loc.frame.activeTab = loc.tabIndex;
-              normalizeFrameTabsAndScroll(loc.frame);
-              recordWindowFocus(h);
-            }
-          } else if (getVisibleWorkspaceIndices(loc.screenState).has(loc.workspace.index)) {
-            loc.workspace.activeFrameId = loc.frame.id;
-            loc.frame.activeTab = loc.tabIndex;
-            normalizeFrameTabsAndScroll(loc.frame);
-            recordWindowFocus(h);
-          }
-          return;
-        }
-      }
-      const app = fw.app();
-      const pid = app ? app.processIdentifier() : null;
-      const fwRect = fw.frame();
-      if (!pid || !fwRect) return;
-      for (const hStr of Object.keys(STATE.windows)) {
-        const existingHash = Number(hStr);
-        const meta = STATE.windows[existingHash];
-        if (!meta || !meta.win || meta.pid !== pid) continue;
-        try {
-          if (rectAlmostEqual(fwRect, meta.win.frame(), 12)) {
-            meta.win = fw;
-            meta.rawTitle = (fw.title() || "").trim();
-            meta.title = safeWindowTitle(fw);
-            const loc = findWindowLocation(existingHash);
-            if (loc && loc.type === "scratchpad" && loc.screenState.scratchpad.visible) {
-              loc.screenState.scratchpad.activeFrameId = loc.frame.id;
-              loc.frame.activeTab = loc.tabIndex;
-              normalizeFrameTabsAndScroll(loc.frame);
-            } else if (loc && loc.type === "workspace" && getVisibleWorkspaceIndices(loc.screenState).has(loc.workspace.index)) {
-              loc.workspace.activeFrameId = loc.frame.id;
-              loc.frame.activeTab = loc.tabIndex;
-              normalizeFrameTabsAndScroll(loc.frame);
-            }
-            return;
-          }
-        } catch (e) {
-        }
-      }
-    } catch (e) {
-    }
-  }
-  function attachWindowToFrame(win, frame) {
-    if (!win || !frame) return null;
-    const h = registerWindow(win);
-    if (!h) return null;
-    detachWindowEverywhere(h);
-    frame.tabs.push(h);
-    frame.activeTab = frame.tabs.length - 1;
-    normalizeFrameTabsAndScroll(frame);
-    if (STATE.windows[h]) {
-      STATE.windows[h].lastAppliedRect = null;
-    }
-    if (STATE.armedEmptyFrame && STATE.armedEmptyFrame.frameId === frame.id) {
-      STATE.armedEmptyFrame = null;
-    }
-    return h;
   }
 
   // src/workspaces.ts
@@ -3216,6 +3350,89 @@
       renderPersistentHUD(scr);
       renderFrameTabBars(scr);
     }
+  }
+  function jumpToNextUrgent() {
+    pruneStaleUrgentWindows();
+    if (STATE.urgent.size === 0) {
+      notifyToast("No urgent / demanding windows", 1.1);
+      return;
+    }
+    const first = STATE.urgent.entries().next();
+    if (first.done || !first.value) return;
+    const [targetHash, entry] = first.value;
+    STATE.urgent.delete(targetHash);
+    const remaining = STATE.urgent.size;
+    const meta = STATE.windows[targetHash];
+    if (!meta || !meta.win) {
+      if (remaining > 0) jumpToNextUrgent();
+      return;
+    }
+    const minIdx = STATE.minimized.findIndex((m) => m.hash === targetHash);
+    if (minIdx >= 0) {
+      STATE.minimized.splice(minIdx, 1);
+      try {
+        meta.win.unminimize();
+      } catch (e) {
+      }
+    }
+    const loc = findWindowLocation(targetHash);
+    let targetScr = currentScreen();
+    if (loc && loc.type !== "floating") {
+      targetScr = Screen.all().find((s) => s.identifier() === loc.screenState.screenId) || targetScr;
+    } else if (meta.lastPlacement?.screenId) {
+      targetScr = Screen.all().find((s) => s.identifier() === meta.lastPlacement.screenId) || targetScr;
+    }
+    if (!targetScr) return;
+    const ss = getScreenState(targetScr);
+    if (!ss) return;
+    cancelPendingFocusAssert();
+    setEventGuard(260);
+    if (loc && loc.type === "scratchpad") {
+      ss.scratchpad.visible = true;
+      ss.scratchpad.focused = true;
+      ss.scratchpad.activeFrameId = loc.frame.id;
+      loc.frame.activeTab = loc.tabIndex;
+      normalizeFrameTabsAndScroll(loc.frame);
+      recordWindowFocus(targetHash);
+      applyLayout(targetScr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+    } else if (loc && loc.type === "workspace") {
+      ss.scratchpad.focused = false;
+      const matchingVm = ss.virtualMonitors.find(
+        (v) => v.visible && v.wsIndex === loc.workspace.index
+      );
+      if (matchingVm) {
+        ss.activeVirtualMonitorId = matchingVm.id;
+        ss.lastVirtualMonitorId = matchingVm.id;
+      } else {
+        ss.activeVirtualMonitorId = null;
+        if (ss.activeWsIndex !== loc.workspace.index) {
+          ss.prevWsIndex = ss.activeWsIndex;
+          ss.activeWsIndex = loc.workspace.index;
+        }
+      }
+      loc.workspace.activeFrameId = loc.frame.id;
+      loc.frame.activeTab = loc.tabIndex;
+      normalizeFrameTabsAndScroll(loc.frame);
+      recordWindowFocus(targetHash);
+      applyLayout(targetScr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+      if (loc.workspace.floating) {
+        focusWindowReliably(meta.win);
+      }
+    } else {
+      const lp = meta.lastPlacement;
+      if (lp && !lp.isScratchpad && ss.workspaces[lp.wsIndex]) {
+        ss.scratchpad.focused = false;
+        ss.activeVirtualMonitorId = null;
+        ss.activeWsIndex = lp.wsIndex;
+      }
+      unparkWindow(targetHash);
+      recordWindowFocus(targetHash);
+      applyLayout(targetScr, { forceResize: false, raiseAll: false, raiseActive: false, focusActive: false });
+      focusWindowReliably(meta.win);
+    }
+    const reasonTag = entry.reason === "activate" ? "Demand" : entry.reason === "spawn" ? "Spawn" : "Title";
+    const moreTag = remaining > 0 ? ` (+${remaining} more)` : "";
+    notifyToast(`⚡ [${reasonTag}] ${getWindowShortName(targetHash).slice(0, 22)}${moreTag}`, 1.2);
   }
 
   // src/virtualMonitors.ts
@@ -5728,6 +5945,10 @@
       raiseActive: shouldFocus,
       focusActive: shouldFocus
     });
+    const postLoc = findWindowLocation(hash);
+    if (STATE.parked.has(hash) || postLoc && postLoc.type === "workspace" && !getVisibleWorkspaceIndices(postLoc.screenState).has(postLoc.workspace.index) || postLoc && postLoc.type === "scratchpad" && !postLoc.screenState.scratchpad.visible) {
+      markWindowUrgent(hash, "spawn");
+    }
     return "handled";
   }
   function selectRulesByFilter(filterArg, curInfo) {
@@ -7755,6 +7976,7 @@
         const activeHash = f.tabs[f.activeTab];
         const title = activeHash ? getWindowShortName(activeHash) : "";
         if (isFocused && title) activeTitle = title;
+        const hasUrgent = f.tabs.some((h) => STATE.urgent.has(h));
         const baseFrame = {
           id: f.id,
           x: Math.max(0, Math.min(1, (r.x - svf.x) / svf.width)),
@@ -7764,14 +7986,16 @@
           active: isFocused,
           layout: f.layout || "vertical",
           count: f.tabs.length,
-          title
+          title,
+          urgent: hasUrgent
         };
         if (isNotion) {
           frames.push({
             ...baseFrame,
             activeTab: Math.max(0, Math.min(f.activeTab, Math.max(0, f.tabs.length - 1))),
             tabs: f.tabs.map((h) => getWindowShortName(h) || "Window"),
-            taggedTabs: f.tabs.map((h) => STATE.tagged.has(h))
+            taggedTabs: f.tabs.map((h) => STATE.tagged.has(h)),
+            urgentTabs: f.tabs.map((h) => STATE.urgent.has(h))
           });
         } else {
           frames.push(baseFrame);
@@ -7816,6 +8040,21 @@
           visibleWsIndices.add(vm.wsIndex);
         }
       }
+      const urgentWsIndices = /* @__PURE__ */ new Set();
+      if (STATE.urgent.size > 0) {
+        for (const h of STATE.urgent.keys()) {
+          const lp = STATE.windows[h]?.lastPlacement;
+          if (lp && !lp.isScratchpad && lp.screenId === ss.screenId) {
+            urgentWsIndices.add(lp.wsIndex);
+          }
+        }
+        for (const w of ss.workspaces) {
+          if (urgentWsIndices.has(w.index)) continue;
+          if (getLeafFrames(w.root).some((f) => f.tabs.some((h) => STATE.urgent.has(h)))) {
+            urgentWsIndices.add(w.index);
+          }
+        }
+      }
       const workspaces = ss.workspaces.map((w) => {
         const count = getLeafFrames(w.root).reduce((acc, f) => acc + f.tabs.length, 0);
         const active = w.index === ss.activeWsIndex;
@@ -7824,7 +8063,8 @@
           name: w.name,
           count,
           active,
-          visible: !active && visibleWsIndices.has(w.index)
+          visible: !active && visibleWsIndices.has(w.index),
+          urgent: urgentWsIndices.has(w.index)
         };
       });
       const statusParts = [];
@@ -7903,6 +8143,9 @@
       const pin = focusedVm.pinned ? "📌" : "";
       const tagBind = focusedVm.boundWsIndex !== void 0 && focusedVm.boundWsIndex !== null ? `@W${focusedVm.boundWsIndex + 1}` : "";
       modeBadges.push(`▣ ${pin}${focusedVm.name}${tagBind}`);
+    }
+    if (STATE.urgent.size > 0) {
+      modeBadges.push(`! ${STATE.urgent.size} URG(${META_SYM}${STATE.fakeNotionWM ? "O" : "I"})`);
     }
     if (STATE.tagged.size > 0) modeBadges.push(`🏷 ${STATE.tagged.size}`);
     if (STATE.shaded.size > 0) modeBadges.push(`▬ ${STATE.shaded.size}`);
@@ -11344,6 +11587,7 @@
     "cycle_all",
     "cycle_tab",
     "cycle_frame",
+    "jump_urgent",
     "notion_tab",
     "notion_sub",
     "focus_tab",
@@ -11722,6 +11966,7 @@
     bindKey("i", ALTMOD, () => splitActiveFrame("v"), "split v");
     bindKey("x", MOD, () => destroyActiveFrame(), "remove");
     bindKey("x", ALTMOD, () => createRootFrame(), "create_frame");
+    bindNavKey("o", MOD, () => jumpToNextUrgent(), "jump_urgent");
     bindKey("j", MOD, () => queryShellCommand(), "shell");
     bindKey(
       "l",
@@ -11793,6 +12038,7 @@
     );
     bindNavKey(".", MOD, () => cycleWorkspace(1), "cycle_ws next");
     bindNavKey(",", MOD, () => cycleWorkspace(-1), "cycle_ws prev");
+    bindNavKey("i", MOD, () => jumpToNextUrgent(), "jump_urgent");
     bindNavKey(
       "delete",
       MOD,
@@ -12395,6 +12641,13 @@
         const step = resolveStepArg(arg);
         return step ? () => notionCycleVerticalSubLevel(step) : null;
       }
+    },
+    {
+      name: "jump_urgent",
+      defaultKeys: "META+I",
+      fakeNotionKeys: "META+O",
+      desc: "Jump to next urgent/demanding window (background activate, spawn, or title change)",
+      resolve: () => () => jumpToNextUrgent()
     },
     {
       name: "tag",
@@ -16847,6 +17100,9 @@ ${pct}${padLine}`;
                 raiseActive: ssSpawn.scratchpad.visible,
                 focusActive: ssSpawn.scratchpad.visible && ssSpawn.scratchpad.focused
               });
+              if (!ssSpawn.scratchpad.visible) {
+                markWindowUrgent(h, "spawn");
+              }
               return true;
             }
           } else {
@@ -16863,6 +17119,9 @@ ${pct}${padLine}`;
                   raiseActive: ssSpawn.activeWsIndex === targetWs.index,
                   focusActive: ssSpawn.activeWsIndex === targetWs.index
                 });
+                if (!getVisibleWorkspaceIndices(ssSpawn).has(targetWs.index)) {
+                  markWindowUrgent(h, "spawn");
+                }
                 return true;
               }
             }
@@ -16953,6 +17212,8 @@ ${pct}${padLine}`;
       }
     }
     const loc = findWindowLocation(h);
+    STATE.lastWindowCloseAt = nowMs();
+    clearWindowUrgent(h, true);
     detachWindowEverywhere(h);
     STATE.tagged.delete(h);
     STATE.parked.delete(h);
@@ -17049,6 +17310,22 @@ ${pct}${padLine}`;
       );
       if (isExplicitlyArmed) {
         pollAppForNewWindow(app);
+      } else if (nowMs() - STATE.lastWindowCloseAt > 650) {
+        try {
+          const mw = app.mainWindow();
+          const candidates = mw ? [mw] : app.windows() || [];
+          for (const w of candidates) {
+            const ch = findExistingRegisteredHash(w);
+            if (!ch) continue;
+            const loc = findWindowLocation(ch);
+            const isHidden = STATE.parked.has(ch) || loc && loc.type === "workspace" && !getVisibleWorkspaceIndices(loc.screenState).has(loc.workspace.index) || loc && loc.type === "scratchpad" && !loc.screenState.scratchpad.visible;
+            if (isHidden) {
+              markWindowUrgent(ch, "activate");
+              break;
+            }
+          }
+        } catch (e) {
+        }
       }
     });
     Event.on("windowDidClose", (win) => {
@@ -17075,6 +17352,8 @@ ${pct}${padLine}`;
         const h = Number(hStr);
         const meta = STATE.windows[h];
         if (meta && meta.pid === pid) {
+          STATE.lastWindowCloseAt = nowMs();
+          STATE.urgent.delete(h);
           detachWindowEverywhere(h);
           STATE.tagged.delete(h);
           STATE.parked.delete(h);
@@ -17202,6 +17481,9 @@ ${pct}${padLine}`;
         STATE.armedEmptyFrame && STATE.armedEmptyFrame.frameId === ctx.activeFrameId
       );
       if (STATE.parked.has(h)) {
+        if (nowMs() - STATE.lastWindowCloseAt > 650) {
+          markWindowUrgent(h, "activate");
+        }
         return;
       }
       if (isExplicitlyArmed) {
@@ -17273,6 +17555,9 @@ ${pct}${padLine}`;
     Event.on("screensDidChange", () => {
       if (STATE.wmPaused) return;
       applyLayout(currentScreen(), { forceResize: true, focusActive: false });
+    });
+    Timer.every(2, () => {
+      pollHiddenWindowTitles();
     });
   }
 

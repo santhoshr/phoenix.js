@@ -25,6 +25,8 @@ struct LiveHudFrame: Codable, Equatable {
     var activeTab: Int?
     var tabs: [String]?
     var taggedTabs: [Bool]?
+    var urgentTabs: [Bool]?
+    var urgent: Bool?
 }
 
 struct LiveHudWorkspace: Codable, Equatable {
@@ -33,10 +35,12 @@ struct LiveHudWorkspace: Codable, Equatable {
     var count: Int?
     var active: Bool?
     var visible: Bool?
+    var urgent: Bool?
 
     var safeCount: Int { count ?? 0 }
     var isActive: Bool { active ?? false }
     var isVisible: Bool { visible ?? false }
+    var isUrgent: Bool { urgent ?? false }
 }
 
 struct LiveHudSnapshot: Codable, Equatable {
@@ -90,14 +94,15 @@ struct LiveHudSnapshot: Codable, Equatable {
             : String(format: "g:%.1f|", resolvedGap)
         for f in resolvedFrames {
             s += String(
-                format: "%@:%.4f,%.4f,%.4f,%.4f,%d,%d;",
-                f.id, f.x, f.y, f.w, f.h, f.active ? 1 : 0, f.count
+                format: "%@:%.4f,%.4f,%.4f,%.4f,%d,%d,%d;",
+                f.id, f.x, f.y, f.w, f.h, f.active ? 1 : 0, f.count, (f.urgent ?? false) ? 1 : 0
             )
             if notion {
                 let at = f.activeTab ?? 0
                 let tabList = (f.tabs ?? []).joined(separator: "\u{1f}")
                 let tagBits = (f.taggedTabs ?? []).map { $0 ? "1" : "0" }.joined()
-                s += "at:\(at)|tabs:\(tabList)|tag:\(tagBits);"
+                let urgBits = (f.urgentTabs ?? []).map { $0 ? "1" : "0" }.joined()
+                s += "at:\(at)|tabs:\(tabList)|tag:\(tagBits)|urg:\(urgBits);"
             }
         }
         return s
@@ -108,7 +113,7 @@ struct LiveHudSnapshot: Codable, Equatable {
         let prefix = isNotionMode ? "mode:notion|" : ""
         var s = "\(prefix)m:\(minuteBucket)|t:\(resolvedTitle)|f:\((floating ?? false) ? 1 : 0)|p:\((paused ?? false) ? 1 : 0)|"
         for w in resolvedWorkspaces {
-            s += "\(w.index):\(w.isActive ? 1 : 0):\(w.isVisible ? 1 : 0):\(w.safeCount);"
+            s += "\(w.index):\(w.isActive ? 1 : 0):\(w.isVisible ? 1 : 0):\(w.isUrgent ? 1 : 0):\(w.safeCount);"
         }
         return s
     }
@@ -145,9 +150,12 @@ extension NSColor {
     static let hlwmInnerActive = NSColor.srgbHex(0x34, 0x5f, 0x0c, 0xaa)
     static let hlwmOuterNormal = NSColor.srgbHex(0x10, 0x10, 0x10, 0xcc)
     static let hlwmInnerNormal = NSColor.srgbHex(0x56, 0x56, 0x56, 0xaa)
+    static let hlwmOuterUrgent = NSColor.srgbHex(0x9a, 0x65, 0xb0, 0xee)
+    static let hlwmInnerUrgent = NSColor.srgbHex(0x78, 0x11, 0xa1, 0xdd)
 
     static let hlwmBarBg = NSColor.srgbHex(0x10, 0x10, 0x10, 0xff)
     static let hlwmTagActiveBg = NSColor.srgbHex(0x34, 0x5f, 0x0c, 0xff)
+    static let hlwmTagUrgentBg = NSColor.srgbHex(0xd6, 0x15, 0x6c, 0xff)
     static let hlwmTagVisibleBg = NSColor.srgbHex(0x9c, 0xa6, 0x68, 0xff)
     static let hlwmTagVisibleFg = NSColor.srgbHex(0x14, 0x14, 0x14, 0xff)
     static let hlwmTagOccupiedFg = NSColor.srgbHex(0xff, 0xff, 0xff, 0xff)
@@ -179,6 +187,10 @@ extension NSColor {
 
     static let notionBarBg = NSColor.srgbHex(0x1c, 0x1c, 0x22, 0xff)
     static let notionTagActiveBg = NSColor.srgbHex(0x66, 0x66, 0x99, 0xff)
+    static let notionTagUrgentBg = NSColor.srgbHex(0x90, 0x10, 0x10, 0xff)
+    static let notionUrgentTabSelBg = NSColor.srgbHex(0xb0, 0x30, 0x30, 0xff)
+    static let notionUrgentTabUnselBg = NSColor.srgbHex(0x90, 0x10, 0x10, 0xff)
+    static let notionUrgentTabBorder = NSColor.srgbHex(0xc0, 0x40, 0x40, 0xff)
     static let notionTagVisibleBg = NSColor.srgbHex(0x48, 0x48, 0x68, 0xff)
     static let notionTagVisibleFg = NSColor.srgbHex(0xe0, 0xe0, 0xf0, 0xff)
     static let notionTagEmptyFg = NSColor.srgbHex(0x7a, 0x7a, 0x8c, 0xff)

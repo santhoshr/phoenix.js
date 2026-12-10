@@ -22,6 +22,7 @@ public sealed class TopBarForm : Form
 
     private static readonly Color BarBg = Color.FromArgb(0xFF, 0x10, 0x10, 0x10);
     private static readonly SolidBrush HlwmActiveTagBrush = new(Color.FromArgb(0xFF, 0x34, 0x5F, 0x0C));
+    private static readonly SolidBrush HlwmUrgentTagBrush = new(Color.FromArgb(0xFF, 0xD6, 0x15, 0x6C));
     private static readonly SolidBrush HlwmVisibleTagBrush = new(Color.FromArgb(0xFF, 0x9C, 0xA6, 0x68));
     private static readonly Color VisibleTagFg = Color.FromArgb(0xFF, 0x14, 0x14, 0x14);
     private static readonly Color OccupiedTagFg = Color.FromArgb(0xFF, 0xFF, 0xFF, 0xFF);
@@ -33,6 +34,7 @@ public sealed class TopBarForm : Form
     // NotionWM look_newviolet top bar palette (used ONLY when mode == "notion")
     private static readonly Color NotionBarBg = Color.FromArgb(0xFF, 0x1C, 0x1C, 0x22);
     private static readonly SolidBrush NotionActiveTagBrush = new(Color.FromArgb(0xFF, 0x66, 0x66, 0x99));
+    private static readonly SolidBrush NotionUrgentTagBrush = new(Color.FromArgb(0xFF, 0x90, 0x10, 0x10));
     private static readonly SolidBrush NotionVisibleTagBrush = new(Color.FromArgb(0xFF, 0x48, 0x48, 0x68));
     private static readonly Color NotionVisibleTagFg = Color.FromArgb(0xFF, 0xE0, 0xE0, 0xF0);
     private static readonly Color NotionEmptyTagFg = Color.FromArgb(0xFF, 0x7A, 0x7A, 0x8C);
@@ -205,6 +207,7 @@ public sealed class TopBarForm : Form
 
         var barBg = isNotion ? NotionBarBg : BarBg;
         var activeBrush = isNotion ? NotionActiveTagBrush : HlwmActiveTagBrush;
+        var urgentBrush = isNotion ? NotionUrgentTagBrush : HlwmUrgentTagBrush;
         var visibleBrush = isNotion ? NotionVisibleTagBrush : HlwmVisibleTagBrush;
         var visibleTagFg = isNotion ? NotionVisibleTagFg : VisibleTagFg;
         var emptyTagFg = isNotion ? NotionEmptyTagFg : EmptyTagFg;
@@ -233,6 +236,11 @@ public sealed class TopBarForm : Form
                 if (w.Active)
                 {
                     g.FillRectangle(activeBrush, cursorX, 0, pillW, Height);
+                    DrawSegment(g, label, cursorX + padX, textW, OccupiedTagFg);
+                }
+                else if (w.Urgent)
+                {
+                    g.FillRectangle(urgentBrush, cursorX, 0, pillW, Height);
                     DrawSegment(g, label, cursorX + padX, textW, OccupiedTagFg);
                 }
                 else if (w.Visible)

@@ -10,6 +10,7 @@ import {
   unparkWindow,
 } from './layout';
 import { resolveRuleFloatRectForHash } from './rules';
+import { pruneStaleUrgentWindows } from './urgent';
 import {
   STATE,
   createFrameNode,
@@ -1151,4 +1152,101 @@ export function toggleFloatFocusedWindow(): void {
     renderPersistentHUD(scr);
     renderFrameTabBars(scr);
   }
+}
+
+/**
+ * Jumps to the next urgent/demanding window (`META+O` in fakeNotionWM, `META+I` in herbstluftwm).
+ * Clears the visited window from the queue so repeated presses visit each urgent window in turn.
+ */
+export function jumpToNextUrgent(): void {
+  pruneStaleUrgentWindows();
+  if (STATE.urgent.size === 0) {
+    notifyToast('No urgent / demanding windows', 1.1);
+    return;
+  }
+
+  const first = STATE.urgent.entries().next();
+  if (first.done || !first.value) return;
+  const [targetHash, entry] = first.value;
+  STATE.urgent.delete(targetHash);
+  const remaining = STATE.urgent.size;
+
+  const meta = STATE.windows[targetHash];
+  if (!meta || !meta.win) {
+    if (remaining > 0) jumpToNextUrgent();
+    return;
+  }
+
+  // Handle minimized windows if needed
+  const minIdx = STATE.minimized.findIndex((m) => m.hash === targetHash);
+  if (minIdx >= 0) {
+    STATE.minimized.splice(minIdx, 1);
+    try {
+      meta.win.unminimize();
+    } catch (e) {}
+  }
+
+  const loc = findWindowLocation(targetHash);
+  let targetScr = currentScreen();
+  if (loc && loc.type !== 'floating') {
+    targetScr =
+      Screen.all().find((s) => s.identifier() === loc.screenState.screenId) || targetScr;
+  } else if (meta.lastPlacement?.screenId) {
+    targetScr =
+      Screen.all().find((s) => s.identifier() === meta.lastPlacement!.screenId) || targetScr;
+  }
+  if (!targetScr) return;
+  const ss = getScreenState(targetScr);
+  if (!ss) return;
+
+  cancelPendingFocusAssert();
+  setEventGuard(260);
+
+  if (loc && loc.type === 'scratchpad') {
+    ss.scratchpad.visible = true;
+    ss.scratchpad.focused = true;
+    ss.scratchpad.activeFrameId = loc.frame.id;
+    loc.frame.activeTab = loc.tabIndex;
+    normalizeFrameTabsAndScroll(loc.frame);
+    recordWindowFocus(targetHash);
+    applyLayout(targetScr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+  } else if (loc && loc.type === 'workspace') {
+    ss.scratchpad.focused = false;
+    const matchingVm = ss.virtualMonitors.find(
+      (v) => v.visible && v.wsIndex === loc.workspace.index
+    );
+    if (matchingVm) {
+      ss.activeVirtualMonitorId = matchingVm.id;
+      ss.lastVirtualMonitorId = matchingVm.id;
+    } else {
+      ss.activeVirtualMonitorId = null;
+      if (ss.activeWsIndex !== loc.workspace.index) {
+        ss.prevWsIndex = ss.activeWsIndex;
+        ss.activeWsIndex = loc.workspace.index;
+      }
+    }
+    loc.workspace.activeFrameId = loc.frame.id;
+    loc.frame.activeTab = loc.tabIndex;
+    normalizeFrameTabsAndScroll(loc.frame);
+    recordWindowFocus(targetHash);
+    applyLayout(targetScr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+    if (loc.workspace.floating) {
+      focusWindowReliably(meta.win);
+    }
+  } else {
+    const lp = meta.lastPlacement;
+    if (lp && !lp.isScratchpad && ss.workspaces[lp.wsIndex]) {
+      ss.scratchpad.focused = false;
+      ss.activeVirtualMonitorId = null;
+      ss.activeWsIndex = lp.wsIndex;
+    }
+    unparkWindow(targetHash);
+    recordWindowFocus(targetHash);
+    applyLayout(targetScr, { forceResize: false, raiseAll: false, raiseActive: false, focusActive: false });
+    focusWindowReliably(meta.win);
+  }
+
+  const reasonTag = entry.reason === 'activate' ? 'Demand' : entry.reason === 'spawn' ? 'Spawn' : 'Title';
+  const moreTag = remaining > 0 ? ` (+${remaining} more)` : '';
+  notifyToast(`⚡ [${reasonTag}] ${getWindowShortName(targetHash).slice(0, 22)}${moreTag}`, 1.2);
 }

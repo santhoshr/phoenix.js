@@ -6,6 +6,7 @@ import {
   cycleFrameFocus,
   destroyActiveFrame,
   getActiveContextWindow,
+  jumpToNextUrgent,
   moveFocusedWindowToOrFromScratchpad,
   moveTabInActiveFrame,
   notionCycleHorizontalOrTopLevel,
@@ -185,6 +186,7 @@ export const NAV_ACTION_NAMES = new Set<string>([
   'cycle_all',
   'cycle_tab',
   'cycle_frame',
+  'jump_urgent',
   'notion_tab',
   'notion_sub',
   'focus_tab',
@@ -630,6 +632,7 @@ function registerNotionWMKeybindings(): void {
   bindKey('x', ALTMOD, () => createRootFrame(), 'create_frame');
 
   // Utilities
+  bindNavKey('o', MOD, () => jumpToNextUrgent(), 'jump_urgent');
   bindKey('j', MOD, () => queryShellCommand(), 'shell');
   bindKey(
     'l',
@@ -719,6 +722,7 @@ function registerHerbstluftWMKeybindings(): void {
   );
   bindNavKey('.', MOD, () => cycleWorkspace(1), 'cycle_ws next');
   bindNavKey(',', MOD, () => cycleWorkspace(-1), 'cycle_ws prev');
+  bindNavKey('i', MOD, () => jumpToNextUrgent(), 'jump_urgent');
   bindNavKey(
     'delete',
     MOD,
@@ -1365,6 +1369,13 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
       const step = resolveStepArg(arg);
       return step ? () => notionCycleVerticalSubLevel(step) : null;
     },
+  },
+  {
+    name: 'jump_urgent',
+    defaultKeys: 'META+I',
+    fakeNotionKeys: 'META+O',
+    desc: 'Jump to next urgent/demanding window (background activate, spawn, or title change)',
+    resolve: () => () => jumpToNextUrgent(),
   },
   {
     name: 'tag',
