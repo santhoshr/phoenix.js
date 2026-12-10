@@ -17,7 +17,8 @@ A manual tiling, tabbed, scratchpad, and Virtual Monitor window manager for macO
 9. [Window & Workspace Rules](#9-window--workspace-rules)
 10. [Persistence & Session Snapshots](#10-persistence--session-snapshots)
 11. [Customization & Remapping](#11-customization--remapping)
-12. [macOS Notes & Troubleshooting](#12-macos-notes--troubleshooting)
+12. [Live Desktop Background & Status Bar (`desktop_bg`)](#12-live-desktop-background--status-bar-desktop_bg)
+13. [macOS Notes & Troubleshooting](#13-macos-notes--troubleshooting)
 
 ---
 
@@ -424,7 +425,105 @@ Bind any specific window (e.g. `c-s-1`) or entire app class (`class f12`) to a d
 
 ---
 
-## 12. macOS Notes & Troubleshooting
+## 12. Live Desktop Background & Status Bar (`desktop_bg`)
+
+When `desktop_bg` is enabled, the host renders a live desktop backdrop behind all windows plus an `18px` status bar directly from `.phoenix.js` (`Phoenix.publishHud`) — with **zero WM policy in native code**:
+
+- **`herbstluftwm` mode (`META + F11`)**: `#5A8E3A` backdrop, `1px` outer + `5px` inner hollow frame rims (`focused_if_multiple`), and an `18px` `#101010` `panel.sh` **top** bar (workspace tags `#`/`+`/`:`/`.`, active title, `HH:MM, YYYY-MM-DD`).
+- **`fakeNotionWM` mode (`ALTMETA + F11`)**: `#1C1C22` `look_newviolet` backdrop, beveled per-frame segmented tab strips along the top of each tiled frame (`20px` reserved cleanly above clients), `#1C1C22` status bar moved to the **bottom** (`18px` auto-reserved), and floating `META+B` tab bars reserved for visible Scratchpad overlays.
+
+### Toggling & Persistence
+
+Run via Command Panel (`ALTMETA + /`) or bind with `kb`:
+
+```text
+desktop_bg on       # Enable live backdrop, tab strips, and status bar (auto-starts daemon on macOS)
+desktop_bg off      # Hide surfaces, clear desktopBg pref (stops daemon on macOS)
+desktop_bg toggle   # Toggle on/off
+```
+
+`desktopBg` is stored in `hlwm_user_prefs_v1` (defaults to `on` on Linux, `off` on Windows and macOS until enabled).
+
+---
+
+### Linux (`phoenix-river` on River 0.4+ / 0.5+)
+
+The live background (`zwlr_layer_shell_v1` `Layer::Background`) and `18px` status bar (`Layer::Top`) are built directly into `phoenix-river` (Rust).
+
+**Requirements:** Rust toolchain (`cargo`), `river` (0.4+/0.5+), and Node.js (`npm run build`).
+
+```sh
+# 1. Build .phoenix.js + release phoenix-river and launch River (nested or native TTY)
+./run_river.sh --build
+
+# Optional: apply fractional/integer HiDPI scale (e.g. 1.25, 1.5, 2)
+./run_river.sh --scale 1.5
+```
+
+Manual build & run:
+
+```sh
+npm run build
+cargo build --manifest-path linux/Cargo.toml --release
+cargo test --manifest-path linux/Cargo.toml
+river -c "./linux/target/release/phoenix-river --config $(pwd)/.phoenix.js --debug"
+```
+
+Note: `run_river.sh` automatically checks timestamps and rebuilds `.phoenix.js` or `phoenix-river` whenever files under `src/` or `linux/` change.
+
+---
+
+### Windows (`phoenix-win`)
+
+The live background (`DesktopBgForm`, click-through `HWND_BOTTOM`) and `18px` status bar (`TopBarForm`, `TopMost`) are built directly into `phoenix-win.exe` (C# / .NET 10 WinForms, zero disk writes).
+
+**Requirements:** .NET 10 SDK (x64 Windows) and Node.js.
+
+```powershell
+# 1. Build shared .phoenix.js
+npm run build
+
+# 2. Build (or publish) phoenix-win
+dotnet build win\PhoenixWin.csproj
+dotnet test win\tests\PhoenixWin.Tests
+# Standalone single-file exe (requires .NET 10 Desktop Runtime):
+dotnet publish win\PhoenixWin.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true
+
+# 3. Launch (loads %USERPROFILE%\.phoenix.js or local .phoenix.js)
+.\win\bin\Debug\net10.0-windows\phoenix-win.exe
+```
+
+Once running, press `ALTMETA + /` and run `desktop_bg on`.
+
+---
+
+### macOS (`phoenix-hlwm-bg` Companion Daemon for `Phoenix.app`)
+
+On macOS, a standalone ~350-line Swift/AppKit helper (`mac/phoenix-hlwm-bg`) renders the desktop backdrop (`NSWindow` at `kCGDesktopWindowLevel + 1`, stationary across Spaces) and optional `18pt` status bar over a zero-disk-write Unix domain socket (`/tmp/phoenix-hlwm-hud.sock`) without modifying stock `Phoenix.app`.
+
+**Requirements:** Xcode Command Line Tools (`swiftc`), [Phoenix](https://kasper.github.io/phoenix/), and `.phoenix.js` built/linked (`~/.phoenix.js`).
+
+```sh
+# 1. Build shared .phoenix.js
+npm run build
+
+# 2. Build and install phoenix-hlwm-bg into ~/.local/bin/
+./mac/build.sh --install
+```
+
+**Running:**
+- **Automatic (recommended):** With `phoenix-hlwm-bg` installed in `~/.local/bin` (or on `$PATH`), press `ALTMETA + /` inside Phoenix and run `desktop_bg on`. `Phoenix.app` automatically starts `phoenix-hlwm-bg`, pushes updates over `/tmp/phoenix-hlwm-hud.sock`, and stops it on `desktop_bg off` (the daemon also auto-exits when `Phoenix.app` quits).
+- **Manual / background bar off (to avoid overlapping the macOS menu bar):**
+
+```sh
+./mac/build/phoenix-hlwm-bg --no-bar
+```
+
+Flags: `--bar` (default, `18pt` bar; auto-hides for fullscreen apps and moves to bottom in `fakeNotionWM`), `--no-bar` (background frames/tab strips only), `--no-phoenix-watch`.
+
+---
+
+## 13. macOS Notes & Troubleshooting
 
 - **Accessibility permissions**: After updating Phoenix or macOS, toggle Phoenix off and back on in *System Settings → Privacy & Security → Accessibility* if windows stop moving or focusing.
 - **Startup latency**: Run `debug` in `ALTMETA + /` and press `Enter` to copy the startup timing breakdown. JS initialization takes ~`20ms`; multi-second reload delays on macOS are typically caused by Phoenix's native `PHAXObserver` waiting on unresponsive or App-Nap background processes.

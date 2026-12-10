@@ -789,9 +789,7 @@ export function toggleFakeNotionWMMode(forceState?: boolean): void {
         f.layout = 'max';
       }
     }
-    if (!STATE.desktopBg) {
-      CONFIG.SHOW_FRAME_TAB_BARS = true;
-    }
+    CONFIG.SHOW_FRAME_TAB_BARS = !STATE.desktopBg;
   }
 
   saveUserPrefs();
@@ -1637,15 +1635,18 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
       if (a !== 'toggle' && a !== 'on' && a !== 'off' && a !== '') return null;
       return () => {
         STATE.desktopBg = a === 'on' ? true : a === 'off' ? false : !STATE.desktopBg;
+        if (STATE.fakeNotionWM) {
+          CONFIG.SHOW_FRAME_TAB_BARS = !STATE.desktopBg;
+        }
         saveUserPrefs();
         syncMacDesktopBgDaemon(STATE.desktopBg);
-        if (STATE.fakeNotionWM) {
-          const scr = currentScreen();
-          if (scr) {
-            applyLayout(scr, { forceResize: true, raiseAll: false, raiseActive: true, focusActive: false });
-          }
+        const scr = currentScreen();
+        if (STATE.fakeNotionWM && scr) {
+          applyLayout(scr, { forceResize: true, raiseAll: false, raiseActive: true, focusActive: false });
+        } else {
+          renderPersistentHUD(scr);
+          renderFrameTabBars(scr);
         }
-        renderPersistentHUD();
         notifyToast(`Desktop BG: ${STATE.desktopBg ? 'ON' : 'OFF'}`, 1.0);
       };
     },

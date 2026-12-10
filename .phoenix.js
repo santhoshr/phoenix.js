@@ -6875,7 +6875,7 @@
       height: Math.max(140, Math.round(bounds.height - gap * 2))
     };
   }
-  function layoutZoomedContainer(root, activeFrameId, bounds, scr, shouldFocus, bringLayerToFront, opts) {
+  function layoutZoomedContainer(root, activeFrameId, bounds, scr, shouldFocus, bringLayerToFront, opts, isScratchpad) {
     const activeFrame = findFrameById(root, activeFrameId);
     if (!activeFrame) return false;
     normalizeFrameTabsAndScroll(activeFrame);
@@ -6890,7 +6890,13 @@
         parkWindow(h, scr);
       }
     }
-    const zoomRect = computeZoomRect(bounds);
+    const rawZoomRect = computeZoomRect(bounds);
+    const zoomRect = !isScratchpad && STATE.fakeNotionWM && STATE.desktopBg && rawZoomRect.height > NOTION_TAB_STRIP_HEIGHT + 40 ? {
+      x: rawZoomRect.x,
+      y: rawZoomRect.y + NOTION_TAB_STRIP_HEIGHT,
+      width: rawZoomRect.width,
+      height: rawZoomRect.height - NOTION_TAB_STRIP_HEIGHT
+    } : rawZoomRect;
     const targetRect = STATE.shaded.has(activeHash) ? {
       x: zoomRect.x,
       y: zoomRect.y,
@@ -7152,7 +7158,8 @@
           scr,
           Boolean(opts.focusActive) && spFocused,
           bringSpToFront,
-          opts
+          opts,
+          true
         );
         if (!spZoomHandled) {
           if (sp.zoomed) sp.zoomed = false;
@@ -7571,17 +7578,16 @@
       if (!ws) return;
       const svf = scr.flippedVisibleFrame();
       if (!svf || svf.width <= 0 || svf.height <= 0) return;
-      const bounds = getEffectivePhysicalBounds(ss, svf);
-      if (!bounds || bounds.width <= 0 || bounds.height <= 0) return;
+      const physBounds = getEffectivePhysicalBounds(ss, svf);
+      if (!physBounds || physBounds.width <= 0 || physBounds.height <= 0) return;
       const gap = Math.max(0, Number(CONFIG.GAP) || 0);
       const isNotion = Boolean(STATE.fakeNotionWM);
-      const rects = computeFrameRects(ws.root, bounds, gap);
-      const leafFrames = getLeafFrames(ws.root);
+      const focusedVm = getFocusedVirtualMonitor(ss);
+      const sp = ss.scratchpad;
+      const spFocused = Boolean(sp.visible && sp.focused);
       let activeTitle = "";
-      const frames = leafFrames.map((f) => {
-        const base = rects[f.id] || bounds;
-        const isFocused = f.id === ws.activeFrameId;
-        const r = isFocused ? getEffectiveFrameRect(f, base, bounds, gap) : base;
+      const frames = [];
+      const appendFrameEntry = (f, r, isFocused) => {
         const activeHash = f.tabs[f.activeTab];
         const title = activeHash ? getWindowShortName(activeHash) : "";
         if (isFocused && title) activeTitle = title;
@@ -7597,14 +7603,48 @@
           title
         };
         if (isNotion) {
-          return {
+          frames.push({
             ...baseFrame,
             activeTab: Math.max(0, Math.min(f.activeTab, Math.max(0, f.tabs.length - 1))),
             tabs: f.tabs.map((h) => getWindowShortName(h) || "Window")
-          };
+          });
+        } else {
+          frames.push(baseFrame);
         }
-        return baseFrame;
-      });
+      };
+      const collectContainerFrames = (cWs, cBounds, isContainerFocused) => {
+        if (!cWs || cWs.floating || cBounds.width <= 0 || cBounds.height <= 0) return;
+        if (cWs.zoomed) {
+          const zf = findFrameById(cWs.root, cWs.activeFrameId);
+          if (zf && zf.tabs.length > 0) {
+            appendFrameEntry(zf, computeZoomRect(cBounds), isContainerFocused);
+            return;
+          }
+        }
+        const rects = computeFrameRects(cWs.root, cBounds, gap);
+        for (const f of getLeafFrames(cWs.root)) {
+          const base = rects[f.id] || cBounds;
+          const isFocused = isContainerFocused && f.id === cWs.activeFrameId;
+          const r = isFocused ? getEffectiveFrameRect(f, base, cBounds, gap) : base;
+          appendFrameEntry(f, r, isFocused);
+        }
+      };
+      const physWs = ss.workspaces[ss.activeWsIndex];
+      collectContainerFrames(physWs, physBounds, !focusedVm && !spFocused);
+      for (const vm of ss.virtualMonitors) {
+        if (!isVirtualMonitorActiveForCurrentWs(vm, ss)) continue;
+        const vmWs = ss.workspaces[vm.wsIndex];
+        const isVmFocused = Boolean(focusedVm && focusedVm.id === vm.id && !spFocused);
+        collectContainerFrames(vmWs, getEffectiveVmBounds(ss, vm, svf), isVmFocused);
+      }
+      if (spFocused) {
+        const spFrame = findFrameById(sp.root, sp.activeFrameId) || getLeafFrames(sp.root)[0];
+        const spHash = spFrame ? spFrame.tabs[spFrame.activeTab] : void 0;
+        if (spHash) {
+          const spTitle = getWindowShortName(spHash);
+          if (spTitle) activeTitle = spTitle;
+        }
+      }
       const visibleWsIndices = /* @__PURE__ */ new Set();
       for (const vm of ss.virtualMonitors) {
         if (isVirtualMonitorActiveForCurrentWs(vm, ss)) {
@@ -11644,9 +11684,7 @@
           f.layout = "max";
         }
       }
-      if (!STATE.desktopBg) {
-        CONFIG.SHOW_FRAME_TAB_BARS = true;
-      }
+      CONFIG.SHOW_FRAME_TAB_BARS = !STATE.desktopBg;
     }
     saveUserPrefs();
     registerModeKeybindings();
@@ -12460,15 +12498,18 @@
         if (a !== "toggle" && a !== "on" && a !== "off" && a !== "") return null;
         return () => {
           STATE.desktopBg = a === "on" ? true : a === "off" ? false : !STATE.desktopBg;
+          if (STATE.fakeNotionWM) {
+            CONFIG.SHOW_FRAME_TAB_BARS = !STATE.desktopBg;
+          }
           saveUserPrefs();
           syncMacDesktopBgDaemon(STATE.desktopBg);
-          if (STATE.fakeNotionWM) {
-            const scr = currentScreen();
-            if (scr) {
-              applyLayout(scr, { forceResize: true, raiseAll: false, raiseActive: true, focusActive: false });
-            }
+          const scr = currentScreen();
+          if (STATE.fakeNotionWM && scr) {
+            applyLayout(scr, { forceResize: true, raiseAll: false, raiseActive: true, focusActive: false });
+          } else {
+            renderPersistentHUD(scr);
+            renderFrameTabBars(scr);
           }
-          renderPersistentHUD();
           notifyToast(`Desktop BG: ${STATE.desktopBg ? "ON" : "OFF"}`, 1);
         };
       }

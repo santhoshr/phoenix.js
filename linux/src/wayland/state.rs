@@ -1138,7 +1138,7 @@ impl RiverAppState {
         let snap_ref = parsed.filter(|s| s.screen.is_empty() || s.screen == connector_name);
 
         let Some((w, h, bytes)) = self
-            .top_bar_renderer
+            .bar_renderer
             .render_bg_frames_argb8888(lw, lh, render_scale, snap_ref)
         else {
             return;

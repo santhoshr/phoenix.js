@@ -69,15 +69,27 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# 1. Ensure .phoenix.js exists (or rebuild on --build)
+# 1. Ensure .phoenix.js exists and is newer than src/ (or rebuild on --build)
+NEEDS_JS_BUILD=0
 if [[ "$FORCE_BUILD" -eq 1 || ! -f "$CONFIG_PATH" ]]; then
+  NEEDS_JS_BUILD=1
+elif [[ "$CONFIG_PATH" == "$ROOT_DIR/.phoenix.js" ]] && [[ -n "$(find "$ROOT_DIR/src" -type f -newer "$CONFIG_PATH" -print -quit)" ]]; then
+  NEEDS_JS_BUILD=1
+fi
+if [[ "$NEEDS_JS_BUILD" -eq 1 ]]; then
   echo "[run_river] Building .phoenix.js..."
   (cd "$ROOT_DIR" && npm run build)
 fi
 
-# 2. Build phoenix-river binary (release by default for low latency)
+# 2. Build phoenix-river binary (release by default for low latency, auto-rebuilding if Rust sources changed)
 BIN_PATH="$ROOT_DIR/linux/target/$BUILD_PROFILE/phoenix-river"
+NEEDS_RUST_BUILD=0
 if [[ "$FORCE_BUILD" -eq 1 || ! -x "$BIN_PATH" ]]; then
+  NEEDS_RUST_BUILD=1
+elif [[ "$ROOT_DIR/linux/Cargo.toml" -nt "$BIN_PATH" ]] || [[ -n "$(find "$ROOT_DIR/linux/src" "$ROOT_DIR/linux/protocols" -type f -newer "$BIN_PATH" -print -quit)" ]]; then
+  NEEDS_RUST_BUILD=1
+fi
+if [[ "$NEEDS_RUST_BUILD" -eq 1 ]]; then
   echo "[run_river] Building phoenix-river ($BUILD_PROFILE)..."
   if [[ "$BUILD_PROFILE" == "release" ]]; then
     cargo build --manifest-path "$ROOT_DIR/linux/Cargo.toml" --release

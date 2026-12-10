@@ -497,7 +497,8 @@ function layoutZoomedContainer(
   scr: Screen,
   shouldFocus: boolean,
   bringLayerToFront: boolean,
-  opts: ApplyLayoutOptions
+  opts: ApplyLayoutOptions,
+  isScratchpad?: boolean
 ): boolean {
   const activeFrame = findFrameById(root, activeFrameId);
   if (!activeFrame) return false;
@@ -517,7 +518,16 @@ function layoutZoomedContainer(
     }
   }
 
-  const zoomRect = computeZoomRect(bounds);
+  const rawZoomRect = computeZoomRect(bounds);
+  const zoomRect: Rectangle =
+    !isScratchpad && STATE.fakeNotionWM && STATE.desktopBg && rawZoomRect.height > NOTION_TAB_STRIP_HEIGHT + 40
+      ? {
+          x: rawZoomRect.x,
+          y: rawZoomRect.y + NOTION_TAB_STRIP_HEIGHT,
+          width: rawZoomRect.width,
+          height: rawZoomRect.height - NOTION_TAB_STRIP_HEIGHT,
+        }
+      : rawZoomRect;
   const targetRect: Rectangle = STATE.shaded.has(activeHash)
     ? {
         x: zoomRect.x,
@@ -844,7 +854,8 @@ export function applyLayout(screen?: Screen, options?: ApplyLayoutOptions): void
           scr,
           Boolean(opts.focusActive) && spFocused,
           bringSpToFront,
-          opts
+          opts,
+          true
         );
       if (!spZoomHandled) {
         if (sp.zoomed) sp.zoomed = false;
