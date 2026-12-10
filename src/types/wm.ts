@@ -497,6 +497,7 @@ export interface WMState {
   ignoreEventsUntil: number;
   lastWindowCloseAt: number;
   urgent: Map<number, UrgentEntry>;
+  demandAutoJump: Set<UrgentReason>;
   restoreProgress: RestoreProgressState | null;
   windowKeybinds: WindowKeybind[];
   windowRules: WindowRule[];

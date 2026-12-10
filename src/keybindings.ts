@@ -122,6 +122,7 @@ import {
 } from './state';
 import { getLeafFrames, normalizeFrameTabsAndScroll } from './tree';
 import { saveUserPrefs } from './userPrefs';
+import type { UrgentReason } from './types/wm';
 import {
   applyVmLayoutPreset,
   canonicalKeySpec,
@@ -1659,6 +1660,89 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
       STATE.hudVisible = !STATE.hudVisible;
       saveUserPrefs();
       renderPersistentHUD();
+    },
+  },
+  {
+    name: 'demand_auto_jump',
+    options: '<none|all|activate|spawn|title|+flag|-flag>',
+    defaultKeys: 'none',
+    desc: 'Auto-jump immediately to demanding windows for selected trigger flags (default: none)',
+    resolve: (arg) => {
+      const raw = (arg || '').trim().toLowerCase();
+      if (!raw) {
+        return () => {
+          const active = Array.from(STATE.demandAutoJump);
+          notifyToast(
+            `Demand Auto Jump: ${active.length > 0 ? active.join(', ') : 'none'}`,
+            1.4
+          );
+        };
+      }
+      const tokens = raw.split(/[\s,]+/).filter(Boolean);
+      if (tokens.length === 0) return null;
+      const validReasons: UrgentReason[] = ['activate', 'spawn', 'title'];
+      const isReason = (s: string): s is UrgentReason =>
+        s === 'activate' || s === 'spawn' || s === 'title';
+
+      const hasDelta = tokens.some((t) => t.startsWith('+') || t.startsWith('-'));
+      if (!hasDelta) {
+        if (tokens.length === 1 && (tokens[0] === 'none' || tokens[0] === 'off')) {
+          return () => {
+            STATE.demandAutoJump.clear();
+            saveUserPrefs();
+            notifyToast('Demand Auto Jump: none', 1.2);
+          };
+        }
+        const parsed = new Set<UrgentReason>();
+        for (const t of tokens) {
+          if (t === 'all') {
+            for (const r of validReasons) parsed.add(r);
+          } else if (isReason(t)) {
+            parsed.add(t);
+          } else {
+            return null;
+          }
+        }
+        return () => {
+          STATE.demandAutoJump = new Set(parsed);
+          saveUserPrefs();
+          const active = Array.from(STATE.demandAutoJump);
+          notifyToast(
+            `Demand Auto Jump: ${active.length > 0 ? active.join(', ') : 'none'}`,
+            1.3
+          );
+        };
+      }
+
+      // Incremental +flag / -flag updates
+      for (const t of tokens) {
+        const body = t.startsWith('+') || t.startsWith('-') ? t.slice(1) : t;
+        if (body !== 'all' && !isReason(body)) return null;
+      }
+      return () => {
+        const next = new Set<UrgentReason>(STATE.demandAutoJump);
+        for (const t of tokens) {
+          if (t.startsWith('-')) {
+            const body = t.slice(1);
+            if (body === 'all') next.clear();
+            else if (isReason(body)) next.delete(body);
+          } else {
+            const body = t.startsWith('+') ? t.slice(1) : t;
+            if (body === 'all') {
+              for (const r of validReasons) next.add(r);
+            } else if (isReason(body)) {
+              next.add(body);
+            }
+          }
+        }
+        STATE.demandAutoJump = next;
+        saveUserPrefs();
+        const active = Array.from(STATE.demandAutoJump);
+        notifyToast(
+          `Demand Auto Jump: ${active.length > 0 ? active.join(', ') : 'none'}`,
+          1.3
+        );
+      };
     },
   },
   {

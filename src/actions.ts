@@ -10,7 +10,7 @@ import {
   unparkWindow,
 } from './layout';
 import { resolveRuleFloatRectForHash } from './rules';
-import { pruneStaleUrgentWindows } from './urgent';
+import { pruneStaleUrgentWindows, registerUrgentAutoJumpHandler } from './urgent';
 import {
   STATE,
   createFrameNode,
@@ -53,6 +53,7 @@ import type {
   SplitDirection,
   SplitNode,
   TreeContext,
+  UrgentReason,
   WindowLocationScratchpad,
   WindowLocationWorkspace,
 } from './types/wm';
@@ -1154,26 +1155,16 @@ export function toggleFloatFocusedWindow(): void {
   }
 }
 
-/**
- * Jumps to the next urgent/demanding window (`META+O` in fakeNotionWM, `META+I` in herbstluftwm).
- * Clears the visited window from the queue so repeated presses visit each urgent window in turn.
- */
-export function jumpToNextUrgent(): void {
-  pruneStaleUrgentWindows();
-  if (STATE.urgent.size === 0) {
-    notifyToast('No urgent / demanding windows', 1.1);
-    return;
-  }
-
-  const first = STATE.urgent.entries().next();
-  if (first.done || !first.value) return;
-  const [targetHash, entry] = first.value;
+function jumpToUrgentWindow(
+  targetHash: number,
+  reason: UrgentReason,
+  remaining: number,
+  isAutoJump: boolean
+): void {
   STATE.urgent.delete(targetHash);
-  const remaining = STATE.urgent.size;
-
   const meta = STATE.windows[targetHash];
   if (!meta || !meta.win) {
-    if (remaining > 0) jumpToNextUrgent();
+    if (!isAutoJump && remaining > 0) jumpToNextUrgent();
     return;
   }
 
@@ -1246,7 +1237,32 @@ export function jumpToNextUrgent(): void {
     focusWindowReliably(meta.win);
   }
 
-  const reasonTag = entry.reason === 'activate' ? 'Demand' : entry.reason === 'spawn' ? 'Spawn' : 'Title';
-  const moreTag = remaining > 0 ? ` (+${remaining} more)` : '';
-  notifyToast(`⚡ [${reasonTag}] ${getWindowShortName(targetHash).slice(0, 22)}${moreTag}`, 1.2);
+  if (!(isAutoJump && reason === 'activate')) {
+    const reasonTag = reason === 'activate' ? 'Demand' : reason === 'spawn' ? 'Spawn' : 'Title';
+    const prefix = isAutoJump ? '⚡ Auto' : '⚡';
+    const moreTag = remaining > 0 ? ` (+${remaining} more)` : '';
+    notifyToast(`${prefix} [${reasonTag}] ${getWindowShortName(targetHash).slice(0, 22)}${moreTag}`, 1.2);
+  }
+}
+
+registerUrgentAutoJumpHandler((hash, reason) => {
+  jumpToUrgentWindow(hash, reason, STATE.urgent.size, true);
+});
+
+/**
+ * Jumps to the next urgent/demanding window (`META+O` in fakeNotionWM, `META+I` in herbstluftwm).
+ * Clears the visited window from the queue so repeated presses visit each urgent window in turn.
+ */
+export function jumpToNextUrgent(): void {
+  pruneStaleUrgentWindows();
+  if (STATE.urgent.size === 0) {
+    notifyToast('No urgent / demanding windows', 1.1);
+    return;
+  }
+
+  const first = STATE.urgent.entries().next();
+  if (first.done || !first.value) return;
+  const [targetHash, entry] = first.value;
+  STATE.urgent.delete(targetHash);
+  jumpToUrgentWindow(targetHash, entry.reason, STATE.urgent.size, false);
 }

@@ -282,6 +282,7 @@ Runs any action in `KEYBIND_ACTIONS` or built-in command, with Tab completion an
 - `pad <all|v h|t v b|t r b l|edge [+/-]px|focus|clear>` — set per-monitor edge padding (auto-saved per physical screen in `physicalPads`; sets `vm.pad` when focused on a VM).
 - `spawn <command>` — execute shell command asynchronously (`sh -c` / `cmd.exe /c`).
 - `desktop_bg <toggle|on|off>` — toggle live desktop background & status bar (Section 12).
+- `demand_auto_jump <none|all|activate|spawn|title|+flag|-flag>` — auto-jump immediately to demanding windows matching selected flags (default `none`, auto-saved; supports multiple flags e.g. `demand_auto_jump activate spawn` or `+title`).
 - `wm_mode <hlwm|fakenotion>` — switch WM mode.
 - `kb` / `keybind` and `ukb` / `unkeybind` — manage key overrides (Section 11).
 - `meta` — remap `META` / `ALTMETA` (Section 11).

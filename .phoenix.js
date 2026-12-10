@@ -432,6 +432,7 @@
     ignoreEventsUntil: 0,
     lastWindowCloseAt: 0,
     urgent: /* @__PURE__ */ new Map(),
+    demandAutoJump: /* @__PURE__ */ new Set(),
     restoreProgress: null,
     windowKeybinds: [],
     windowRules: [],
@@ -1306,6 +1307,10 @@
 
   // src/urgent.ts
   var lastUrgentToastAt = 0;
+  var urgentAutoJumpHandler = null;
+  function registerUrgentAutoJumpHandler(handler) {
+    urgentAutoJumpHandler = handler;
+  }
   function isWindowCurrentlyFocusedInView(winHash) {
     const h = Number(winHash);
     const meta = STATE.windows[h];
@@ -1372,6 +1377,11 @@
     const meta = STATE.windows[h];
     if (!meta || !meta.win) return false;
     if (isWindowCurrentlyFocusedInView(h)) return false;
+    if (STATE.demandAutoJump.has(reason) && urgentAutoJumpHandler) {
+      STATE.urgent.delete(h);
+      urgentAutoJumpHandler(h, reason);
+      return true;
+    }
     const isNew = !STATE.urgent.has(h);
     const t = nowMs();
     STATE.urgent.set(h, { hash: h, reason, at: t });
@@ -1379,11 +1389,11 @@
     const scr = (loc && loc.type !== "floating" ? Screen.all().find((s) => s.identifier() === loc.screenState.screenId) : null) || void 0;
     renderPersistentHUD(scr);
     renderFrameTabBars(scr);
-    if (isNew && !options?.silent && t - lastUrgentToastAt > 400) {
+    if (isNew && reason !== "activate" && !options?.silent && t - lastUrgentToastAt > 400) {
       lastUrgentToastAt = t;
       const locLabel = loc && loc.type === "workspace" ? loc.workspace.name : loc && loc.type === "scratchpad" ? "Scratchpad" : "Float";
       const keyHint = STATE.fakeNotionWM ? "META+O" : "META+I";
-      const reasonTag = reason === "activate" ? "Demand" : reason === "spawn" ? "Spawn" : "Title";
+      const reasonTag = reason === "spawn" ? "Spawn" : "Title";
       notifyToast(`! [${reasonTag}] ${getWindowShortName(h).slice(0, 22)} (${locLabel}) · ${keyHint}`, 1.3);
     }
     return isNew;
@@ -1588,6 +1598,7 @@
       })),
       hudVisible: STATE.hudVisible,
       desktopBg: STATE.desktopBg,
+      demandAutoJump: Array.from(STATE.demandAutoJump),
       physicalPads: { ...STATE.savedPhysicalPads },
       showFrameTabBars: CONFIG.SHOW_FRAME_TAB_BARS,
       gap: CONFIG.GAP,
@@ -1621,6 +1632,15 @@
       }
       if (typeof stored.desktopBg === "boolean") {
         STATE.desktopBg = stored.desktopBg;
+      }
+      if (Array.isArray(stored.demandAutoJump)) {
+        const nextFlags = /* @__PURE__ */ new Set();
+        for (const f of stored.demandAutoJump) {
+          if (f === "activate" || f === "spawn" || f === "title") {
+            nextFlags.add(f);
+          }
+        }
+        STATE.demandAutoJump = nextFlags;
       }
       if (stored.physicalPads && typeof stored.physicalPads === "object") {
         const pads = {};
@@ -1662,6 +1682,7 @@
     STATE.commandHistory = [];
     STATE.hudVisible = true;
     STATE.desktopBg = isLinux();
+    STATE.demandAutoJump = /* @__PURE__ */ new Set();
     STATE.savedPhysicalPads = {};
     STATE.fakeNotionWM = false;
     CONFIG.SHOW_FRAME_TAB_BARS = false;
@@ -3351,20 +3372,11 @@
       renderFrameTabBars(scr);
     }
   }
-  function jumpToNextUrgent() {
-    pruneStaleUrgentWindows();
-    if (STATE.urgent.size === 0) {
-      notifyToast("No urgent / demanding windows", 1.1);
-      return;
-    }
-    const first = STATE.urgent.entries().next();
-    if (first.done || !first.value) return;
-    const [targetHash, entry] = first.value;
+  function jumpToUrgentWindow(targetHash, reason, remaining, isAutoJump) {
     STATE.urgent.delete(targetHash);
-    const remaining = STATE.urgent.size;
     const meta = STATE.windows[targetHash];
     if (!meta || !meta.win) {
-      if (remaining > 0) jumpToNextUrgent();
+      if (!isAutoJump && remaining > 0) jumpToNextUrgent();
       return;
     }
     const minIdx = STATE.minimized.findIndex((m) => m.hash === targetHash);
@@ -3430,9 +3442,27 @@
       applyLayout(targetScr, { forceResize: false, raiseAll: false, raiseActive: false, focusActive: false });
       focusWindowReliably(meta.win);
     }
-    const reasonTag = entry.reason === "activate" ? "Demand" : entry.reason === "spawn" ? "Spawn" : "Title";
-    const moreTag = remaining > 0 ? ` (+${remaining} more)` : "";
-    notifyToast(`⚡ [${reasonTag}] ${getWindowShortName(targetHash).slice(0, 22)}${moreTag}`, 1.2);
+    if (!(isAutoJump && reason === "activate")) {
+      const reasonTag = reason === "activate" ? "Demand" : reason === "spawn" ? "Spawn" : "Title";
+      const prefix = isAutoJump ? "⚡ Auto" : "⚡";
+      const moreTag = remaining > 0 ? ` (+${remaining} more)` : "";
+      notifyToast(`${prefix} [${reasonTag}] ${getWindowShortName(targetHash).slice(0, 22)}${moreTag}`, 1.2);
+    }
+  }
+  registerUrgentAutoJumpHandler((hash, reason) => {
+    jumpToUrgentWindow(hash, reason, STATE.urgent.size, true);
+  });
+  function jumpToNextUrgent() {
+    pruneStaleUrgentWindows();
+    if (STATE.urgent.size === 0) {
+      notifyToast("No urgent / demanding windows", 1.1);
+      return;
+    }
+    const first = STATE.urgent.entries().next();
+    if (first.done || !first.value) return;
+    const [targetHash, entry] = first.value;
+    STATE.urgent.delete(targetHash);
+    jumpToUrgentWindow(targetHash, entry.reason, STATE.urgent.size, false);
   }
 
   // src/virtualMonitors.ts
@@ -12930,6 +12960,85 @@
       }
     },
     {
+      name: "demand_auto_jump",
+      options: "<none|all|activate|spawn|title|+flag|-flag>",
+      defaultKeys: "none",
+      desc: "Auto-jump immediately to demanding windows for selected trigger flags (default: none)",
+      resolve: (arg) => {
+        const raw = (arg || "").trim().toLowerCase();
+        if (!raw) {
+          return () => {
+            const active = Array.from(STATE.demandAutoJump);
+            notifyToast(
+              `Demand Auto Jump: ${active.length > 0 ? active.join(", ") : "none"}`,
+              1.4
+            );
+          };
+        }
+        const tokens = raw.split(/[\s,]+/).filter(Boolean);
+        if (tokens.length === 0) return null;
+        const validReasons = ["activate", "spawn", "title"];
+        const isReason = (s) => s === "activate" || s === "spawn" || s === "title";
+        const hasDelta = tokens.some((t) => t.startsWith("+") || t.startsWith("-"));
+        if (!hasDelta) {
+          if (tokens.length === 1 && (tokens[0] === "none" || tokens[0] === "off")) {
+            return () => {
+              STATE.demandAutoJump.clear();
+              saveUserPrefs();
+              notifyToast("Demand Auto Jump: none", 1.2);
+            };
+          }
+          const parsed = /* @__PURE__ */ new Set();
+          for (const t of tokens) {
+            if (t === "all") {
+              for (const r of validReasons) parsed.add(r);
+            } else if (isReason(t)) {
+              parsed.add(t);
+            } else {
+              return null;
+            }
+          }
+          return () => {
+            STATE.demandAutoJump = new Set(parsed);
+            saveUserPrefs();
+            const active = Array.from(STATE.demandAutoJump);
+            notifyToast(
+              `Demand Auto Jump: ${active.length > 0 ? active.join(", ") : "none"}`,
+              1.3
+            );
+          };
+        }
+        for (const t of tokens) {
+          const body = t.startsWith("+") || t.startsWith("-") ? t.slice(1) : t;
+          if (body !== "all" && !isReason(body)) return null;
+        }
+        return () => {
+          const next = new Set(STATE.demandAutoJump);
+          for (const t of tokens) {
+            if (t.startsWith("-")) {
+              const body = t.slice(1);
+              if (body === "all") next.clear();
+              else if (isReason(body)) next.delete(body);
+            } else {
+              const body = t.startsWith("+") ? t.slice(1) : t;
+              if (body === "all") {
+                for (const r of validReasons) next.add(r);
+              } else if (isReason(body)) {
+                next.add(body);
+              }
+            }
+          }
+          STATE.demandAutoJump = next;
+          saveUserPrefs();
+          const active = Array.from(STATE.demandAutoJump);
+          notifyToast(
+            `Demand Auto Jump: ${active.length > 0 ? active.join(", ") : "none"}`,
+            1.3
+          );
+        };
+      }
+    },
+    {
       name: "desktop_bg",
       options: "<toggle|on|off>",
       defaultKeys: "none",
@@ -15587,6 +15696,30 @@
       const partial = parts.length >= 2 && !trailingSpace ? parts[1].toLowerCase() : "";
       for (const opt of ["c-a", "c-a-m", "altmeta ", "reset"]) {
         if (opt.startsWith(partial)) push(`${parts[0]} ${opt}`);
+      }
+      return candidates;
+    }
+    if (cmd === "demand_auto_jump") {
+      const partial = parts.length >= 2 && !trailingSpace ? parts[parts.length - 1].toLowerCase() : "";
+      const prefixTokens = parts.length >= 2 && !trailingSpace ? parts.slice(0, -1) : parts.slice();
+      const prefixStr = prefixTokens.join(" ") + " ";
+      const allOpts = [
+        "none",
+        "all",
+        "activate",
+        "spawn",
+        "title",
+        "+activate",
+        "+spawn",
+        "+title",
+        "-activate",
+        "-spawn",
+        "-title"
+      ];
+      for (const opt of allOpts) {
+        if (opt.startsWith(partial)) {
+          push(`${prefixStr}${opt}`);
+        }
       }
       return candidates;
     }

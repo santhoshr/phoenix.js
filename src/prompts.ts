@@ -2609,6 +2609,32 @@ function buildTabCompletionCandidates(rawText: string): string[] {
     return candidates;
   }
 
+  if (cmd === 'demand_auto_jump') {
+    const partial = parts.length >= 2 && !trailingSpace ? parts[parts.length - 1].toLowerCase() : '';
+    const prefixTokens =
+      parts.length >= 2 && !trailingSpace ? parts.slice(0, -1) : parts.slice();
+    const prefixStr = prefixTokens.join(' ') + ' ';
+    const allOpts = [
+      'none',
+      'all',
+      'activate',
+      'spawn',
+      'title',
+      '+activate',
+      '+spawn',
+      '+title',
+      '-activate',
+      '-spawn',
+      '-title',
+    ];
+    for (const opt of allOpts) {
+      if (opt.startsWith(partial)) {
+        push(`${prefixStr}${opt}`);
+      }
+    }
+    return candidates;
+  }
+
   const exactAct = KEYBIND_ACTIONS.find((a) => a.name.toLowerCase() === cmd);
   if (exactAct && exactAct.options) {
     const partial = parts.length >= 2 && !trailingSpace ? parts[1].toLowerCase() : '';

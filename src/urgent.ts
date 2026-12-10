@@ -9,6 +9,13 @@ import { findWindowLocation, getWindowShortName, safeWindowTitle } from './windo
 import type { UrgentReason } from './types/wm';
 
 let lastUrgentToastAt = 0;
+let urgentAutoJumpHandler: ((winHash: number, reason: UrgentReason) => void) | null = null;
+
+export function registerUrgentAutoJumpHandler(
+  handler: (winHash: number, reason: UrgentReason) => void
+): void {
+  urgentAutoJumpHandler = handler;
+}
 
 /**
  * Returns true if `winHash` is currently visible and active in the user's view
@@ -97,6 +104,12 @@ export function markWindowUrgent(
   if (!meta || !meta.win) return false;
   if (isWindowCurrentlyFocusedInView(h)) return false;
 
+  if (STATE.demandAutoJump.has(reason) && urgentAutoJumpHandler) {
+    STATE.urgent.delete(h);
+    urgentAutoJumpHandler(h, reason);
+    return true;
+  }
+
   const isNew = !STATE.urgent.has(h);
   const t = nowMs();
   STATE.urgent.set(h, { hash: h, reason, at: t });
@@ -110,7 +123,7 @@ export function markWindowUrgent(
   renderPersistentHUD(scr);
   renderFrameTabBars(scr);
 
-  if (isNew && !options?.silent && t - lastUrgentToastAt > 400) {
+  if (isNew && reason !== 'activate' && !options?.silent && t - lastUrgentToastAt > 400) {
     lastUrgentToastAt = t;
     const locLabel =
       loc && loc.type === 'workspace'
@@ -119,7 +132,7 @@ export function markWindowUrgent(
         ? 'Scratchpad'
         : 'Float';
     const keyHint = STATE.fakeNotionWM ? 'META+O' : 'META+I';
-    const reasonTag = reason === 'activate' ? 'Demand' : reason === 'spawn' ? 'Spawn' : 'Title';
+    const reasonTag = reason === 'spawn' ? 'Spawn' : 'Title';
     notifyToast(`! [${reasonTag}] ${getWindowShortName(h).slice(0, 22)} (${locLabel}) · ${keyHint}`, 1.3);
   }
   return isNew;

@@ -105,6 +105,7 @@ export const STATE: WMState = {
   ignoreEventsUntil: 0,
   lastWindowCloseAt: 0,
   urgent: new Map(),
+  demandAutoJump: new Set(),
   restoreProgress: null,
   windowKeybinds: [],
   windowRules: [],

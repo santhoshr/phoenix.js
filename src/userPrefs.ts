@@ -11,6 +11,7 @@ import { STATE } from './state';
 import type {
   KeyOverrideEntry,
   MonitorPadding,
+  UrgentReason,
   WindowKeybind,
   WindowRule,
   WorkspaceRule,
@@ -27,6 +28,7 @@ interface StoredUserPrefs {
   keyOverrides?: KeyOverrideEntry[];
   hudVisible?: boolean;
   desktopBg?: boolean;
+  demandAutoJump?: UrgentReason[];
   physicalPads?: Record<string, MonitorPadding>;
   showFrameTabBars?: boolean;
   gap?: number;
@@ -228,6 +230,7 @@ export function saveUserPrefs(): void {
     })),
     hudVisible: STATE.hudVisible,
     desktopBg: STATE.desktopBg,
+    demandAutoJump: Array.from(STATE.demandAutoJump),
     physicalPads: { ...STATE.savedPhysicalPads },
     showFrameTabBars: CONFIG.SHOW_FRAME_TAB_BARS,
     gap: CONFIG.GAP,
@@ -266,6 +269,15 @@ export function loadUserPrefs(): void {
     }
     if (typeof stored.desktopBg === 'boolean') {
       STATE.desktopBg = stored.desktopBg;
+    }
+    if (Array.isArray(stored.demandAutoJump)) {
+      const nextFlags = new Set<UrgentReason>();
+      for (const f of stored.demandAutoJump) {
+        if (f === 'activate' || f === 'spawn' || f === 'title') {
+          nextFlags.add(f);
+        }
+      }
+      STATE.demandAutoJump = nextFlags;
     }
     if (stored.physicalPads && typeof stored.physicalPads === 'object') {
       const pads: Record<string, MonitorPadding> = {};
@@ -312,6 +324,7 @@ export function resetUserPrefs(): void {
   STATE.commandHistory = [];
   STATE.hudVisible = true;
   STATE.desktopBg = isLinux();
+  STATE.demandAutoJump = new Set();
   STATE.savedPhysicalPads = {};
   STATE.fakeNotionWM = false;
   CONFIG.SHOW_FRAME_TAB_BARS = false;
