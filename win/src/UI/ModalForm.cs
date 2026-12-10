@@ -34,6 +34,14 @@ public sealed class ModalForm : Form
     private static readonly Color BorderHlwmTabNormal = Color.FromArgb(255, 0x60, 0x60, 0x60);
     private static readonly Color FgHlwmTabNormal = Color.FromArgb(255, 0x89, 0x89, 0x89);
 
+    private static readonly Color BgNotionTabActive = Color.FromArgb(255, 0x66, 0x66, 0x99);
+    private static readonly Color BorderNotionTabActive = Color.FromArgb(255, 0x99, 0x99, 0xCC);
+    private static readonly Color FgNotionTabActive = Color.FromArgb(255, 0xFF, 0xFF, 0xFF);
+
+    private static readonly Color BgNotionTabNormal = Color.FromArgb(255, 0x28, 0x28, 0x32);
+    private static readonly Color BorderNotionTabNormal = Color.FromArgb(255, 0x55, 0x55, 0x66);
+    private static readonly Color FgNotionTabNormal = Color.FromArgb(255, 0x8A, 0x8A, 0x9E);
+
     private readonly Displays _displays;
     private readonly UiDispatcher _dispatcher;
     private readonly TextBox _inputBox;
@@ -251,6 +259,28 @@ public sealed class ModalForm : Form
                 _padY = TabPadY;
                 _sharpCorners = true;
                 Opacity = 0.87;
+            }
+            else if (string.Equals(next, "notion-tab-active", StringComparison.OrdinalIgnoreCase))
+            {
+                BackColor = BgNotionTabActive;
+                ForeColor = FgNotionTabActive;
+                _borderColor = BorderNotionTabActive;
+                _fgColor = FgNotionTabActive;
+                _padX = TabPadX;
+                _padY = TabPadY;
+                _sharpCorners = true;
+                Opacity = 0.93;
+            }
+            else if (string.Equals(next, "notion-tab-normal", StringComparison.OrdinalIgnoreCase))
+            {
+                BackColor = BgNotionTabNormal;
+                ForeColor = FgNotionTabNormal;
+                _borderColor = BorderNotionTabNormal;
+                _fgColor = FgNotionTabNormal;
+                _padX = TabPadX;
+                _padY = TabPadY;
+                _sharpCorners = true;
+                Opacity = 0.93;
             }
             else
             {

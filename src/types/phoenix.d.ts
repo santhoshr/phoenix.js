@@ -67,7 +67,14 @@ declare class Modal {
   duration: number;
   animationDuration: number;
   weight: number;
-  appearance: 'dark' | 'light' | 'transparent' | 'hlwm-tab-active' | 'hlwm-tab-normal';
+  appearance:
+    | 'dark'
+    | 'light'
+    | 'transparent'
+    | 'hlwm-tab-active'
+    | 'hlwm-tab-normal'
+    | 'notion-tab-active'
+    | 'notion-tab-normal';
   icon?: unknown;
   text: string;
   font: string;

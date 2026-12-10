@@ -1446,8 +1446,23 @@ impl RiverAppState {
         }
     }
 
+    fn is_notion_mode(&self) -> bool {
+        let hs = self.host_state.borrow();
+        if serde_json::from_str::<LiveHudSnapshot>(&hs.live_hud_json)
+            .is_ok_and(|s| s.is_notion())
+        {
+            return true;
+        }
+        hs.storage
+            .get_json("hlwm_user_prefs_v1")
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .and_then(|v| v.get("fakeNotionWM").and_then(|b| b.as_bool()))
+            .unwrap_or(false)
+    }
+
     fn on_render_start(&mut self) {
         let ctx = RenderCtx;
+        let is_notion = self.is_notion_mode();
         let (border_w, focused_win, z_order, snaps) = {
             let st = self.host_state.borrow();
             (
@@ -1474,9 +1489,16 @@ impl RiverAppState {
                 let y = snap.frame.y.round() as i32 + bw;
                 ctx.set_node_position(&h.node, x, y);
 
-                // Classic herbstluftwm window borders:
-                // theme.active.color = #345F0Cef, theme.normal.color = #323232dd
-                let color = if focused_win == Some(*id) {
+                // Match active WM theme:
+                // - fakeNotionWM (look_newviolet): #666699ff active, #3f3f52dd normal
+                // - herbstluftwm:                  #345F0Cef active, #323232dd normal
+                let color = if is_notion {
+                    if focused_win == Some(*id) {
+                        (0x6600_0000, 0x6600_0000, 0x9900_0000, 0xff00_0000)
+                    } else {
+                        (0x3f00_0000, 0x3f00_0000, 0x5200_0000, 0xdd00_0000)
+                    }
+                } else if focused_win == Some(*id) {
                     (0x3400_0000, 0x5f00_0000, 0x0c00_0000, 0xef00_0000)
                 } else {
                     (0x3200_0000, 0x3200_0000, 0x3200_0000, 0xdd00_0000)

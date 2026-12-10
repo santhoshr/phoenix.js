@@ -365,7 +365,13 @@ impl ScriptHost {
 
             let s = self.state.clone();
             bind!("__phoenix_publish_hud", move |raw: String| {
-                s.borrow_mut().live_hud_json = raw.clone();
+                {
+                    let mut st = s.borrow_mut();
+                    if st.live_hud_json != raw {
+                        st.live_hud_json = raw.clone();
+                        st.desired.dirty = true;
+                    }
+                }
                 // Mirror to RAM-backed $XDG_RUNTIME_DIR tmpfs (zero SSD writes) for external CLI tools
                 if let Ok(rt) = std::env::var("XDG_RUNTIME_DIR")
                     && !rt.trim().is_empty()

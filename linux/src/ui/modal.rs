@@ -265,33 +265,40 @@ impl ModalService {
 
         let mut pixmap = Pixmap::new(px_w, px_h)?;
 
-        // Background rect (herbstluftwm tab presets use sharp corners + 1px border)
-        let is_hlwm_tab = matches!(m.appearance.as_str(), "hlwm-tab-active" | "hlwm-tab-normal");
+        // Background rect (hlwm/notion tab presets use sharp corners + 1px border)
+        let is_tab_preset = matches!(
+            m.appearance.as_str(),
+            "hlwm-tab-active" | "hlwm-tab-normal" | "notion-tab-active" | "notion-tab-normal"
+        );
         let bg_color = match m.appearance.as_str() {
             "light" => tiny_skia::Color::from_rgba8(242, 242, 246, 242),
             "transparent" => tiny_skia::Color::from_rgba8(20, 22, 28, 195),
             "hlwm-tab-active" => tiny_skia::Color::from_rgba8(0x2b, 0x4f, 0x0a, 0xdd),
             "hlwm-tab-normal" => tiny_skia::Color::from_rgba8(0x1f, 0x1f, 0x1f, 0xdd),
+            "notion-tab-active" => tiny_skia::Color::from_rgba8(0x66, 0x66, 0x99, 0xee),
+            "notion-tab-normal" => tiny_skia::Color::from_rgba8(0x28, 0x28, 0x32, 0xee),
             _ => tiny_skia::Color::from_rgba8(24, 26, 33, 242),
         };
         let border_color = match m.appearance.as_str() {
             "hlwm-tab-active" => tiny_skia::Color::from_rgba8(0x6c, 0x82, 0x57, 0xdd),
             "hlwm-tab-normal" => tiny_skia::Color::from_rgba8(0x60, 0x60, 0x60, 0xdd),
+            "notion-tab-active" => tiny_skia::Color::from_rgba8(0x99, 0x99, 0xcc, 0xee),
+            "notion-tab-normal" => tiny_skia::Color::from_rgba8(0x55, 0x55, 0x66, 0xee),
             _ if m.is_input => tiny_skia::Color::from_rgba8(122, 162, 247, 255),
             _ => tiny_skia::Color::from_rgba8(72, 78, 96, 220),
         };
-        let corner_r = if is_hlwm_tab { 0.0 } else { CORNER_RADIUS * scale };
-        let stroke_w = if is_hlwm_tab { 1.0 * scale } else { 1.5 * scale };
+        let corner_r = if is_tab_preset { 0.0 } else { CORNER_RADIUS * scale };
+        let stroke_w = if is_tab_preset { 1.0 * scale } else { 1.5 * scale };
 
         if let Some(path) = rounded_rect_path(0.0, 0.0, px_w as f32, px_h as f32, corner_r) {
             let mut paint = Paint::default();
             paint.set_color(bg_color);
-            paint.anti_alias = !is_hlwm_tab;
+            paint.anti_alias = !is_tab_preset;
             pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
 
             let mut stroke_paint = Paint::default();
             stroke_paint.set_color(border_color);
-            stroke_paint.anti_alias = !is_hlwm_tab;
+            stroke_paint.anti_alias = !is_tab_preset;
             let stroke = tiny_skia::Stroke {
                 width: stroke_w,
                 ..Default::default()
@@ -312,10 +319,15 @@ impl ModalService {
             Color::rgb(138, 144, 160)
         } else if m.appearance == "light" {
             Color::rgb(26, 28, 34)
-        } else if m.appearance == "hlwm-tab-active" {
+        } else if matches!(
+            m.appearance.as_str(),
+            "hlwm-tab-active" | "notion-tab-active"
+        ) {
             Color::rgb(0xff, 0xff, 0xff)
         } else if m.appearance == "hlwm-tab-normal" {
             Color::rgb(0x89, 0x89, 0x89)
+        } else if m.appearance == "notion-tab-normal" {
+            Color::rgb(0x8a, 0x8a, 0x9e)
         } else {
             Color::rgb(232, 236, 244)
         };

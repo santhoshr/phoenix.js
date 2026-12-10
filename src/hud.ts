@@ -678,7 +678,13 @@ export function renderFrameTabBars(screen?: Screen): void {
   const placeBar = (text: string, rect: Rectangle, isActive: boolean) => {
     const bar = getPooledFrameBarModal(slotIdx++);
     if (isNonMac()) {
-      bar.appearance = isActive ? 'hlwm-tab-active' : 'hlwm-tab-normal';
+      bar.appearance = STATE.fakeNotionWM
+        ? isActive
+          ? 'notion-tab-active'
+          : 'notion-tab-normal'
+        : isActive
+        ? 'hlwm-tab-active'
+        : 'hlwm-tab-normal';
     }
     bar.text = text;
     const bf = bar.frame();
