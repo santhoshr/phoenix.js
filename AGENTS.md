@@ -47,3 +47,4 @@ This project is a **modular TypeScript** codebase that compiles and bundles into
 - **ASCII grid alignment**: Never put double-width emojis (like `📌`) inside `buildAsciiSplitMap`; use single-width ASCII (`[P]`, `[T#]`) so right borders `│`/`║` stay aligned.
 - **Modal text selection & input hotkeys**: Never pre-fill `m.text = ' '` in a Phoenix `Modal` input (AppKit selects it and the first keystroke overwrites it). Managed, VM, and window hotkeys are disabled while any input panel is open (`syncManagedHotkeysRegistration`); double-tap shortcuts are wired via `doubleTapKeys` in `openInputPrompt`.
 - **User documentation**: See [README.md](file:///Users/s/Dev/phoenix.js/README.md) for the complete user-facing reference manual.
+- **Documentation & README tone**: Write documentation and `README.md` in **vimdoc tone** — terse, direct, exact defaults, command/option forms, and concise notes without decorative borders/tags or marketing prose.

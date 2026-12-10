@@ -1,6 +1,6 @@
 # phoenix-hlwm
 
-A manual tiling, tabbed, scratchpad, and Virtual Monitor window manager for macOS built on [Phoenix](https://kasper.github.io/phoenix/), modeled after **herbstluftwm** with an optional **fakeNotionWM** tabbed keymap.
+Manual tiling, tabbed, scratchpad, and Virtual Monitor window manager modeled after **herbstluftwm** with an optional **fakeNotionWM** mode. Compiles from shared TypeScript (`src/`) to a single `.phoenix.js` bundle across **macOS** (`Phoenix.app`), **Linux Wayland** (`phoenix-river` on River 0.4+/0.5+), and **Windows** (`phoenix-win`).
 
 ---
 
@@ -9,40 +9,35 @@ A manual tiling, tabbed, scratchpad, and Virtual Monitor window manager for macO
 1. [Overview](#1-overview)
 2. [Installation & Building](#2-installation--building)
 3. [Mental Model](#3-mental-model)
-4. [Quick Reference (Keybindings)](#4-quick-reference-keybindings)
+4. [Keybindings Reference](#4-keybindings-reference)
 5. [Frames, Splits & Tree Operations](#5-frames-splits--tree-operations)
-6. [Workspaces, Scratchpad & Floating Layers](#6-workspaces-scratchpad--floating-layers)
+6. [Workspaces, Scratchpad & Floating](#6-workspaces-scratchpad--floating)
 7. [Virtual Monitors & Monitor Layout Designer](#7-virtual-monitors--monitor-layout-designer)
-8. [Interactive Panels](#8-interactive-panels)
+8. [Interactive Panels & Commands](#8-interactive-panels--commands)
 9. [Window & Workspace Rules](#9-window--workspace-rules)
-10. [Persistence & Session Snapshots](#10-persistence--session-snapshots)
+10. [Persistence & Snapshots](#10-persistence--snapshots)
 11. [Customization & Remapping](#11-customization--remapping)
 12. [Live Desktop Background & Status Bar (`desktop_bg`)](#12-live-desktop-background--status-bar-desktop_bg)
-13. [macOS Notes & Troubleshooting](#13-macos-notes--troubleshooting)
+13. [Platform Notes & Troubleshooting](#13-platform-notes--troubleshooting)
 
 ---
 
 ## 1. Overview
 
-`phoenix-hlwm` brings `herbstluftwm`'s explicit binary-split tiling model to macOS without requiring SIP disabling or private WindowServer injection. Windows are organized into persistent frames, workspaces, an overlay scratchpad, and Virtual Monitors, controlled through keyboard-driven actions, interactive panels with Tab completion, and declarative rules.
-
-**Design principles:**
-
-- **Explicit layout**: Frames exist independently of windows. Closing the last window leaves its frame intact so the next window lands where you expect.
-- **Zero-animation workspace switching**: Workspaces park inactive windows off-screen instead of animating macOS Spaces, while still discovering and cycling through native full-screen Spaces.
-- **Strict 1-to-1 monitor ownership**: Physical displays and Virtual Monitors never mirror the same workspace; each owns a distinct workspace rendered in strict bottom-to-top z-order.
-- **Two-layer state**: Preferences, keybinds, and rules auto-save and auto-load on every startup; desktop session snapshots (layouts, VMs, window placements) are saved and restored explicitly on demand.
+- **Persistent frames**: Frames exist independently of windows. Closing the last window leaves an empty frame ready for the next client.
+- **Off-screen workspace parking**: Switching workspaces parks inactive windows (`(-25000, -25000)` on macOS/Windows, `river_window_v1.hide()` on Linux) instead of triggering Space animations. Native macOS full-screen Spaces are still tracked and cycled.
+- **1-to-1 monitor ownership**: Each Physical Monitor and Virtual Monitor owns one distinct workspace, rendered in bottom-to-top z-order: Physical → VMs → pinned windows → Scratchpad.
+- **Two-layer state**: Preferences, keybinds, padding, and rules auto-save (`hlwm_user_prefs_v1`); desktop snapshots save and restore on demand per mode (`ALTMETA + F5` / `META + F5..F7`).
 
 ---
 
 ## 2. Installation & Building
 
-### Requirements
+Edit files under `src/` only; never hand-edit generated `.phoenix.js`.
 
-- macOS with [Phoenix](https://kasper.github.io/phoenix/) installed and granted **Accessibility** permissions (*System Settings → Privacy & Security → Accessibility*).
-- Node.js (for compiling TypeScript sources into `.phoenix.js`).
+### Shared JS Bundle
 
-### Setup
+Requires Node.js.
 
 ```sh
 git clone <repo-url> phoenix.js
@@ -52,18 +47,18 @@ npm install
 ln -sf "$(pwd)/.phoenix.js" ~/.phoenix.js
 ```
 
-Launch or reload Phoenix. A brief `herbstluftwm loaded (...)` toast confirms initialization.
-
-### Build Commands
-
 | Command | Effect |
 | :--- | :--- |
-| `./build.sh` (or `npm run build`) | Typecheck (`tsc --noEmit`), bundle `src/index.ts` → `.phoenix.js`, and verify syntax with `node --check`. |
+| `./build.sh` / `npm run build` | Typecheck (`tsc --noEmit`), bundle `src/index.ts` → `.phoenix.js`, syntax-check via `node --check`. |
 | `./build.sh --minify` | Build minified `.phoenix.js`. |
-| `./build.sh --watch` (or `npm run watch`) | Rebuild automatically on changes under `src/`. |
-| `npm run typecheck` | Run strict TypeScript typecheck only. |
+| `./build.sh --watch` / `npm run watch` | Rebuild `.phoenix.js` on changes under `src/`. |
+| `npm run typecheck` | Run strict `tsc --noEmit` only. |
 
-Always edit files under `src/`; never hand-edit the generated `.phoenix.js`.
+### Host Binaries
+
+- **macOS**: Install [Phoenix](https://kasper.github.io/phoenix/), grant **Accessibility** permission, and symlink `~/.phoenix.js`. Optional live background helper: `./mac/build.sh --install` (Section 12).
+- **Linux (Wayland / River 0.4+ / 0.5+)**: Run `./run_river.sh --build` (builds `.phoenix.js` and `linux/target/release/phoenix-river`, launches River nested or on TTY). Optional HiDPI scale: `./run_river.sh --scale 1.5`.
+- **Windows (.NET 10 x64)**: `dotnet build win\PhoenixWin.csproj`; run `phoenix-win.exe`. Reads `%USERPROFILE%\.phoenix.js` or local `.phoenix.js`.
 
 ---
 
@@ -71,66 +66,68 @@ Always edit files under `src/`; never hand-edit the generated `.phoenix.js`.
 
 ### Modifiers
 
-All bindings are defined in terms of two logical modifiers (remappable at runtime via `meta` in the Command Panel):
+Logical modifiers are remappable at runtime via `meta` in `ALTMETA + /`.
 
 | Logical Modifier | Default Key |
 | :--- | :--- |
-| `META` | `Alt` (`Option`) |
+| `META` | `Alt` (`Option` on macOS) |
 | `ALTMETA` | `Alt + Shift` |
 | `CTRL + META` | `Ctrl + Alt` |
+
+In key specs, `m`/`cmd` maps to `Cmd` (macOS), `Win` (Windows), or `Super` (Linux).
 
 ### Hierarchy
 
 ```
 Screen (Physical Display)
- ├── Physical Monitor ──▶ owns 1 active Workspace
- ├── Virtual Monitors (VM1, VM2, ...) ──▶ each owns 1 distinct Workspace
- └── Scratchpad ──▶ toggleable overlay (tiled splits OR floating layer)
+ ├── Physical Monitor ──▶ owns 1 Workspace
+ ├── Virtual Monitors (VM1+) ──▶ each owns 1 distinct Workspace
+ └── Scratchpad ──▶ overlay (tiled splits or floating layer)
 
 Workspace / Scratchpad
- └── Binary Split Tree (horizontal / vertical splits to arbitrary depth)
+ └── Binary Split Tree (horizontal / vertical splits)
       └── Frame (layout: vertical | horizontal | max | grid)
-           └── Windows (tiled, tabbed, pseudotiled, or shaded)
+           └── Windows (tiled, tabbed, pseudotiled, shaded)
 ```
 
 ### Modes (`F11`)
 
-- **`META + F11` — `herbstluftwm` (default)**: Single root frame (`vertical` layout), directional `HJKL` focus/shift, `u`/`o` splits, `Space` layout cycling.
-- **`ALTMETA + F11` — `fakeNotionWM`**: 1/2 vertical split with `max` (tabbed) frames, NotionWM-style keybindings (`META + A/S/D/F` direct tabs, `META + .` / `,` tab cycling, `META + X` / `ALTMETA + X` destroy/create root frame).
+- **`META + F11` (`herbstluftwm`, default)**: Single root frame (`vertical`), directional `HJKL` focus/shift, `u`/`o` splits, `Space` layout cycle.
+- **`ALTMETA + F11` (`fakeNotionWM`)**: 1/2 vertical split with `max` frames, NotionWM keys (`META + A/S/D/F` tabs, `META + .`/`,` tab cycle, `META + X` / `ALTMETA + X` remove/create root frame), and `look_newviolet` styling when `desktop_bg` is enabled.
 
-Both modes share the same underlying engine, rules, and preferences, while keeping **separate** `ALTMETA + F5` session snapshots.
+Both modes share preferences and rules while keeping separate session snapshots.
 
 ---
 
-## 4. Quick Reference (Keybindings)
+## 4. Keybindings Reference
 
-Default bindings in **`herbstluftwm`** mode. Press `META + /` at any time for a live, searchable list reflecting your active mode and custom overrides.
+Default bindings in `herbstluftwm` mode. Press `META + /` for a live, searchable list reflecting the active mode and custom overrides.
 
 ### Focus & Movement
 
 | Shortcut | Action |
 | :--- | :--- |
-| `META + H/J/K/L` (or Arrows) | Focus directionally across windows, frames, and adjacent monitors |
-| `ALTMETA + H/J/K/L` (or Arrows) | Shift focused window directionally (or snap floating window to edges) |
+| `META + H/J/K/L` (or Arrows) | Focus directionally across windows, frames, and monitors |
+| `ALTMETA + H/J/K/L` (or Arrows) | Shift window directionally (or snap floating window to edge) |
 | `META + Tab` / `ALTMETA + Tab` | Cycle forward / backward through all windows in active workspace |
-| `META + C` | Cycle next tab within the active frame |
-| `META + G` | Go to window by query (**empty + `Enter`/`Tab`**: previous tab in another WS) |
-| `ALTMETA + G` | Pull a window by query into the active frame |
-| `CTRL + META + G` | Send focused window to a workspace by query |
+| `META + C` | Cycle next tab in active frame |
+| `META + G` | Go to window by query (empty + `Enter`/`Tab`: toggle previous window across workspaces) |
+| `ALTMETA + G` | Pull window by query into active frame |
+| `CTRL + META + G` | Send focused window to workspace by query |
 
 ### Frames & Layouts
 
 | Shortcut | Action |
 | :--- | :--- |
-| `META + U` / `META + O` | Split active frame horizontally (bottom) / vertically (right) |
-| `META + R` | Remove active frame (windows move to sibling frame) |
-| `CTRL + META + Space` (or `ALTMETA + O`) | Explode active frame into sub-frames |
+| `META + U` / `META + O` | Split active frame horizontal (bottom) / vertical (right) |
+| `META + R` | Remove active frame (windows move to sibling) |
+| `CTRL + META + Space` / `ALTMETA + O` | Explode active frame into sub-frames |
 | `META + Space` | Cycle frame layout: `vertical` → `horizontal` → `max` → `grid` |
-| `CTRL + META + H/J/K/L` | Resize active split (or grow/shrink floating window) directly |
-| `ALTMETA + R` | Enter interactive **Resize Mode** (`HJKL`, `=`, `c` center float, `Ctrl+HJKL` nudge, `Esc` exit) |
-| `META + F` / `ALTMETA + F` | Tmux-style **Workspace Zoom (`⤢ ZOOM`)** / toggle native macOS full-screen |
-| `META + P` | Toggle **Pseudotile** (preferred size centered/aligned inside tile) |
-| `META + Z` | Roll-up **Shade / unshade** focused window |
+| `CTRL + META + H/J/K/L` | Resize active split (or grow/shrink floating window) |
+| `ALTMETA + R` | Enter **Resize Mode** (`HJKL`, `=`, `c` center float, `Ctrl+HJKL` nudge, `Esc`/`Enter` exit) |
+| `META + F` / `ALTMETA + F` | Toggle Workspace Zoom / toggle host fullscreen |
+| `META + P` | Toggle Pseudotile (preferred size centered/aligned inside tile) |
+| `META + Z` | Shade / unshade focused window |
 
 ### Workspaces, Scratchpad & Floating
 
@@ -138,32 +135,32 @@ Default bindings in **`herbstluftwm`** mode. Press `META + /` at any time for a 
 | :--- | :--- |
 | `META + 1..9, 0` | Switch to workspace `1..10` (repeats back if previous was `WS 11+`) |
 | `ALTMETA + 1..9, 0` | Move focused window to workspace `1..10` |
-| `META + \`` / `ALTMETA + \`` | Cycle next / previous non-empty workspace & native full-screen Spaces |
-| `META + S` | Toggle **Scratchpad** overlay |
+| `META + \`` / `ALTMETA + \`` | Cycle next / previous non-empty workspace and fullscreen Spaces |
+| `META + S` | Toggle Scratchpad overlay |
 | `ALTMETA + Space` | Move focused window to / from Scratchpad |
-| `CTRL + META + F` | Toggle focused window **Floating ↔ Tiled** |
-| `ALTMETA + S` | Toggle active workspace (or Scratchpad) **Floating (`☁ FLOAT-WS` / `☁ FLOAT-SP`)** |
-| `ALTMETA + M` / `CTRL + META + M` | LIFO **Minimize** focused window / **Unminimize** last window |
-| `META + T` / `ALTMETA + T` / `META + N` | Tag window / clear tags / attach all tagged windows to active frame |
+| `CTRL + META + F` | Toggle focused window floating ↔ tiled |
+| `ALTMETA + S` | Toggle active workspace or Scratchpad floating (`FLOAT-WS` / `FLOAT-SP`) |
+| `ALTMETA + M` / `CTRL + META + M` | LIFO Minimize focused window / Unminimize last window |
+| `META + T` / `ALTMETA + T` / `META + N` | Tag window / clear tags / attach tagged windows to active frame |
 
 ### Panels, Monitors, Repeat & Master Controls
 
 | Shortcut | Action |
 | :--- | :--- |
-| `META + /` | Searchable **Help Overlay** (`Space` switches to Command Panel) |
-| `ALTMETA + /` | **Command Panel** (run any WM action, `kb`, `meta`, Tab completion, `↑`/`↓` history) |
-| `CTRL + META + /` | **Window & Workspace Rules + Current App Info Panel** |
-| `META + F8` / `ALTMETA + F8` | **Virtual Monitor Menu** / Virtualize current WS into VM (or dock VM) |
-| `CTRL + META + F8` | **Monitor Layout Designer** (draft-only visual HUD for VMs, padding & gaps) |
-| `META + F9` / `ALTMETA + F9` | **Workspace Menu** (`cr`, `rm` 11+, rename) / Reset workspace or Scratchpad |
-| `CTRL + ALTMETA + K` | **App / Window Shortcuts** (bind any window or app class to a custom hotkey) |
-| `ALTMETA + .` / `CTRL + META + .` | Repeat last WM **action** (`repeat_last`) / last **navigation** (`repeat_nav`) |
-| `ALTMETA + F5` | Save session snapshot (layouts, VMs, padding, gaps, window placements) |
+| `META + /` | Help Overlay (`Space` switches to Command Panel) |
+| `ALTMETA + /` | Command Panel (Tab completion, 40-entry `↑`/`↓` history) |
+| `CTRL + META + /` | Rules & App Info Panel |
+| `META + F8` / `ALTMETA + F8` | Virtual Monitor Menu / Virtualize current workspace (or dock VM) |
+| `CTRL + META + F8` | Monitor Layout Designer (draft visual editor for VMs, gap, padding) |
+| `META + F9` / `ALTMETA + F9` | Workspace Menu (`cr`, `rm` 11+, rename) / Reset workspace or Scratchpad |
+| `CTRL + ALTMETA + K` | App / Window Goto Shortcuts |
+| `ALTMETA + .` / `CTRL + META + .` | Repeat last mutating action (`repeat_last`) / last navigation (`repeat_nav`) |
+| `ALTMETA + F5` | Save session snapshot |
 | `META + F5` / `F6` / `F7` | Restore layouts / place open windows / launch & place closed apps |
-| `META + B` / `ALTMETA + U` | Toggle per-frame/per-window Tab Bars / toggle Persistent Corner HUD |
+| `META + B` / `ALTMETA + U` | Toggle floating Tab Bars / toggle Corner HUD |
 | `META + Return` / `META + M` | Launch or focus terminal / run shell command |
 | `META + F11` / `ALTMETA + F11` | Switch to `herbstluftwm` / `fakeNotionWM` mode |
-| `META + F12` / `ALTMETA + F12` | **Pause/Resume WM** / toggle **Hotkeys Passthrough** |
+| `META + F12` / `ALTMETA + F12` | Pause/Resume WM / toggle Hotkeys Passthrough |
 
 ---
 
@@ -171,187 +168,188 @@ Default bindings in **`herbstluftwm`** mode. Press `META + /` at any time for a 
 
 ### Frame Layouts (`META + Space` or `set_layout`)
 
-- `vertical` — stacks windows top-to-bottom within the frame.
-- `horizontal` — tiles windows left-to-right within the frame.
-- `max` — tabbed stack; inactive tabs are parked off-screen to prevent macOS same-app bleed-through.
-- `grid` — distributes windows in a balanced grid.
+- `vertical` — stack top-to-bottom.
+- `horizontal` — tile left-to-right.
+- `max` — tabbed stack; inactive tabs are parked off-screen.
+- `grid` — balanced 2D grid.
 
-### Tree Transformations (via `ALTMETA + /` or `kb`)
+### Tree Transformations (`ALTMETA + /` or `kb`)
 
 | Command | Effect |
 | :--- | :--- |
-| `rotate` | Rotate the entire workspace split tree 90° clockwise. |
-| `mirror <h\|v\|both>` | Flip the split tree horizontally, vertically, or both. |
-| `transpose` | Flip every split axis (`v` ↔ `h`) in place without changing child order. |
-| `flip_ratio [stay\|jump]` | Invert the active split's ratio (`ratio` → `1 - ratio`, e.g. 33/67 → 67/33). `jump` also moves focus to the opposite side. |
-| `swap_sides [stay\|jump]` | Swap the two subtrees of the active split while keeping the ratio. |
-| `root_ratio <cycle\|50\|67\|33\|10..90>` | Cycle or set the root split ratio percentage. |
-| `layout_preset <full\|half\|third\|middle\|3col>` | Apply a named split template while preserving open windows. |
-| `split_focus <left\|right\|top\|bottom>` | Split in one of 4 directions and immediately focus & arm the new empty frame. |
-| `fast_strip <top\|bottom>` | Create a 20% top or bottom utility strip across the workspace. |
-| `focus_edge <dir>` / `shift_edge <dir>` | Jump focus or shift the active window to the outermost frame on an edge. |
+| `rotate` | Rotate workspace split tree 90° clockwise. |
+| `mirror <h\|v\|both>` | Flip split tree horizontally, vertically, or both. |
+| `transpose` | Flip every split axis (`v` ↔ `h`) in place without reordering leaves. |
+| `flip_ratio [stay\|jump]` | Invert active split ratio (`ratio` → `1 - ratio`); `jump` moves focus to opposite child. |
+| `swap_sides [stay\|jump]` | Swap active split subtrees while keeping ratio. |
+| `root_ratio <cycle\|50\|67\|33\|10..90>` | Cycle or set root split ratio percentage. |
+| `layout_preset <full\|half\|third\|middle\|3col>` | Apply split template preserving open windows. |
+| `split_focus <left\|right\|top\|bottom>` | Split in direction, focus, and arm the new empty frame. |
+| `fast_strip <top\|bottom>` | Create 20% top or bottom strip across workspace. |
+| `focus_edge <dir>` / `shift_edge <dir>` | Jump focus or shift active window to outermost frame on edge. |
 
 ### Cross-Monitor Directional Focus
 
-Pressing `META + H/J/K/L` at the outer border of a workspace automatically crosses into the adjacent **Physical Monitor** or **Virtual Monitor**, landing on its opposite border frame so directional navigation walks seamlessly across your entire multi-monitor layout.
+`META + H/J/K/L` at an outer frame edge crosses into the adjacent Physical Monitor or Virtual Monitor on the opposite edge.
 
 ### Smart Close & Focus Modes
 
 | Command | Effect |
 | :--- | :--- |
-| `close_or_remove` | Close focused window; if the frame is already empty, remove the frame. |
-| `close_and_remove` | Close focused window and remove the frame if it becomes empty. |
-| `close_or_kill` | Polite close on presses 1–2; force-terminate hung app on press 3. |
-| `zen` | Toggle distraction-free mode (hides HUD, tab bars, gaps, and zooms active window). |
-| `expose` | Toggle overview mode (flattens workspace into a single `grid` frame and back). |
+| `close_or_remove` | Close focused window; if frame is already empty, remove frame. |
+| `close_and_remove` | Close focused window and remove frame if it becomes empty. |
+| `close_or_kill` | Polite close on presses 1–2; force-terminate on press 3. |
+| `zen` | Toggle distraction-free mode (hides HUD, tab bars, gaps; zooms active window). |
+| `expose` | Flatten workspace frames into a single `grid` frame and back. |
 
 ---
 
-## 6. Workspaces, Scratchpad & Floating Layers
+## 6. Workspaces, Scratchpad & Floating
 
 ### Workspaces
 
-- **Base workspaces (`1–10`)**: Always present; renaming preserves the `WS #:` prefix.
-- **Dynamic workspaces (`11+`)**: Create with `META + F9` → `cr [name]`, remove with `rm [#|name]` (windows are safely rescued to WS 1).
-- **Additional workspace commands** (`ALTMETA + /`):
-  - `move_ws_follow <next|prev|1..20>` — move focused window to another workspace (skipping workspaces currently visible on VMs) and follow it.
-  - `merge_tag <src> [dst]` — move all windows from `<src>` into `[dst]` (default: current workspace).
-  - `exec_on_tag <ws|sp> <app_or_cmd>` — one-shot launch an app or shell command directly onto `<ws>` or Scratchpad (`sp`).
+- **Base (`1–10`)**: Fixed slots; renaming preserves `WS #:`.
+- **Dynamic (`11+`)**: `META + F9` → `cr [name]` creates; `rm [#|name]` removes and moves windows to WS 1.
+- **Workspace commands**:
+  - `move_ws_follow <next|prev|1..20>` — move focused window and follow (skips workspaces already shown on VMs).
+  - `merge_tag <src> [dst]` — move all windows from `<src>` to `[dst]` (default: active workspace).
+  - `exec_on_tag <ws|sp> <app_or_cmd>` — one-shot launch onto workspace or Scratchpad (`sp`).
 
 ### Scratchpad (`META + S`, `ALTMETA + Space`)
 
-The Scratchpad is a toggleable overlay layer that sits above any workspace (including native full-screen Spaces):
-
-- Supports full manual splits and layouts (`vertical`/`horizontal`/`max`/`grid`) inside its bounding box.
-- Supports its own **floating layer (`☁ FLOAT-SP`)**: press `ALTMETA + S` while focused in Scratchpad to let Scratchpad windows float independently without affecting the underlying workspace. Closing Scratchpad snapshots each window's live position and parks it off-screen; reopening restores exact geometry.
+- Toggleable overlay above any workspace (including fullscreen Spaces).
+- Supports tiled splits (`vertical`/`horizontal`/`max`/`grid`) and independent floating (`ALTMETA + S` toggles `FLOAT-SP`).
+- Toggling off snapshots `floatRect` and parks clients; reopening restores geometry.
 
 ### Floating, Pseudotile & Minimize
 
-- **Client floating (`CTRL + META + F`)**: Detaches one window into the floating layer scoped to its workspace/Scratchpad. Use `floating_focused` to toggle focus between the floating layer and the tiled layer.
-- **Workspace floating (`ALTMETA + S`)**: Toggles the entire workspace into `☁ FLOAT-WS` (every window keeps its own `floatRect`; per-frame tab bars hide).
-- **Pseudotile (`META + P`)**: Keeps a window tiled in its frame while sizing it to its preferred dimensions (clamped and aligned inside the tile).
-- **Minimize (`ALTMETA + M` / `CTRL + META + M`)**: Parks the focused window and reclaims its tile space (`⊟ N` HUD badge). Unminimize LIFO with `CTRL + META + M`, FIFO via `unminimize_fifo`, or jump directly via `META + G`.
+- **Client float (`CTRL + META + F`)**: Scopes window to floating layer of its workspace/Scratchpad. `floating_focused` toggles focus between floating and tiled layers.
+- **Workspace float (`ALTMETA + S`)**: Toggles workspace between tiled and `FLOAT-WS`.
+- **Pseudotile (`META + P`)**: Keeps window in its frame using preferred size (`floatRect` / rule `size-p` / 65% tile).
+- **Minimize (`ALTMETA + M` / `CTRL + META + M`)**: Parks window and reclaims tile space. Restore LIFO (`unminimize`), FIFO (`unminimize_fifo`), or by query (`META + G`).
 
 ---
 
 ## 7. Virtual Monitors & Monitor Layout Designer
 
-Virtual Monitors split a single physical display (e.g. an ultrawide) into multiple independent tiling surfaces, each owning its own unique workspace.
+Virtual Monitors split one physical display into independent tiling surfaces, each owning one distinct workspace.
 
 ### VM Menu (`META + F8`)
 
 | Input | Effect |
 | :--- | :--- |
 | `Enter` / `Tab` (empty) | Toggle focus between Physical monitor and last Virtual Monitor |
-| `cr [name]` | Create a new Virtual Monitor on an unused workspace |
-| `<name\|#>` / `physical` | Focus that VM or Physical monitor |
+| `cr [name]` | Create VM on an unused workspace |
+| `<name\|#>` / `physical` | Focus VM or Physical monitor |
 | `size <w%> [h%]` / `pos <x%> <y%>` | Resize (20–100%) or reposition (0–80%) focused VM |
-| `bind [ws#]` / `unbind` | Tag-bind VM to a host workspace (auto-hides & expands Physical when leaving host WS) |
-| `keybind [toggle\|show\|hide] [vm] <key>` | Bind a global hotkey to toggle/show/hide a VM |
+| `bind [ws#]` / `unbind` | Bind VM to host workspace (auto-hides & expands Physical when leaving host WS) |
+| `keybind [toggle\|show\|hide] [vm] <key>` | Bind global hotkey to VM |
 | `hide` / `show` / `rm` / `rename` | Manage VM visibility, lifecycle, and name |
 
 ### Quick VM Commands (`ALTMETA + /`)
 
-- `dualhead` — one-key toggle splitting the screen 50/50 into Physical + `VM1` (and back).
-- `floatmon` — one-key toggle for a full-screen sticky floating overlay monitor.
-- `vm_preset <cycle|1|2|3>` — switch between 1-monitor, 2-monitor (50/50), and 3-monitor layouts.
+- `dualhead` — toggle 50/50 Physical + `VM1` split.
+- `floatmon` — toggle full-screen sticky floating overlay monitor.
+- `vm_preset <cycle|1|2|3>` — switch 1-, 2- (50/50), or 3-monitor layouts.
 - `shift_to_monitor <next|prev|0..N>` — move focused window directly to another monitor.
 
 ### Monitor Layout Designer (`CTRL + META + F8`)
 
-An interactive, **draft-only** visual HUD (`Enter` applies, `Esc` cancels):
+Draft-only modal (`Enter` applies, `Esc` cancels):
 
-- **Split & arrange**: `u` (H-split), `o` (V-split), `Space` (explode), `r` (remove), `HJKL` (focus), `Shift+HJKL` (swap), `Ctrl+HJKL` (resize), `=` (50/50), `Shift+=` (equalize all), `0` (reset to Physical 100%).
-- **Pinning & floating**: `p` (content-pin VM `[P]` to lock its workspace), `t` (tag-bind VM `[T#]` to host workspace), `f` (detach VM to floating overlay).
-- **Gaps & per-monitor padding**: `[` / `]` adjust global `CONFIG.GAP` by `2px` (`0–40px`); `Alt + HJKL` / `Alt + Shift + HJKL` add/remove `12px` edge padding; `Shift + p` cycles presets (`0 → 16 → 40 → 80`); `Backspace` clears padding.
+- **Split & arrange**: `u` (H-split), `o` (V-split), `Space` (explode), `r` (remove), `HJKL`/Arrows (focus), `Shift+HJKL` (swap), `Ctrl+HJKL` (resize), `=` (50/50), `0` (reset to Physical 100%).
+- **Pinning & floating**: `p` (content-pin VM `[P]`), `t` (tag-bind VM `[T#]`), `f` (float VM).
+- **Gaps & padding**: `g` cycles global gap (`0 → 6 → 12 → 24px`); `Shift+P` cycles padding presets (`40/0/0/0 → 52/12/12/12 → 64/24/24/24 → 80/40/40/40` T/R/B/L); `Backspace` clears selected monitor padding (`0/0/0/0`).
 
 ---
 
-## 8. Interactive Panels
+## 8. Interactive Panels & Commands
 
-While any input panel is open, managed WM hotkeys are temporarily suspended so your typing is never intercepted; double-tap shortcuts (`META + G`, `META + F8`, `META + F9`) remain active.
+While an input panel is open, managed WM hotkeys suspend so typing passes through; double-tap shortcuts (`META + G`, `META + F8`, `META + F9`) remain active.
+
+On Wayland (`phoenix-river`), input modals support a cursor caret, `Shift`-selection highlight, `Home`/`End`, `Ctrl+Left`/`Right`/`W`/`Backspace` word editing, `Ctrl+A`/`C`/`X`/`V`/`K`/`U`, and key repeat.
 
 ### Help Overlay (`META + /`)
 
-Dynamically lists every bound action in the active mode along with custom overrides, app shortcuts, and VM keybinds. Type to filter live, or press `Space` to switch into the Command Panel.
+Lists active-mode bindings, overrides, app shortcuts, and VM keybinds. Type to filter; `Space` switches to Command Panel.
 
 ### Command Panel (`ALTMETA + /`)
 
-Execute any WM action or built-in command directly, with **Tab completion** and **40-entry persisted history (`↑`/`↓`)**:
+Runs any action in `KEYBIND_ACTIONS` or built-in command, with Tab completion and 40-entry `↑`/`↓` history:
 
-- Any action in `KEYBIND_ACTIONS` (e.g. `rotate`, `mirror h`, `flip_ratio jump`, `gap 8`, `exec_on_tag 2 Firefox`).
-- `kb` / `keybind` and `ukb` / `unkeybind` — live key override management.
-- `meta` — remap `META` / `ALTMETA` modifiers.
-- `rule` / `unrule` / `apply` / `unapply` / `autoapply` — manage rules directly.
+- `gap <toggle|+|-|0..40>` — toggle, step ±2px, or set global gap (`CONFIG.GAP`, auto-saved).
+- `pad <all|v h|t v b|t r b l|edge [+/-]px|focus|clear>` — set per-monitor edge padding (auto-saved per physical screen in `physicalPads`; sets `vm.pad` when focused on a VM).
+- `spawn <command>` — execute shell command asynchronously (`sh -c` / `cmd.exe /c`).
+- `desktop_bg <toggle|on|off>` — toggle live desktop background & status bar (Section 12).
+- `wm_mode <hlwm|fakenotion>` — switch WM mode.
+- `kb` / `keybind` and `ukb` / `unkeybind` — manage key overrides (Section 11).
+- `meta` — remap `META` / `ALTMETA` (Section 11).
+- `rule` / `unrule` / `apply` / `unapply` / `autoapply` — manage rules (Section 9).
 - `rl` / `rv` / `rf` / `r` — restore layouts / VMs / open windows / all.
-- `debug` — inspect startup timing breakdown (`Enter` copies to clipboard).
-- `re` / `quit` — reload or quit Phoenix.
+- `debug` — inspect startup timing (`Enter` copies to clipboard).
+- `re` / `quit` — reload configuration or quit WM host.
 
 ### Repeat Commands
 
-- `ALTMETA + .` (`repeat_last`) repeats the last mutating WM action (ignoring focus/workspace navigation and menus).
-- `CTRL + META + .` (`repeat_nav`) repeats the last navigation command.
-- The bottom line of the HUD displays `<last_nav> | <last_action>`.
+- `ALTMETA + .` (`repeat_last`): repeats last mutating action.
+- `CTRL + META + .` (`repeat_nav`): repeats last navigation action.
+- HUD bottom status line displays `<last_nav> | <last_action>`.
 
 ---
 
 ## 9. Window & Workspace Rules
 
-Press **`CTRL + META + /`** to open the **Rules & App Info Panel**.
-
-The top infobox displays the focused window's `app`, `class`, `bundle_id`, `title`, `location`, `pid`, `hash`, `state`, `frame`, matched rules, and current `workspace` (`ws=<#>`, layout, frame count, tiled/floating). Below it are your **Window Rules (`1..N`)**, **Workspace Rules (`W1..WN`)**, a live syntax preview, and full Tab completion.
+Open the **Rules & App Info Panel** with `CTRL + META + /`. Displays focused window (`app`, `class`, `bundle_id`, `title`, `location`, `pid`, `hash`, `state`, `frame`, matched rules) and workspace metadata above rules and Tab-completed syntax help.
 
 ### Commands
 
 | Command | Effect |
 | :--- | :--- |
-| `rule <match> <attrs...>` | Add or update a Window Rule (tokens in **any order**; merges on same matcher) |
-| `rule ws[=<#\|sp\|*>] <attrs...>` | Add or update a Workspace Rule |
-| `unrule <#\|w#\|match> [attrs...\|clear]` | Remove **only** specified attribute(s), or remove the entire rule with `clear` |
-| `apply [#\|w#\|match]` | Apply all (or selected) rules to currently open windows/workspaces now |
-| `unapply [#\|w#\|match]` | Revert applied rule effects using pre-rule snapshots |
-| `autoapply [on\|off\|toggle]` | Toggle automatic rule application on new windows, startup, and new workspaces |
-| `clear` | Remove all window and workspace rules (in Rules Panel) |
+| `rule <match> <attrs...>` | Add or merge Window Rule (tokens in any order) |
+| `rule ws[=<#\|sp\|*>] <attrs...>` | Add or merge Workspace Rule |
+| `unrule <#\|w#\|match> [attrs...\|clear]` | Remove specific attribute(s), or entire rule with `clear` |
+| `apply [#\|w#\|match]` | Apply rules to open windows/workspaces now |
+| `unapply [#\|w#\|match]` | Revert rule effects using pre-rule snapshots |
+| `autoapply [on\|off\|toggle]` | Toggle auto-application on open, startup, and new workspaces |
+| `clear` | Remove all window and workspace rules |
 
 ### Window Rule Matchers
 
-- **Bare current-window shorthands**: `class` (alias `app`), `title`, `bundle_id`, `class/title`, `bundle_id/title` — automatically filled from the focused window.
-- **Explicit matchers**: `class=<val>`, `bundle_id=<val>`, `title="<val>"`. Values match case-insensitively by substring, or by regex when wrapped in `/.../i`.
+- **Shorthands (from focused window)**: `class` (`app`), `title`, `bundle_id`, `class/title`, `bundle_id/title`.
+- **Explicit**: `class=<val>`, `bundle_id=<val>`, `title="<val>"` (case-insensitive substring, or `/regex/i`).
 
 ### Window Rule Attributes
 
 | Attribute | Values / Behavior |
 | :--- | :--- |
-| `tag=<ws\|sp>` | Route to workspace number (`1..N`), workspace name, or Scratchpad (`sp` / `scratchpad`) |
-| `floating=on\|off` | Float or force-tile the window |
-| `pseudotile=on\|off` | Enable or disable pseudotiling |
-| `pin=on\|off` | Sticky floating window that stays visible and raised across all workspaces |
+| `tag=<ws\|sp>` | Target workspace (`1..N`, name) or Scratchpad (`sp`) |
+| `floating=on\|off` | Float or force-tile |
+| `pseudotile=on\|off` | Enable/disable pseudotiling |
+| `pin=on\|off` | Sticky floating across workspaces |
 | `scratchpad=on\|off` | Route into Scratchpad |
-| `shade=on\|off` | Start shaded / unshaded |
-| `size`, `size-f`, `size-p` | Preferred size (`900x600`, `60%x70%`, `50%`, or **bare** to capture current `WxH`). `size-f` = floating/pin/WS-float (screen %); `size-p` = pseudotile (tile %); `size` = both. |
-| `pos`, `pos-f`, `pos-p` | Preferred position (`center`, `top-left`, `top-right`, `bottom-left`, `bottom-right`, `top`, `bottom`, `left`, `right`, `20%,15%`, `100,80`, or **bare** to capture live `x,y`). `pos-f` = floating; `pos-p` = pseudotile alignment inside tile; `pos` = both. |
-| `geom` | Bare shorthand capturing both live `size` and `pos` |
+| `shade=on\|off` | Start shaded/unshaded |
+| `size`, `size-f`, `size-p` | `900x600`, `60%x70%`, `50%`, or bare (live `WxH`). `size-f` = float/pin; `size-p` = pseudotile; `size` = both |
+| `pos`, `pos-f`, `pos-p` | `center`, edges/corners, `20%,15%`, `100,80`, or bare (live `x,y`). `pos-f` = float; `pos-p` = pseudotile; `pos` = both |
+| `geom` | Bare shorthand capturing live `size` and `pos` |
 | `focus=on\|off` | Focus window when opened |
-| `switchtag=on\|off` | Switch active view to `tag=<ws>` when the window opens |
-| `manage=on\|off` | `off` makes the WM ignore the window completely (useful for launchers/popups) |
-| `once=on\|off` | One-shot rule: auto-deletes itself after matching once |
-| `keys_inactive=on\|off\|<keys>` | Per-app hotkey passthrough: `on` disables all WM hotkeys while focused; comma-separated specs (e.g. `a-h,a-j`) disable only those keys |
-| `keys_panel_enable=all\|off\|<list>` | Companion to `keys_inactive` (alias `keys_enable=`): keeps specified panels and/or arbitrary key specs enabled while `keys_inactive` is active (e.g. `all`, `help,command,rules`, `all,meta-h,a-l`) |
+| `switchtag=on\|off` | Switch to `tag=<ws>` when opened |
+| `manage=on\|off` | `off` ignores window completely |
+| `once=on\|off` | Delete rule after first match |
+| `keys_inactive=on\|off\|<keys>` | Disable all (`on`) or comma-separated keys while window is focused |
+| `keys_panel_enable=all\|off\|<list>` | Keep specified panels (`help,command,rules`) or key specs active during `keys_inactive` |
 
-> **Reactive geometry**: `size`/`size-f`/`size-p` and `pos`/`pos-f`/`pos-p` do not require `floating=on` or `pseudotile=on` in the rule. They activate automatically whenever a matching window enters float, pin, `☁ FLOAT-WS`, `☁ FLOAT-SP`, or pseudotile.
+Geometry attributes (`size*`, `pos*`) are reactive and take effect whenever a window enters float, pin, `FLOAT-WS`, `FLOAT-SP`, or pseudotile.
 
 ### Workspace Rule Attributes
 
 | Attribute | Values / Behavior |
 | :--- | :--- |
-| `preset=<name>` | Default split preset: `full`, `half`, `third`, `middle`, `3col` |
-| `layout=<algo>` | Default frame layout: `vertical`, `horizontal`, `max`, `grid` |
-| `ratio=<10..90>` | Default root split ratio percentage |
-| `floating=on\|off` (`ws-float=`) | Default `ws.floating` or `sp.floating` mode |
+| `preset=<name>` | `full`, `half`, `third`, `middle`, `3col` |
+| `layout=<algo>` | `vertical`, `horizontal`, `max`, `grid` |
+| `ratio=<10..90>` | Root split ratio % |
+| `floating=on\|off` (`ws-float=`) | Default floating state |
 
-Wildcard `ws=*` sets a global default for all workspaces (excluding Scratchpad) and is overridden by specific `ws=<#>` rules.
-
-### Examples
+`ws=*` sets global workspace defaults (excluding Scratchpad); specific `ws=<#>` rules override it.
 
 ```text
 rule class/title pin=on size-f=30%x30% pos-f=bottom-right
@@ -361,171 +359,151 @@ rule class=Calculator floating=on size pos
 rule class="VirtualBox" keys_inactive=on
 rule ws=2 preset=half layout=max ratio=67
 rule sp floating=on
-unrule class/title pin
-unrule w1 layout
 ```
 
 ---
 
-## 10. Persistence & Session Snapshots
-
-`phoenix-hlwm` separates always-on user configuration from on-demand desktop snapshots:
+## 10. Persistence & Snapshots
 
 ### Auto-Saved Preferences (`hlwm_user_prefs_v1`)
 
-Saved immediately on every change and loaded automatically on every Phoenix startup:
+Saved on change and loaded automatically at startup:
 
 - `META` / `ALTMETA` modifiers
-- Window Rules, Workspace Rules, and `autoapply` state
+- Window Rules, Workspace Rules, and `autoapply`
 - Key overrides (`kb` / `ukb`) and App/Window shortcuts (`CTRL + ALTMETA + K`)
-- HUD & tab-bar visibility, global `gap`, active mode (`herbstluftwm` vs `fakeNotionWM`), and Command Panel history
+- `hudVisible`, `desktopBg`, `showFrameTabBars`, `gap`, per-screen `physicalPads`
+- Active mode (`herbstluftwm` vs `fakeNotionWM`) and 40-entry Command Panel history
 
 ### Manual Session Snapshots (`ALTMETA + F5` / `META + F5..F7`)
 
-Stored separately per mode (`hlwm_saved_*` vs `fakenotion_saved_*`) and **not** auto-restored on startup:
+Stored separately per mode (`hlwm_saved_*` vs `fakenotion_saved_*`); never auto-restored at startup:
 
-- **`ALTMETA + F5`**: Save all workspace trees (including `11+`, `ws.floating`, `sp.floating`), Virtual Monitors (`box`, `pad`, `pinned`, `boundWsIndex`, VM keybinds), `monitorTree`, `gap`, `pseudotiled`, `floatRect`, and window-to-frame assignments.
-- **`META + F5`** (`rl`): Restore saved layouts, VMs, padding, and gaps.
-- **`META + F6`** (`rf`): Place currently open windows into their saved frames.
-- **`META + F7`**: Launch closed apps and place them into their saved frames.
-- **`r`** (in `ALTMETA + /`): Restore everything in one step.
+- `ALTMETA + F5`: Save workspaces (`1..N`, `ws.floating`, `sp.floating`), VMs (`box`, `pad`, `pinned`, `boundWsIndex`, VM keybinds), `monitorTree`, `gap`, `pseudotiled`, `floatRect`, and window placements.
+- `META + F5` (`rl`): Restore layouts, VMs, padding, and gaps.
+- `META + F6` (`rf`): Place currently open windows into saved frames.
+- `META + F7`: Launch closed apps and place them into saved frames.
+- `r` (`ALTMETA + /`): Restore layouts, open windows, and closed apps together.
 
 ---
 
 ## 11. Customization & Remapping
 
-### Remapping `META` / `ALTMETA` (`ALTMETA + /` → `meta`)
+### Remapping `META` / `ALTMETA` (`meta`)
 
-Modifiers use `c` (Ctrl), `a` (Alt/Option), `s` (Shift), `m` (Cmd):
+Modifiers: `c` (Ctrl), `a` (Alt/Option), `s` (Shift), `m` (Cmd/Win/Super).
 
 ```text
 meta c-a            # META = Ctrl+Alt, ALTMETA = Ctrl+Alt+Shift
-meta c-a-m          # META = Hyper (Ctrl+Alt+Cmd), ALTMETA = +Shift
+meta c-a-m          # META = Ctrl+Alt+Cmd, ALTMETA = +Shift
 meta a c-s          # Explicit META = Alt, ALTMETA = Ctrl+Shift
 meta altmeta m-s    # Change ALTMETA only
-meta reset          # Restore default Alt / Alt+Shift
+meta reset          # Restore Alt / Alt+Shift
 ```
 
-### Custom Key Overrides (`ALTMETA + /` → `kb` / `ukb`)
+### Custom Key Overrides (`kb` / `ukb`)
+
+Accepts action-first or herbstluftwm-style key-first ordering, including multi-word commands (quote arguments containing spaces):
 
 ```text
-kb zoom m-z                     # Bind any named action to a key
-kb focus left a-left            # Bind action with option
-kb flip_ratio jump a-s-space    # Bind optioned action
-kb rebind a-r a-x               # Move an existing shortcut
-kb add a-space c-space          # Duplicate an existing shortcut
-ukb a-r                         # Disable shortcut or remove override
-ukb 1 2                         # Remove override(s) by list number
-kb reset                        # Clear all overrides
+kb zoom m-z                               # Bind action to key (action-first)
+kb focus left a-left                      # Action with option
+kb a-3 spawn grim "$HOME/Pictures/$(date +%Y-%m-%d-%H%M%S).png"  # Key-first with command args
+kb rebind a-r a-x                         # Move existing shortcut
+kb add a-space c-space                    # Duplicate existing shortcut
+ukb a-r                                   # Disable shortcut or remove custom binding
+ukb 1 2                                   # Remove override(s) by #
+kb reset                                  # Clear all overrides
 ```
 
 ### App / Window Goto Shortcuts (`CTRL + ALTMETA + K`)
 
-Bind any specific window (e.g. `c-s-1`) or entire app class (`class f12`) to a direct jump shortcut. Multiple windows bound to the same key cycle on repeated presses.
+Bind a specific window (`c-s-1`) or app class (`class f12`) to a jump hotkey. Multiple matches cycle on repeated presses.
 
 ---
 
 ## 12. Live Desktop Background & Status Bar (`desktop_bg`)
 
-When `desktop_bg` is enabled, the host renders a live desktop backdrop behind all windows plus an `18px` status bar directly from `.phoenix.js` (`Phoenix.publishHud`) — with **zero WM policy in native code**:
+Renders a live desktop backdrop and `18px` status bar directly from `.phoenix.js` (`Phoenix.publishHud`, zero WM policy in native host code):
 
-- **`herbstluftwm` mode (`META + F11`)**: `#5A8E3A` backdrop, `1px` outer + `5px` inner hollow frame rims (`focused_if_multiple`), and an `18px` `#101010` `panel.sh` **top** bar (workspace tags `#`/`+`/`:`/`.`, active title, `HH:MM, YYYY-MM-DD`).
-- **`fakeNotionWM` mode (`ALTMETA + F11`)**: `#1C1C22` `look_newviolet` backdrop, beveled per-frame segmented tab strips along the top of each tiled frame (`20px` reserved cleanly above clients), `#1C1C22` status bar moved to the **bottom** (`18px` auto-reserved), and floating `META+B` tab bars reserved for visible Scratchpad overlays.
+- **`herbstluftwm` mode (`META + F11`)**: `#5A8E3A` backdrop, `1px` outer + `5px` inner hollow frame rims (`focused_if_multiple`), and `18px` `#101010` `panel.sh` **top** bar (workspace tags `#`/`+`/`:`/`.`, active title, `HH:MM, YYYY-MM-DD`). Active/unfocused window borders on Linux: `#345F0Cef` / `#323232dd`.
+- **`fakeNotionWM` mode (`ALTMETA + F11`)**: `#1C1C22` `look_newviolet` backdrop, beveled segmented per-frame tab strips (`20px` reserved above clients), `18px` `#1C1C22` **bottom** bar (`bottom: 18` auto-reserved), floating tab bar for visible Scratchpad, and `#666699ff` / `#3f3f52dd` window borders on Linux.
 
 ### Toggling & Persistence
 
-Run via Command Panel (`ALTMETA + /`) or bind with `kb`:
-
 ```text
-desktop_bg on       # Enable live backdrop, tab strips, and status bar (auto-starts daemon on macOS)
-desktop_bg off      # Hide surfaces, clear desktopBg pref (stops daemon on macOS)
+desktop_bg on       # Enable backdrop, tab strips, and status bar (auto-starts daemon on macOS)
+desktop_bg off      # Hide surfaces (stops daemon on macOS)
 desktop_bg toggle   # Toggle on/off
 ```
 
-`desktopBg` is stored in `hlwm_user_prefs_v1` (defaults to `on` on Linux, `off` on Windows and macOS until enabled).
-
----
+Default: `on` on Linux, `off` on Windows and macOS (`hlwm_user_prefs_v1.desktopBg`).
 
 ### Linux (`phoenix-river` on River 0.4+ / 0.5+)
 
-The live background (`zwlr_layer_shell_v1` `Layer::Background`) and `18px` status bar (`Layer::Top`) are built directly into `phoenix-river` (Rust).
-
-**Requirements:** Rust toolchain (`cargo`), `river` (0.4+/0.5+), and Node.js (`npm run build`).
+Rendered in-process via `zwlr_layer_shell_v1` (`Layer::Background` + `Layer::Top`), with an in-memory snapshot mirror at `$XDG_RUNTIME_DIR/phoenix-river-hud.json` for external tools such as [scripts/hlwm-bg.mjs](scripts/hlwm-bg.mjs).
 
 ```sh
-# 1. Build .phoenix.js + release phoenix-river and launch River (nested or native TTY)
+# Build .phoenix.js + release phoenix-river and launch River (nested or TTY)
 ./run_river.sh --build
 
-# Optional: apply fractional/integer HiDPI scale (e.g. 1.25, 1.5, 2)
+# Fractional/integer HiDPI scale (1.25, 1.5, 2, ...)
 ./run_river.sh --scale 1.5
 ```
 
-Manual build & run:
+Manual build & test:
 
 ```sh
 npm run build
-cargo build --manifest-path linux/Cargo.toml --release
 cargo test --manifest-path linux/Cargo.toml
+cargo build --manifest-path linux/Cargo.toml --release
 river -c "./linux/target/release/phoenix-river --config $(pwd)/.phoenix.js --debug"
 ```
 
-Note: `run_river.sh` automatically checks timestamps and rebuilds `.phoenix.js` or `phoenix-river` whenever files under `src/` or `linux/` change.
+Options for `./run_river.sh`: `--build`, `--release` (default), `--debug-build`, `--scale <factor>`, `--config <path>`, `--attach <display>`. `run_river.sh` automatically rebuilds `.phoenix.js` or `phoenix-river` if `src/` or `linux/` has newer changes.
 
----
+Optional Kitty wallpaper panel:
+
+```sh
+kitten panel --edge=background -o background=#5A8E3A -o font_size=11 \
+  node "$(pwd)/scripts/hlwm-bg.mjs"
+```
 
 ### Windows (`phoenix-win`)
 
-The live background (`DesktopBgForm`, click-through `HWND_BOTTOM`) and `18px` status bar (`TopBarForm`, `TopMost`) are built directly into `phoenix-win.exe` (C# / .NET 10 WinForms, zero disk writes).
-
-**Requirements:** .NET 10 SDK (x64 Windows) and Node.js.
+Rendered in-process via `DesktopBgForm` (`HWND_BOTTOM`, click-through) and `TopBarForm` (`18px`, `TopMost`), zero disk writes. Requires .NET 10 SDK (x64 Windows) and Node.js:
 
 ```powershell
-# 1. Build shared .phoenix.js
 npm run build
-
-# 2. Build (or publish) phoenix-win
 dotnet build win\PhoenixWin.csproj
 dotnet test win\tests\PhoenixWin.Tests
-# Standalone single-file exe (requires .NET 10 Desktop Runtime):
+# Optional single-file exe (requires .NET 10 Desktop Runtime):
 dotnet publish win\PhoenixWin.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true
 
-# 3. Launch (loads %USERPROFILE%\.phoenix.js or local .phoenix.js)
 .\win\bin\Debug\net10.0-windows\phoenix-win.exe
 ```
 
-Once running, press `ALTMETA + /` and run `desktop_bg on`.
+Enable at runtime via `ALTMETA + /` → `desktop_bg on`.
 
----
+### macOS (`phoenix-hlwm-bg` for `Phoenix.app`)
 
-### macOS (`phoenix-hlwm-bg` Companion Daemon for `Phoenix.app`)
-
-On macOS, a standalone ~350-line Swift/AppKit helper (`mac/phoenix-hlwm-bg`) renders the desktop backdrop (`NSWindow` at `kCGDesktopWindowLevel + 1`, stationary across Spaces) and optional `18pt` status bar over a zero-disk-write Unix domain socket (`/tmp/phoenix-hlwm-hud.sock`) without modifying stock `Phoenix.app`.
-
-**Requirements:** Xcode Command Line Tools (`swiftc`), [Phoenix](https://kasper.github.io/phoenix/), and `.phoenix.js` built/linked (`~/.phoenix.js`).
+Rendered by a standalone Swift/AppKit daemon (`mac/phoenix-hlwm-bg`, `NSWindow` at `kCGDesktopWindowLevel + 1`) receiving snapshots over `/tmp/phoenix-hlwm-hud.sock` with zero changes to `Phoenix.app`. Requires Xcode Command Line Tools (`swiftc`):
 
 ```sh
-# 1. Build shared .phoenix.js
 npm run build
-
-# 2. Build and install phoenix-hlwm-bg into ~/.local/bin/
-./mac/build.sh --install
+./mac/build.sh --install    # Builds and installs to ~/.local/bin/phoenix-hlwm-bg
 ```
 
-**Running:**
-- **Automatic (recommended):** With `phoenix-hlwm-bg` installed in `~/.local/bin` (or on `$PATH`), press `ALTMETA + /` inside Phoenix and run `desktop_bg on`. `Phoenix.app` automatically starts `phoenix-hlwm-bg`, pushes updates over `/tmp/phoenix-hlwm-hud.sock`, and stops it on `desktop_bg off` (the daemon also auto-exits when `Phoenix.app` quits).
-- **Manual / background bar off (to avoid overlapping the macOS menu bar):**
-
-```sh
-./mac/build/phoenix-hlwm-bg --no-bar
-```
-
-Flags: `--bar` (default, `18pt` bar; auto-hides for fullscreen apps and moves to bottom in `fakeNotionWM`), `--no-bar` (background frames/tab strips only), `--no-phoenix-watch`.
+- **Automatic**: With `phoenix-hlwm-bg` on `$PATH` (or `~/.local/bin`), `ALTMETA + /` → `desktop_bg on` launches the daemon and `desktop_bg off` stops it; it also exits automatically when `Phoenix.app` quits.
+- **Manual / flags**: `./mac/build/phoenix-hlwm-bg [--bar|--no-bar] [--no-phoenix-watch]` (`--no-bar` keeps only background frames/tab strips below the macOS menu bar).
 
 ---
 
-## 13. macOS Notes & Troubleshooting
+## 13. Platform Notes & Troubleshooting
 
-- **Accessibility permissions**: After updating Phoenix or macOS, toggle Phoenix off and back on in *System Settings → Privacy & Security → Accessibility* if windows stop moving or focusing.
-- **Startup latency**: Run `debug` in `ALTMETA + /` and press `Enter` to copy the startup timing breakdown. JS initialization takes ~`20ms`; multi-second reload delays on macOS are typically caused by Phoenix's native `PHAXObserver` waiting on unresponsive or App-Nap background processes.
-- **Native macOS tabs (`Cmd+T` / `Cmd+W`)**: Apps using `NSWindowTabGroup` (Finder, Safari, Ghostty, Terminal) are automatically adopted into a single tracked tile entry, while multi-window browsers and Electron apps (Firefox, Chrome, VS Code, Cursor) are excluded from native-tab merging so `Cmd+N` windows remain independent tiles.
-- **Pause / Passthrough**: If an app conflicts with `Alt` shortcuts temporarily, press `ALTMETA + F12` to pass all managed hotkeys through (or add a permanent `rule class=<App> keys_inactive=on` rule). Press `META + F12` to pause window management entirely without disturbing your layout.
+- **macOS — Accessibility**: Toggle Phoenix off and back on under *System Settings → Privacy & Security → Accessibility* after macOS or Phoenix updates if window movement stops.
+- **macOS — Native tabs (`Cmd+T` / `Cmd+W`)**: `NSWindowTabGroup` apps (Finder, Safari, Ghostty, Terminal) merge into one tracked tile; Firefox, Chrome, VS Code, and Electron stay independent per `Cmd+N` window.
+- **macOS — Startup latency**: Run `debug` in `ALTMETA + /` (`Enter` copies timing). JS load takes ~20ms; multi-second delays stem from Phoenix `PHAXObserver` attaching to unresponsive/App-Nap apps.
+- **Linux — HiDPI & VT switching**: Pass `--scale <factor>` (`phoenix-river --scale 1.5` or `./run_river.sh --scale 1.5`) so scale re-applies across VT switches and `Xft.dpi` syncs for XWayland. `run_river.sh` sets `XKB_DEFAULT_OPTIONS=srvrkeys:none` so `CTRL + META + F-keys` reach `phoenix-river` instead of switching TTYs (`sudo chvt <N>` switches manually if needed). `quit` invokes `river_window_manager_v1.exit_session()`.
+- **Windows — Logging & recovery**: Pass `--debug` to `phoenix-win.exe` for verbose `phoenix-win.log` diagnostics under `%APPDATA%\phoenix-win\`. Parked windows are tracked in a crash-recovery ledger and restored on startup if `phoenix-win` terminates uncleanly.
+- **Pause / Passthrough**: `ALTMETA + F12` passes all managed hotkeys through temporarily (or use `rule class=<App> keys_inactive=on`); `META + F12` pauses window management without altering frames.
