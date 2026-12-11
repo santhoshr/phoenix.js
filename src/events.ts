@@ -881,22 +881,72 @@ export function registerEvents(): void {
     if (!loc || loc.type !== 'floating_frame') return;
     const ff = loc.frame;
     if (ff.tabs[ff.activeTab] !== h) return;
-    if (isResize && (ff.maxH || ff.maxV)) {
-      ff.maxH = false;
-      ff.maxV = false;
-      ff.floatMaxH = null;
-      ff.floatMaxV = null;
-    } else if (ff.maxH || ff.maxV) {
-      return;
-    }
+    const isPseudo = STATE.pseudotiled.has(h);
+    const meta = STATE.windows[h];
+    if (!meta) return;
     try {
       const live = win.frame();
       if (!live || live.width < 100 || live.height < 60) return;
-      ff.floatRect = { ...live };
-      for (const th of ff.tabs) {
-        if (STATE.windows[th]) {
-          STATE.windows[th].floatRect = { ...live };
-          STATE.windows[th].lastAppliedRect = th === h ? { ...live } : null;
+      const prev = meta.lastAppliedRect || (isPseudo ? meta.pseudoFloatRect : ff.floatRect);
+      const sizeChanged =
+        isResize ||
+        !prev ||
+        Math.abs(live.width - prev.width) > 3 ||
+        Math.abs(live.height - prev.height) > 3;
+
+      if (!isPseudo) {
+        if (sizeChanged && (ff.maxH || ff.maxV)) {
+          ff.maxH = false;
+          ff.maxV = false;
+          ff.floatMaxH = null;
+          ff.floatMaxV = null;
+        } else if (ff.maxH || ff.maxV) {
+          return;
+        }
+      } else if (sizeChanged) {
+        meta.floatMaxH = null;
+        meta.floatMaxV = null;
+      }
+
+      if (!sizeChanged && prev) {
+        const dx = Math.round(live.x - prev.x);
+        const dy = Math.round(live.y - prev.y);
+        if (ff.floatRect) {
+          ff.floatRect = {
+            x: Math.round(ff.floatRect.x + dx),
+            y: Math.round(ff.floatRect.y + dy),
+            width: ff.floatRect.width,
+            height: ff.floatRect.height,
+          };
+        } else {
+          ff.floatRect = { ...live };
+        }
+        for (const th of ff.tabs) {
+          const tMeta = STATE.windows[th];
+          if (!tMeta) continue;
+          if (th === h && isPseudo) {
+            tMeta.pseudoFloatRect = { ...live };
+          } else if (tMeta.pseudoFloatRect) {
+            tMeta.pseudoFloatRect = {
+              x: Math.round(tMeta.pseudoFloatRect.x + dx),
+              y: Math.round(tMeta.pseudoFloatRect.y + dy),
+              width: tMeta.pseudoFloatRect.width,
+              height: tMeta.pseudoFloatRect.height,
+            };
+          }
+          tMeta.floatRect = { ...ff.floatRect };
+          tMeta.lastAppliedRect = th === h ? { ...live } : null;
+        }
+      } else if (isPseudo) {
+        meta.pseudoFloatRect = { ...live };
+        meta.lastAppliedRect = { ...live };
+      } else {
+        ff.floatRect = { ...live };
+        for (const th of ff.tabs) {
+          const tMeta = STATE.windows[th];
+          if (!tMeta || STATE.pseudotiled.has(th)) continue;
+          tMeta.floatRect = { ...live };
+          tMeta.lastAppliedRect = th === h ? { ...live } : null;
         }
       }
       const scr =

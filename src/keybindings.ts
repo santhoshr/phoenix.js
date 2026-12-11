@@ -37,6 +37,7 @@ import {
   hlwmCloseOrKill,
   hlwmCloseOrRemove,
   hlwmCycleAllWindows,
+  hlwmCycleFramePseudotile,
   hlwmCycleLayout,
   hlwmFastStrip,
   hlwmFlipRatio,
@@ -707,6 +708,7 @@ function registerHerbstluftWMKeybindings(): void {
   bindKey('f', ALTMOD, () => toggleNativeFullScreen(), 'fullscreen');
   bindKey('f', CTRLMOD, () => toggleFloatFocusedWindow(), 'float');
   bindKey('p', MOD, () => hlwmTogglePseudotile(), 'pseudotile');
+  bindKey('p', ALTMOD, () => hlwmCycleFramePseudotile(), 'cycle_frame_pseudotile');
   bindKey('m', ALTMOD, () => hlwmMinimizeFocusedWindow(), 'minimize');
   bindKey('m', CTRLMOD, () => hlwmUnminimizeLastWindow(), 'unminimize');
 
@@ -771,6 +773,7 @@ function registerFakeNotionWMKeybindings(): void {
   bindKey('space', CTRLMOD, () => hlwmSplitExplode(), 'explode');
   bindKey('f', CTRLMOD, () => toggleFloatFocusedWindow(), 'float');
   bindKey('p', MOD, () => hlwmTogglePseudotile(), 'pseudotile');
+  bindKey('p', ALTMOD, () => hlwmCycleFramePseudotile(), 'cycle_frame_pseudotile');
   bindKey('m', ALTMOD, () => hlwmMinimizeFocusedWindow(), 'minimize');
   bindKey('m', CTRLMOD, () => hlwmUnminimizeLastWindow(), 'unminimize');
 }
@@ -1271,8 +1274,14 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
   {
     name: 'pseudotile',
     defaultKeys: 'META+P',
-    desc: 'Toggle pseudotile (keep preferred size centered inside tile)',
+    desc: 'Toggle pseudotile (individual size inside tiled/floating frame)',
     resolve: () => () => hlwmTogglePseudotile(),
+  },
+  {
+    name: 'cycle_frame_pseudotile',
+    defaultKeys: 'ALTMETA+P',
+    desc: 'Cycle frame pseudotile (on -> off -> toggle/invert original)',
+    resolve: () => () => hlwmCycleFramePseudotile(),
   },
   {
     name: 'shade',

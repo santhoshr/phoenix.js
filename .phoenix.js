@@ -1413,13 +1413,51 @@
     } catch (e) {
     }
   }
+  function ensureFloatingClientPseudotileDefault(win, h, frame, initRect) {
+    STATE.pseudotiled.add(h);
+    const meta = STATE.windows[h];
+    if (!meta) return;
+    if (initRect && initRect.width >= 100 && initRect.height >= 60) {
+      meta.pseudoFloatRect = { ...initRect };
+      return;
+    }
+    if (meta.pseudoFloatRect && meta.pseudoFloatRect.width >= 100 && meta.pseudoFloatRect.height >= 60) {
+      return;
+    }
+    if (win && !STATE.parked.has(h)) {
+      try {
+        const live = win.frame();
+        if (live && live.width >= 100 && live.height >= 60) {
+          meta.pseudoFloatRect = { ...live };
+          return;
+        }
+      } catch (e) {
+      }
+    }
+    if (meta.floatRect && meta.floatRect.width >= 100 && meta.floatRect.height >= 60) {
+      meta.pseudoFloatRect = { ...meta.floatRect };
+    } else if (frame.floatRect && frame.floatRect.width >= 100 && frame.floatRect.height >= 60) {
+      meta.pseudoFloatRect = { ...frame.floatRect };
+    }
+  }
   function attachWindowToFrame(win, frame) {
     if (!win || !frame) return null;
     const h = registerWindow(win);
     if (!h) return null;
+    let capturedPreAttachRect = null;
+    if (frame.isFloating && !STATE.parked.has(h)) {
+      try {
+        const live = win.frame();
+        if (live && live.width >= 100 && live.height >= 60) {
+          capturedPreAttachRect = { ...live };
+        }
+      } catch (e) {
+      }
+    }
     detachWindowEverywhere(h, frame.id);
     frame.tabs.push(h);
     frame.activeTab = frame.tabs.length - 1;
+    frame.pseudoCycle = null;
     normalizeFrameTabsAndScroll(frame);
     if (frame.isFloating) {
       STATE.floating.add(h);
@@ -1431,14 +1469,19 @@
           wsIndex: attachedLoc.workspace ? attachedLoc.workspace.index : attachedLoc.screenState.activeWsIndex,
           frameId: frame.id
         };
+        ensureFloatingClientPseudotileDefault(win, h, frame, capturedPreAttachRect);
         if (frame.floatRect) {
           STATE.windows[h].floatRect = { ...frame.floatRect };
         }
+      } else {
+        ensureFloatingClientPseudotileDefault(win, h, frame, capturedPreAttachRect);
       }
     } else {
       STATE.floating.delete(h);
+      STATE.pseudotiled.delete(h);
       if (STATE.windows[h]) {
         STATE.windows[h].returnPlacement = null;
+        STATE.windows[h].pseudoFloatRect = null;
       }
     }
     if (STATE.windows[h]) {
@@ -3053,18 +3096,58 @@
     }
     return { dx: Math.round(dx), dy: Math.round(dy) };
   }
-  function applyFloatingRect(win, hash, rect) {
+  function applyFloatingRect(win, hash, rect, options) {
     setEventGuard(180);
+    const mode = options?.mode || "resize";
     const loc = findWindowLocation(hash);
+    const isPseudo = STATE.pseudotiled.has(hash);
     if (loc && loc.type === "floating_frame") {
-      loc.frame.floatRect = { ...rect };
-      for (const th of loc.frame.tabs) {
-        if (STATE.windows[th]) {
-          STATE.windows[th].floatRect = { ...rect };
-          STATE.windows[th].lastAppliedRect = th === hash ? { ...rect } : null;
+      if (mode === "move") {
+        const prevBase = (isPseudo ? STATE.windows[hash]?.pseudoFloatRect : null) || loc.frame.floatRect || rect;
+        const dx = Math.round(rect.x - prevBase.x);
+        const dy = Math.round(rect.y - prevBase.y);
+        if (loc.frame.floatRect) {
+          loc.frame.floatRect = {
+            x: Math.round(loc.frame.floatRect.x + dx),
+            y: Math.round(loc.frame.floatRect.y + dy),
+            width: isPseudo ? loc.frame.floatRect.width : rect.width,
+            height: isPseudo ? loc.frame.floatRect.height : rect.height
+          };
+        } else {
+          loc.frame.floatRect = { ...rect };
+        }
+        for (const th of loc.frame.tabs) {
+          const tMeta = STATE.windows[th];
+          if (!tMeta) continue;
+          if (th === hash && isPseudo) {
+            tMeta.pseudoFloatRect = { ...rect };
+          } else if (tMeta.pseudoFloatRect) {
+            tMeta.pseudoFloatRect = {
+              x: Math.round(tMeta.pseudoFloatRect.x + dx),
+              y: Math.round(tMeta.pseudoFloatRect.y + dy),
+              width: tMeta.pseudoFloatRect.width,
+              height: tMeta.pseudoFloatRect.height
+            };
+          }
+          tMeta.floatRect = { ...loc.frame.floatRect };
+          tMeta.lastAppliedRect = th === hash ? { ...rect } : null;
+        }
+      } else if (isPseudo) {
+        if (STATE.windows[hash]) {
+          STATE.windows[hash].pseudoFloatRect = { ...rect };
+          STATE.windows[hash].lastAppliedRect = { ...rect };
+        }
+      } else {
+        loc.frame.floatRect = { ...rect };
+        for (const th of loc.frame.tabs) {
+          const tMeta = STATE.windows[th];
+          if (!tMeta || STATE.pseudotiled.has(th)) continue;
+          tMeta.floatRect = { ...rect };
+          tMeta.lastAppliedRect = th === hash ? { ...rect } : null;
         }
       }
     } else if (STATE.windows[hash]) {
+      if (isPseudo) STATE.windows[hash].pseudoFloatRect = { ...rect };
       STATE.windows[hash].floatRect = { ...rect };
       STATE.windows[hash].lastAppliedRect = { ...rect };
     }
@@ -3099,7 +3182,7 @@
       width: Math.round(curRect.width),
       height: Math.round(curRect.height)
     };
-    applyFloatingRect(fl.win, fl.hash, nextRect);
+    applyFloatingRect(fl.win, fl.hash, nextRect, { mode: "move" });
     return true;
   }
   function hlwmResizeFloatingWindow(dir) {
@@ -3114,7 +3197,7 @@
     const clearAxisMax = (horizontal) => {
       const loc = findWindowLocation(fl.hash);
       const meta = STATE.windows[fl.hash];
-      if (loc && loc.type === "floating_frame") {
+      if (loc && loc.type === "floating_frame" && !STATE.pseudotiled.has(fl.hash)) {
         if (horizontal) {
           loc.frame.maxH = false;
           loc.frame.floatMaxH = null;
@@ -3144,7 +3227,7 @@
         growRect.height = Math.round(curRect.height - dy);
       }
       clearAxisMax(isHoriz);
-      applyFloatingRect(fl.win, fl.hash, growRect);
+      applyFloatingRect(fl.win, fl.hash, growRect, { mode: "resize" });
       return true;
     }
     const MIN_W = 160;
@@ -3168,7 +3251,7 @@
       shrinkRect.height = Math.max(MIN_H, Math.round(curRect.height / 2));
     }
     clearAxisMax(isHoriz);
-    applyFloatingRect(fl.win, fl.hash, shrinkRect);
+    applyFloatingRect(fl.win, fl.hash, shrinkRect, { mode: "resize" });
     return true;
   }
   function resetFocusedFloatingWindow() {
@@ -3181,7 +3264,7 @@
       width: Math.round(svf.width * 0.64),
       height: Math.round(svf.height * 0.68)
     };
-    applyFloatingRect(fl.win, fl.hash, rect);
+    applyFloatingRect(fl.win, fl.hash, rect, { mode: "resize" });
     if (STATE.windows[fl.hash]) {
       STATE.windows[fl.hash].floatMaxH = null;
       STATE.windows[fl.hash].floatMaxV = null;
@@ -3206,7 +3289,7 @@
       width: w,
       height: h
     };
-    applyFloatingRect(fl.win, fl.hash, rect);
+    applyFloatingRect(fl.win, fl.hash, rect, { mode: "move" });
     if (STATE.windows[fl.hash]) {
       STATE.windows[fl.hash].floatMaxH = null;
       STATE.windows[fl.hash].floatMaxV = null;
@@ -3235,7 +3318,7 @@
     else y += stepY;
     x = Math.max(svf.x, Math.min(svf.x + svf.width - w, x));
     y = Math.max(svf.y, Math.min(svf.y + svf.height - h, y));
-    applyFloatingRect(fl.win, fl.hash, { x, y, width: w, height: h });
+    applyFloatingRect(fl.win, fl.hash, { x, y, width: w, height: h }, { mode: "move" });
     return true;
   }
   function hlwmFocusFromFloating(dir) {
@@ -3573,21 +3656,116 @@
     renderFrameTabBars(scr);
     notifyToast(`Moved ${getWindowShortName(h).slice(0, 18)} → ${targetWs.name}`, 1.1);
   }
+  function initTiledPseudotileSizeForHash(h, bounds) {
+    const meta = STATE.windows[h];
+    if (!meta) return;
+    let curW = 0;
+    let curH = 0;
+    if (meta.win && !STATE.parked.has(h)) {
+      try {
+        const live = meta.win.frame();
+        if (live) {
+          curW = live.width;
+          curH = live.height;
+        }
+      } catch (e) {
+      }
+    }
+    const rulePt = resolveRulePseudotileRectForHash(h, bounds);
+    if (rulePt && rulePt.hasSize) {
+      meta.floatRect = { ...rulePt.rect };
+    } else if (!meta.floatRect || meta.floatRect.width < 100 || meta.floatRect.height < 60) {
+      const targetW = curW >= 240 ? Math.round(curW * 0.68) : Math.round(bounds.width * 0.55);
+      const targetH = curH >= 180 ? Math.round(curH * 0.68) : Math.round(bounds.height * 0.6);
+      meta.floatRect = {
+        x: Math.round(bounds.x + (bounds.width - targetW) / 2),
+        y: Math.round(bounds.y + (bounds.height - targetH) / 2),
+        width: Math.max(200, targetW),
+        height: Math.max(140, targetH)
+      };
+    }
+  }
+  function setFloatingClientPseudotile(h, enable, frame) {
+    const meta = STATE.windows[h];
+    if (enable) {
+      STATE.pseudotiled.add(h);
+      if (meta) {
+        if (!meta.pseudoFloatRect || meta.pseudoFloatRect.width < 100 || meta.pseudoFloatRect.height < 60) {
+          let captured = null;
+          if (meta.win && !STATE.parked.has(h)) {
+            try {
+              const live = meta.win.frame();
+              if (live && live.width >= 100 && live.height >= 60) captured = { ...live };
+            } catch (e) {
+            }
+          }
+          meta.pseudoFloatRect = captured || (frame?.floatRect ? { ...frame.floatRect } : null) || (meta.floatRect ? { ...meta.floatRect } : null);
+        }
+        meta.lastAppliedRect = null;
+      }
+    } else {
+      if (STATE.pseudotiled.has(h) && meta && meta.win && !STATE.parked.has(h)) {
+        try {
+          const live = meta.win.frame();
+          if (live && live.width >= 100 && live.height >= 60) {
+            meta.pseudoFloatRect = { ...live };
+          }
+        } catch (e) {
+        }
+      }
+      STATE.pseudotiled.delete(h);
+      if (meta) meta.lastAppliedRect = null;
+    }
+  }
   function hlwmTogglePseudotile() {
     const ctx = getActiveTreeContext();
     const win = getActiveContextWindow();
     if (!win) return;
     const h = registerWindow(win);
     if (!h) return;
-    if (STATE.floating.has(h)) {
-      notifyToast("Window is floating (tile it first to pseudotile)", 1.3);
+    const loc = findWindowLocation(h);
+    if (loc && loc.type === "floating_frame") {
+      if (loc.isScratchpad) {
+        loc.screenState.scratchpad.focused = true;
+        loc.screenState.scratchpad.activeFloatingFrameId = loc.frame.id;
+      } else if (loc.workspace) {
+        const vm = loc.screenState.virtualMonitors.find((v) => v.visible && v.wsIndex === loc.workspace.index);
+        loc.screenState.scratchpad.focused = false;
+        if (vm) {
+          loc.screenState.activeVirtualMonitorId = vm.id;
+          loc.screenState.lastVirtualMonitorId = vm.id;
+        } else if (loc.workspace.index === loc.screenState.activeWsIndex) {
+          loc.screenState.activeVirtualMonitorId = null;
+        }
+        loc.workspace.activeFloatingFrameId = loc.frame.id;
+      }
+      loc.frame.activeTab = loc.tabIndex;
+      loc.frame.pseudoCycle = null;
+      normalizeFrameTabsAndScroll(loc.frame);
+      const nextEnable = !STATE.pseudotiled.has(h);
+      setFloatingClientPseudotile(h, nextEnable, loc.frame);
+      applyLayout(ctx.screen, { forceResize: true, raiseActive: true, focusActive: true });
+      notifyToast(
+        nextEnable ? `◰ Pseudotile ON: ${getWindowShortName(h).slice(0, 18)}` : `Frame-tiled (◰ OFF): ${getWindowShortName(h).slice(0, 18)}`,
+        1.1
+      );
       return;
     }
-    const loc = findWindowLocation(h);
+    if (STATE.floating.has(h)) {
+      const nextEnable = !STATE.pseudotiled.has(h);
+      setFloatingClientPseudotile(h, nextEnable, null);
+      applyLayout(ctx.screen, { forceResize: true, raiseActive: true, focusActive: true });
+      notifyToast(
+        nextEnable ? `◰ Pseudotile ON: ${getWindowShortName(h).slice(0, 18)}` : `Frame-tiled (◰ OFF): ${getWindowShortName(h).slice(0, 18)}`,
+        1.1
+      );
+      return;
+    }
     if (loc && loc.type === "scratchpad") {
       loc.screenState.scratchpad.focused = true;
       loc.screenState.scratchpad.activeFrameId = loc.frame.id;
       loc.frame.activeTab = loc.tabIndex;
+      loc.frame.pseudoCycle = null;
       normalizeFrameTabsAndScroll(loc.frame);
     } else if (loc && loc.type === "workspace") {
       const vm = loc.screenState.virtualMonitors.find((v) => v.visible && v.wsIndex === loc.workspace.index);
@@ -3600,6 +3778,7 @@
       }
       loc.workspace.activeFrameId = loc.frame.id;
       loc.frame.activeTab = loc.tabIndex;
+      loc.frame.pseudoCycle = null;
       normalizeFrameTabsAndScroll(loc.frame);
     }
     const meta = STATE.windows[h];
@@ -3636,29 +3815,7 @@
       return;
     }
     if (meta) {
-      let curW = 0;
-      let curH = 0;
-      try {
-        const live = win.frame();
-        if (live) {
-          curW = live.width;
-          curH = live.height;
-        }
-      } catch (e) {
-      }
-      const rulePt = resolveRulePseudotileRectForHash(h, ctx.bounds);
-      if (rulePt && rulePt.hasSize) {
-        meta.floatRect = { ...rulePt.rect };
-      } else if (!meta.floatRect || meta.floatRect.width < 100 || meta.floatRect.height < 60) {
-        const targetW = curW >= 240 ? Math.round(curW * 0.68) : Math.round(ctx.bounds.width * 0.55);
-        const targetH = curH >= 180 ? Math.round(curH * 0.68) : Math.round(ctx.bounds.height * 0.6);
-        meta.floatRect = {
-          x: Math.round(ctx.bounds.x + (ctx.bounds.width - targetW) / 2),
-          y: Math.round(ctx.bounds.y + (ctx.bounds.height - targetH) / 2),
-          width: Math.max(200, targetW),
-          height: Math.max(140, targetH)
-        };
-      }
+      initTiledPseudotileSizeForHash(h, ctx.bounds);
       for (const sh of siblingTabHashes) {
         STATE.pseudotiled.add(sh);
         if (STATE.windows[sh]) {
@@ -3671,6 +3828,67 @@
     }
     applyLayout(ctx.screen, { forceResize: true, raiseActive: true, focusActive: true });
     notifyToast(`◰ Pseudotile ON: ${getWindowShortName(h).slice(0, 18)}`, 1.1);
+  }
+  function hlwmCycleFramePseudotile() {
+    const ctx = getActiveTreeContext();
+    const resolved = resolveActiveActionFrame(ctx);
+    const frame = resolved ? resolved.frame : null;
+    if (!frame || frame.tabs.length === 0) {
+      notifyToast("Frame is empty", 1.1);
+      return;
+    }
+    const isFloatingFrame = Boolean(frame.isFloating);
+    if (!frame.pseudoCycle || frame.pseudoCycle.step === "toggle") {
+      const baseStates2 = {};
+      for (const th of frame.tabs) {
+        baseStates2[th] = STATE.pseudotiled.has(th);
+      }
+      frame.pseudoCycle = { step: "on", baseStates: baseStates2 };
+      for (const th of frame.tabs) {
+        if (isFloatingFrame) {
+          setFloatingClientPseudotile(th, true, frame);
+        } else {
+          initTiledPseudotileSizeForHash(th, ctx.bounds);
+          STATE.pseudotiled.add(th);
+          if (STATE.windows[th]) STATE.windows[th].lastAppliedRect = null;
+        }
+      }
+      applyLayout(ctx.screen, { forceResize: true, raiseActive: true, focusActive: true });
+      notifyToast(`${frame.id}: ◰ Pseudotile ALL ON (1/3: on→off→toggle)`, 1.2);
+      return;
+    }
+    if (frame.pseudoCycle.step === "on") {
+      frame.pseudoCycle.step = "off";
+      for (const th of frame.tabs) {
+        if (isFloatingFrame) {
+          setFloatingClientPseudotile(th, false, frame);
+        } else {
+          STATE.pseudotiled.delete(th);
+          if (STATE.windows[th]) STATE.windows[th].lastAppliedRect = null;
+        }
+      }
+      applyLayout(ctx.screen, { forceResize: true, raiseActive: true, focusActive: true });
+      notifyToast(`${frame.id}: Frame-tiled ALL OFF (2/3: on→off→toggle)`, 1.2);
+      return;
+    }
+    frame.pseudoCycle.step = "toggle";
+    const baseStates = frame.pseudoCycle.baseStates || {};
+    for (const th of frame.tabs) {
+      const orig = baseStates[th] !== void 0 ? baseStates[th] : isFloatingFrame;
+      const nextEnable = !orig;
+      if (isFloatingFrame) {
+        setFloatingClientPseudotile(th, nextEnable, frame);
+      } else if (nextEnable) {
+        initTiledPseudotileSizeForHash(th, ctx.bounds);
+        STATE.pseudotiled.add(th);
+        if (STATE.windows[th]) STATE.windows[th].lastAppliedRect = null;
+      } else {
+        STATE.pseudotiled.delete(th);
+        if (STATE.windows[th]) STATE.windows[th].lastAppliedRect = null;
+      }
+    }
+    applyLayout(ctx.screen, { forceResize: true, raiseActive: true, focusActive: true });
+    notifyToast(`${frame.id}: ◰ Pseudotile INVERTED (3/3: on→off→toggle)`, 1.2);
   }
   function getFocusedPseudotiledWindow() {
     const win = getActiveContextWindow();
@@ -4896,10 +5114,13 @@
         const tabsToMove = [...focusedFloatFrame.tabs];
         for (const h of tabsToMove) {
           STATE.floating.delete(h);
+          STATE.pseudotiled.delete(h);
           if (!recipient.tabs.includes(h)) recipient.tabs.push(h);
           if (STATE.windows[h]) {
             STATE.windows[h].floatMaxH = null;
             STATE.windows[h].floatMaxV = null;
+            STATE.windows[h].pseudoFloatRect = null;
+            STATE.windows[h].returnPlacement = null;
             STATE.windows[h].lastAppliedRect = null;
           }
           STATE.tagged.delete(h);
@@ -4949,6 +5170,20 @@
           for (const h of ff.tabs) {
             STATE.floating.add(h);
             if (STATE.windows[h]) {
+              let capturedRect = null;
+              if (STATE.windows[h].win && !STATE.parked.has(h)) {
+                try {
+                  const live = STATE.windows[h].win.frame();
+                  if (live && live.width >= 100 && live.height >= 60) capturedRect = { ...live };
+                } catch (e) {
+                }
+              }
+              ensureFloatingClientPseudotileDefault(
+                STATE.windows[h].win,
+                h,
+                ff,
+                capturedRect || ff.floatRect
+              );
               STATE.windows[h].floatRect = { ...ff.floatRect };
               STATE.windows[h].lastAppliedRect = null;
               STATE.windows[h].lastPlacement = {
@@ -4957,6 +5192,8 @@
                 wsIndex: ctx.workspace.index,
                 frameId: ff.id
               };
+            } else {
+              STATE.pseudotiled.add(h);
             }
           }
           ctx.workspace.activeFloatingFrameId = ff.id;
@@ -5054,6 +5291,7 @@
         const ff = createFloatingFrameNode(fRect, h);
         ffList.push(ff);
         STATE.floating.add(h);
+        ensureFloatingClientPseudotileDefault(meta?.win, h, ff, fRect);
         if (meta) {
           meta.floatRect = { ...fRect };
           meta.lastPlacement = {
@@ -5606,9 +5844,11 @@
         unparkWindow(activeHash);
         const baseFloatRect = targetFrame.floatRect || activeMeta.floatRect;
         if (baseFloatRect) {
-          const effRect = getEffectiveFrameRect(targetFrame, baseFloatRect, ctx.bounds, CONFIG.GAP);
-          const targetRect = getWindowTargetRect(activeHash, effRect);
           targetFrame.floatRect = { ...baseFloatRect };
+          if (STATE.pseudotiled.has(activeHash) && (!activeMeta.pseudoFloatRect || activeMeta.pseudoFloatRect.width < 100 || activeMeta.pseudoFloatRect.height < 60)) {
+            activeMeta.pseudoFloatRect = { ...baseFloatRect };
+          }
+          const targetRect = getFloatingFrameTabTargetRect(activeHash, targetFrame, ctx.bounds);
           activeMeta.floatRect = { ...baseFloatRect };
           if (!activeMeta.lastAppliedRect || !rectAlmostEqual(activeMeta.lastAppliedRect, targetRect, 3)) {
             try {
@@ -5693,13 +5933,15 @@
       const meta = STATE.windows[fl.hash];
       const loc = findWindowLocation(fl.hash);
       const floatFrame = loc && loc.type === "floating_frame" ? loc.frame : null;
-      const maxHolder = floatFrame || meta;
+      const isPseudo = STATE.pseudotiled.has(fl.hash);
+      const maxHolder = floatFrame && !isPseudo ? floatFrame : meta;
       let liveRect = null;
       try {
         liveRect = fl.win.frame();
       } catch (e) {
       }
-      const baseRect = STATE.shaded.has(fl.hash) && (floatFrame?.floatRect || meta.floatRect) ? floatFrame?.floatRect || meta.floatRect : liveRect || floatFrame?.floatRect || meta.floatRect;
+      const storedRect = isPseudo ? meta.pseudoFloatRect || floatFrame?.floatRect || meta.floatRect : floatFrame?.floatRect || meta.floatRect;
+      const baseRect = STATE.shaded.has(fl.hash) && storedRect ? storedRect : liveRect || storedRect;
       if (!baseRect) return;
       const ss = getScreenState(fl.screen);
       const svf = fl.screen.flippedVisibleFrame();
@@ -5716,12 +5958,12 @@
           nextRect.x = maxHolder.floatMaxH.x;
           nextRect.width = maxHolder.floatMaxH.width;
           maxHolder.floatMaxH = null;
-          if (floatFrame) floatFrame.maxH = false;
+          if (floatFrame && !isPseudo) floatFrame.maxH = false;
         } else {
           maxHolder.floatMaxH = { x: nextRect.x, width: nextRect.width };
           nextRect.x = Math.round(bounds.x + g);
           nextRect.width = Math.max(120, Math.round(bounds.width - g * 2));
-          if (floatFrame) floatFrame.maxH = true;
+          if (floatFrame && !isPseudo) floatFrame.maxH = true;
         }
       } else {
         if (STATE.shaded.has(fl.hash)) {
@@ -5731,15 +5973,15 @@
           nextRect.y = maxHolder.floatMaxV.y;
           nextRect.height = maxHolder.floatMaxV.height;
           maxHolder.floatMaxV = null;
-          if (floatFrame) floatFrame.maxV = false;
+          if (floatFrame && !isPseudo) floatFrame.maxV = false;
         } else {
           maxHolder.floatMaxV = { y: nextRect.y, height: nextRect.height };
           nextRect.y = Math.round(bounds.y + g);
           nextRect.height = Math.max(80, Math.round(bounds.height - g * 2));
-          if (floatFrame) floatFrame.maxV = true;
+          if (floatFrame && !isPseudo) floatFrame.maxV = true;
         }
       }
-      applyFloatingRect(fl.win, fl.hash, nextRect);
+      applyFloatingRect(fl.win, fl.hash, nextRect, { mode: "resize" });
       renderPersistentHUD(fl.screen);
       renderFrameTabBars(fl.screen);
       return;
@@ -5814,12 +6056,22 @@
         if (prevLoc && prevLoc.type !== "floating" && prevLoc.frame.id !== targetFrame.id) {
           affectedSourceFrames.add(prevLoc.frame);
         }
+        let capturedLive = null;
+        if (targetFrame.isFloating && !STATE.parked.has(h)) {
+          try {
+            const live = meta.win.frame();
+            if (live && live.width >= 100 && live.height >= 60) capturedLive = { ...live };
+          } catch (e) {
+          }
+        }
         detachWindowEverywhere(h);
         if (!targetFrame.tabs.includes(h)) {
           targetFrame.tabs.push(h);
         }
+        targetFrame.pseudoCycle = null;
         if (targetFrame.isFloating) {
           STATE.floating.add(h);
+          ensureFloatingClientPseudotileDefault(meta.win, h, targetFrame, capturedLive);
           if (targetFrame.floatRect) meta.floatRect = { ...targetFrame.floatRect };
           meta.lastPlacement = {
             screenId: ctx.screenState.screenId,
@@ -5827,6 +6079,11 @@
             wsIndex: ctx.workspace ? ctx.workspace.index : ctx.screenState.activeWsIndex,
             frameId: targetFrame.id
           };
+        } else {
+          STATE.floating.delete(h);
+          STATE.pseudotiled.delete(h);
+          meta.pseudoFloatRect = null;
+          meta.returnPlacement = null;
         }
         meta.lastAppliedRect = null;
         attachedCount++;
@@ -5949,6 +6206,7 @@
       if (STATE.windows[h]) {
         STATE.windows[h].floatMaxH = null;
         STATE.windows[h].floatMaxV = null;
+        STATE.windows[h].pseudoFloatRect = null;
       }
       const ctx = getActiveTreeContext(scr);
       const ret = STATE.windows[h]?.returnPlacement;
@@ -6021,6 +6279,7 @@
       recordWindowFocus(h);
       if (STATE.windows[h]) {
         STATE.windows[h].floatRect = floatRect;
+        STATE.windows[h].pseudoFloatRect = { ...floatRect };
         STATE.windows[h].returnPlacement = returnPlacement;
       }
       applyLayout(scr, { forceResize: true, raiseActive: true, focusActive: true });
@@ -8526,6 +8785,7 @@
       }
       if (meta) {
         meta.floatRect = { ...finalRect };
+        meta.pseudoFloatRect = { ...finalRect };
         if (!meta.lastPlacement) {
           meta.lastPlacement = {
             screenId: ss.screenId,
@@ -8587,7 +8847,16 @@
         try {
           win.setFrame(ruleFloatRect);
           if (meta) {
-            meta.floatRect = { ...ruleFloatRect };
+            if (curLoc && curLoc.type === "floating_frame") {
+              if (STATE.pseudotiled.has(hash)) {
+                meta.pseudoFloatRect = { ...ruleFloatRect };
+              } else {
+                curLoc.frame.floatRect = { ...ruleFloatRect };
+                meta.floatRect = { ...ruleFloatRect };
+              }
+            } else {
+              meta.floatRect = { ...ruleFloatRect };
+            }
             meta.lastAppliedRect = { ...ruleFloatRect };
           }
         } catch (e) {
@@ -9818,6 +10087,29 @@
     }
     return target;
   }
+  function getFloatingFrameTabTargetRect(winHash, ff, bounds) {
+    const h = Number(winHash);
+    const baseFrameRect = ff.floatRect || bounds;
+    const effFrameRect = getEffectiveFrameRect(ff, baseFrameRect, bounds, CONFIG.GAP);
+    let target = effFrameRect;
+    if (STATE.pseudotiled.has(h)) {
+      const meta = STATE.windows[h];
+      if (meta && meta.pseudoFloatRect && meta.pseudoFloatRect.width >= 100 && meta.pseudoFloatRect.height >= 60) {
+        target = { ...meta.pseudoFloatRect };
+      } else if (meta && meta.floatRect && meta.floatRect.width >= 100 && meta.floatRect.height >= 60) {
+        target = { ...meta.floatRect };
+      }
+    }
+    if (STATE.shaded.has(h)) {
+      return {
+        x: target.x,
+        y: target.y,
+        width: target.width,
+        height: CONFIG.SHADE_HEIGHT
+      };
+    }
+    return target;
+  }
   var NOTION_TAB_STRIP_HEIGHT = 20;
   function getNotionTabStripHeight(scr) {
     const s = getScreenScale(scr);
@@ -9980,14 +10272,18 @@
     for (const ff of floatingFrames) {
       for (let i = 0; i < ff.tabs.length; i++) {
         const h = ff.tabs[i];
-        if (i === ff.activeTab && !STATE.parked.has(h) && !ff.maxH && !ff.maxV && !STATE.shaded.has(h)) {
+        if (i === ff.activeTab && !STATE.parked.has(h) && !STATE.shaded.has(h)) {
           const meta = STATE.windows[h];
           if (meta && meta.win) {
             try {
               const live = meta.win.frame();
               if (live && live.width >= 100 && live.height >= 60) {
-                ff.floatRect = { ...live };
-                meta.floatRect = { ...live };
+                if (STATE.pseudotiled.has(h)) {
+                  meta.pseudoFloatRect = { ...live };
+                } else if (!ff.maxH && !ff.maxV) {
+                  ff.floatRect = { ...live };
+                  meta.floatRect = { ...live };
+                }
               }
             } catch (e) {
             }
@@ -10056,25 +10352,33 @@
             height: h
           };
         }
-      } else if (!wasParked && !ff.maxH && !ff.maxV && !STATE.shaded.has(activeHash)) {
+      } else if (!wasParked && !STATE.shaded.has(activeHash)) {
         try {
           const live = win.frame();
-          if (live && live.width >= 100 && live.height >= 60 && (!opts.forceResize || meta.lastAppliedRect && rectAlmostEqual(meta.lastAppliedRect, ff.floatRect, 3) && !rectAlmostEqual(live, meta.lastAppliedRect, 3))) {
-            if (!rectAlmostEqual(live, ff.floatRect, 3)) {
-              for (const th of ff.tabs) {
-                if (th !== activeHash && STATE.windows[th]) {
-                  STATE.windows[th].lastAppliedRect = null;
+          if (live && live.width >= 100 && live.height >= 60) {
+            if (STATE.pseudotiled.has(activeHash)) {
+              if (!meta.pseudoFloatRect || !opts.forceResize && (!meta.lastAppliedRect || rectAlmostEqual(meta.lastAppliedRect, meta.pseudoFloatRect, 3) && !rectAlmostEqual(live, meta.lastAppliedRect, 3))) {
+                meta.pseudoFloatRect = { ...live };
+              }
+            } else if (!ff.maxH && !ff.maxV && (!opts.forceResize || meta.lastAppliedRect && rectAlmostEqual(meta.lastAppliedRect, ff.floatRect, 3) && !rectAlmostEqual(live, meta.lastAppliedRect, 3))) {
+              if (!rectAlmostEqual(live, ff.floatRect, 3)) {
+                for (const th of ff.tabs) {
+                  if (th !== activeHash && !STATE.pseudotiled.has(th) && STATE.windows[th]) {
+                    STATE.windows[th].lastAppliedRect = null;
+                  }
                 }
               }
+              ff.floatRect = { ...live };
             }
-            ff.floatRect = { ...live };
           }
         } catch (e) {
         }
       }
+      if (STATE.pseudotiled.has(activeHash) && (!meta.pseudoFloatRect || meta.pseudoFloatRect.width < 100 || meta.pseudoFloatRect.height < 60)) {
+        meta.pseudoFloatRect = { ...ff.floatRect };
+      }
       meta.floatRect = { ...ff.floatRect };
-      const effRect = getEffectiveFrameRect(ff, ff.floatRect, bounds, CONFIG.GAP);
-      const targetRect = getWindowTargetRect(activeHash, effRect);
+      const targetRect = getFloatingFrameTabTargetRect(activeHash, ff, bounds);
       const moved = applyWindowFrameIfNeeded(meta, targetRect, Boolean(opts.forceResize), wasParked);
       const isPref = preferredHash !== null && activeHash === preferredHash;
       if (isPref && shouldFocusContainer) {
@@ -11239,6 +11543,9 @@
         let anchorRect = getEffectiveFrameRect(ff, baseRect, bounds, CONFIG.GAP);
         const activeHash = ff.tabs[Math.min(ff.activeTab, ff.tabs.length - 1)];
         const activeMeta = activeHash ? STATE.windows[activeHash] : null;
+        if (activeHash && STATE.pseudotiled.has(activeHash) && activeMeta?.pseudoFloatRect) {
+          anchorRect = { ...activeMeta.pseudoFloatRect };
+        }
         if (activeMeta && activeMeta.win && !STATE.parked.has(activeHash)) {
           try {
             const live = activeMeta.win.frame();
@@ -11260,7 +11567,8 @@
           if (rectsOverlap(barBand, focusedWinRect)) continue;
         }
         const tabsViewport = formatFixedWidthTabs(ff, CONFIG.BAR_VISIBLE_TABS);
-        placeBar(`${isFocused ? "▶▓" : " ░"} ⧉${ff.id} │ ${tabsViewport}`, anchorRect, isFocused, true);
+        const pseudoBadge = activeHash && STATE.pseudotiled.has(activeHash) ? "◰" : "";
+        placeBar(`${isFocused ? "▶▓" : " ░"} ⧉${ff.id}${pseudoBadge} │ ${tabsViewport}`, anchorRect, isFocused, true);
       }
     };
     const renderTreeBars = (root, activeFrameId, bounds, isContainerFocused, isZoomed) => {
@@ -11960,13 +12268,17 @@
           const meta = STATE.windows[h];
           if (!meta || !meta.win) continue;
           const title = safeWindowTitle(meta.win);
-          let floatRect = meta.floatRect ? { ...meta.floatRect } : null;
-          if (isFloatingWs && !STATE.parked.has(h)) {
+          let floatRect = frame.isFloating && STATE.pseudotiled.has(h) ? meta.pseudoFloatRect ? { ...meta.pseudoFloatRect } : meta.floatRect ? { ...meta.floatRect } : null : meta.floatRect ? { ...meta.floatRect } : null;
+          if ((isFloatingWs || frame.isFloating) && !STATE.parked.has(h)) {
             try {
               const live = meta.win.frame();
               if (live && live.width >= 100 && live.height >= 60) {
                 floatRect = { x: live.x, y: live.y, width: live.width, height: live.height };
-                meta.floatRect = { ...floatRect };
+                if (frame.isFloating && STATE.pseudotiled.has(h)) {
+                  meta.pseudoFloatRect = { ...floatRect };
+                } else {
+                  meta.floatRect = { ...floatRect };
+                }
               }
             } catch (e) {
             }
@@ -12450,9 +12762,13 @@
           if (STATE.windows[h]) {
             STATE.windows[h].lastAppliedRect = null;
             if (entry.floatRect && entry.floatRect.width >= 100 && entry.floatRect.height >= 60) {
-              STATE.windows[h].floatRect = { ...entry.floatRect };
-              if (rt.targetFrame.isFloating) {
-                rt.targetFrame.floatRect = { ...entry.floatRect };
+              if (rt.targetFrame.isFloating && entry.pseudotiled) {
+                STATE.windows[h].pseudoFloatRect = { ...entry.floatRect };
+              } else {
+                STATE.windows[h].floatRect = { ...entry.floatRect };
+                if (rt.targetFrame.isFloating) {
+                  rt.targetFrame.floatRect = { ...entry.floatRect };
+                }
               }
             }
             if (entry.pseudotiled) {
@@ -12566,11 +12882,18 @@
             if (h) {
               usedHashes.add(h);
               if (STATE.windows[h] && item.entry.floatRect && item.entry.floatRect.width >= 100 && item.entry.floatRect.height >= 60) {
-                STATE.windows[h].floatRect = { ...item.entry.floatRect };
+                if (item.targetFrame.isFloating && item.entry.pseudotiled) {
+                  STATE.windows[h].pseudoFloatRect = { ...item.entry.floatRect };
+                } else {
+                  STATE.windows[h].floatRect = { ...item.entry.floatRect };
+                }
                 STATE.windows[h].lastAppliedRect = null;
               }
               if (item.entry.pseudotiled) {
                 STATE.pseudotiled.add(h);
+                if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+              } else if (item.targetFrame.isFloating) {
+                STATE.pseudotiled.delete(h);
                 if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
               }
               if (!item.entry.isActive && item.targetFrame.tabs.length > 1) {
@@ -13070,6 +13393,7 @@
     bindKey("f", ALTMOD, () => toggleNativeFullScreen(), "fullscreen");
     bindKey("f", CTRLMOD, () => toggleFloatFocusedWindow(), "float");
     bindKey("p", MOD, () => hlwmTogglePseudotile(), "pseudotile");
+    bindKey("p", ALTMOD, () => hlwmCycleFramePseudotile(), "cycle_frame_pseudotile");
     bindKey("m", ALTMOD, () => hlwmMinimizeFocusedWindow(), "minimize");
     bindKey("m", CTRLMOD, () => hlwmUnminimizeLastWindow(), "unminimize");
     bindNavKey("tab", MOD, () => hlwmCycleAllWindows(1), "cycle_all next");
@@ -13120,6 +13444,7 @@
     bindKey("space", CTRLMOD, () => hlwmSplitExplode(), "explode");
     bindKey("f", CTRLMOD, () => toggleFloatFocusedWindow(), "float");
     bindKey("p", MOD, () => hlwmTogglePseudotile(), "pseudotile");
+    bindKey("p", ALTMOD, () => hlwmCycleFramePseudotile(), "cycle_frame_pseudotile");
     bindKey("m", ALTMOD, () => hlwmMinimizeFocusedWindow(), "minimize");
     bindKey("m", CTRLMOD, () => hlwmUnminimizeLastWindow(), "unminimize");
   }
@@ -13588,8 +13913,14 @@
     {
       name: "pseudotile",
       defaultKeys: "META+P",
-      desc: "Toggle pseudotile (keep preferred size centered inside tile)",
+      desc: "Toggle pseudotile (individual size inside tiled/floating frame)",
       resolve: () => () => hlwmTogglePseudotile()
+    },
+    {
+      name: "cycle_frame_pseudotile",
+      defaultKeys: "ALTMETA+P",
+      desc: "Cycle frame pseudotile (on -> off -> toggle/invert original)",
+      resolve: () => () => hlwmCycleFramePseudotile()
     },
     {
       name: "shade",
@@ -18826,22 +19157,66 @@ ${pct}${padLine}`;
       if (!loc || loc.type !== "floating_frame") return;
       const ff = loc.frame;
       if (ff.tabs[ff.activeTab] !== h) return;
-      if (isResize && (ff.maxH || ff.maxV)) {
-        ff.maxH = false;
-        ff.maxV = false;
-        ff.floatMaxH = null;
-        ff.floatMaxV = null;
-      } else if (ff.maxH || ff.maxV) {
-        return;
-      }
+      const isPseudo = STATE.pseudotiled.has(h);
+      const meta = STATE.windows[h];
+      if (!meta) return;
       try {
         const live = win.frame();
         if (!live || live.width < 100 || live.height < 60) return;
-        ff.floatRect = { ...live };
-        for (const th of ff.tabs) {
-          if (STATE.windows[th]) {
-            STATE.windows[th].floatRect = { ...live };
-            STATE.windows[th].lastAppliedRect = th === h ? { ...live } : null;
+        const prev = meta.lastAppliedRect || (isPseudo ? meta.pseudoFloatRect : ff.floatRect);
+        const sizeChanged = isResize || !prev || Math.abs(live.width - prev.width) > 3 || Math.abs(live.height - prev.height) > 3;
+        if (!isPseudo) {
+          if (sizeChanged && (ff.maxH || ff.maxV)) {
+            ff.maxH = false;
+            ff.maxV = false;
+            ff.floatMaxH = null;
+            ff.floatMaxV = null;
+          } else if (ff.maxH || ff.maxV) {
+            return;
+          }
+        } else if (sizeChanged) {
+          meta.floatMaxH = null;
+          meta.floatMaxV = null;
+        }
+        if (!sizeChanged && prev) {
+          const dx = Math.round(live.x - prev.x);
+          const dy = Math.round(live.y - prev.y);
+          if (ff.floatRect) {
+            ff.floatRect = {
+              x: Math.round(ff.floatRect.x + dx),
+              y: Math.round(ff.floatRect.y + dy),
+              width: ff.floatRect.width,
+              height: ff.floatRect.height
+            };
+          } else {
+            ff.floatRect = { ...live };
+          }
+          for (const th of ff.tabs) {
+            const tMeta = STATE.windows[th];
+            if (!tMeta) continue;
+            if (th === h && isPseudo) {
+              tMeta.pseudoFloatRect = { ...live };
+            } else if (tMeta.pseudoFloatRect) {
+              tMeta.pseudoFloatRect = {
+                x: Math.round(tMeta.pseudoFloatRect.x + dx),
+                y: Math.round(tMeta.pseudoFloatRect.y + dy),
+                width: tMeta.pseudoFloatRect.width,
+                height: tMeta.pseudoFloatRect.height
+              };
+            }
+            tMeta.floatRect = { ...ff.floatRect };
+            tMeta.lastAppliedRect = th === h ? { ...live } : null;
+          }
+        } else if (isPseudo) {
+          meta.pseudoFloatRect = { ...live };
+          meta.lastAppliedRect = { ...live };
+        } else {
+          ff.floatRect = { ...live };
+          for (const th of ff.tabs) {
+            const tMeta = STATE.windows[th];
+            if (!tMeta || STATE.pseudotiled.has(th)) continue;
+            tMeta.floatRect = { ...live };
+            tMeta.lastAppliedRect = th === h ? { ...live } : null;
           }
         }
         const scr = Screen.all().find((s) => s.identifier() === loc.screenState.screenId) || currentScreen();

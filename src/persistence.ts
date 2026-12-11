@@ -708,13 +708,26 @@ export function saveWindowAssignments(silent?: boolean, forceFakeNotion?: boolea
         const meta = STATE.windows[h];
         if (!meta || !meta.win) continue;
         const title = safeWindowTitle(meta.win);
-        let floatRect: Rectangle | null = meta.floatRect ? { ...meta.floatRect } : null;
-        if (isFloatingWs && !STATE.parked.has(h)) {
+        let floatRect: Rectangle | null =
+          frame.isFloating && STATE.pseudotiled.has(h)
+            ? meta.pseudoFloatRect
+              ? { ...meta.pseudoFloatRect }
+              : meta.floatRect
+              ? { ...meta.floatRect }
+              : null
+            : meta.floatRect
+            ? { ...meta.floatRect }
+            : null;
+        if ((isFloatingWs || frame.isFloating) && !STATE.parked.has(h)) {
           try {
             const live = meta.win.frame();
             if (live && live.width >= 100 && live.height >= 60) {
               floatRect = { x: live.x, y: live.y, width: live.width, height: live.height };
-              meta.floatRect = { ...floatRect };
+              if (frame.isFloating && STATE.pseudotiled.has(h)) {
+                meta.pseudoFloatRect = { ...floatRect };
+              } else {
+                meta.floatRect = { ...floatRect };
+              }
             }
           } catch (e) {}
         }
@@ -1290,9 +1303,13 @@ export function restoreAndLaunchWindowAssignments(silent?: boolean): boolean {
         if (STATE.windows[h]) {
           STATE.windows[h].lastAppliedRect = null;
           if (entry.floatRect && entry.floatRect.width >= 100 && entry.floatRect.height >= 60) {
-            STATE.windows[h].floatRect = { ...entry.floatRect };
-            if (rt.targetFrame.isFloating) {
-              rt.targetFrame.floatRect = { ...entry.floatRect };
+            if (rt.targetFrame.isFloating && entry.pseudotiled) {
+              STATE.windows[h].pseudoFloatRect = { ...entry.floatRect };
+            } else {
+              STATE.windows[h].floatRect = { ...entry.floatRect };
+              if (rt.targetFrame.isFloating) {
+                rt.targetFrame.floatRect = { ...entry.floatRect };
+              }
             }
           }
           if (entry.pseudotiled) {
@@ -1425,11 +1442,18 @@ export function restoreAndLaunchWindowAssignments(silent?: boolean): boolean {
               item.entry.floatRect.width >= 100 &&
               item.entry.floatRect.height >= 60
             ) {
-              STATE.windows[h].floatRect = { ...item.entry.floatRect };
+              if (item.targetFrame.isFloating && item.entry.pseudotiled) {
+                STATE.windows[h].pseudoFloatRect = { ...item.entry.floatRect };
+              } else {
+                STATE.windows[h].floatRect = { ...item.entry.floatRect };
+              }
               STATE.windows[h].lastAppliedRect = null;
             }
             if (item.entry.pseudotiled) {
               STATE.pseudotiled.add(h);
+              if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+            } else if (item.targetFrame.isFloating) {
+              STATE.pseudotiled.delete(h);
               if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
             }
             if (!item.entry.isActive && item.targetFrame.tabs.length > 1) {

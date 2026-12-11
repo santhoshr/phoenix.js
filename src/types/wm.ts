@@ -17,6 +17,10 @@ export interface FrameNode {
   floatRect?: Rectangle;
   floatMaxH?: { x: number; width: number } | null;
   floatMaxV?: { y: number; height: number } | null;
+  pseudoCycle?: {
+    step: 'on' | 'off' | 'toggle';
+    baseStates: Record<number, boolean>;
+  } | null;
 }
 
 export interface SplitNode {
@@ -226,6 +230,7 @@ export interface WindowMeta {
   bundleId: string | null;
   pid: number | null;
   floatRect: Rectangle | null;
+  pseudoFloatRect?: Rectangle | null;
   floatMaxH?: { x: number; width: number } | null;
   floatMaxV?: { y: number; height: number } | null;
   lastAppliedRect: Rectangle | null;

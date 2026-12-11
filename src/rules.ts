@@ -1389,6 +1389,7 @@ function applyCombinedActionsToWindow(
     }
     if (meta) {
       meta.floatRect = { ...finalRect };
+      meta.pseudoFloatRect = { ...finalRect };
       if (!meta.lastPlacement) {
         meta.lastPlacement = {
           screenId: ss.screenId,
@@ -1456,7 +1457,16 @@ function applyCombinedActionsToWindow(
       try {
         win.setFrame(ruleFloatRect);
         if (meta) {
-          meta.floatRect = { ...ruleFloatRect };
+          if (curLoc && curLoc.type === 'floating_frame') {
+            if (STATE.pseudotiled.has(hash)) {
+              meta.pseudoFloatRect = { ...ruleFloatRect };
+            } else {
+              curLoc.frame.floatRect = { ...ruleFloatRect };
+              meta.floatRect = { ...ruleFloatRect };
+            }
+          } else {
+            meta.floatRect = { ...ruleFloatRect };
+          }
           meta.lastAppliedRect = { ...ruleFloatRect };
         }
       } catch (e) {}

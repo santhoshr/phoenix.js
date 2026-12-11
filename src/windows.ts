@@ -610,13 +610,55 @@ export function syncActiveTabFromFocusedWindow(): void {
   } catch (e) {}
 }
 
+export function ensureFloatingClientPseudotileDefault(
+  win: Window | null | undefined,
+  h: number,
+  frame: FrameNode,
+  initRect?: Rectangle | null
+): void {
+  STATE.pseudotiled.add(h);
+  const meta = STATE.windows[h];
+  if (!meta) return;
+  if (initRect && initRect.width >= 100 && initRect.height >= 60) {
+    meta.pseudoFloatRect = { ...initRect };
+    return;
+  }
+  if (meta.pseudoFloatRect && meta.pseudoFloatRect.width >= 100 && meta.pseudoFloatRect.height >= 60) {
+    return;
+  }
+  if (win && !STATE.parked.has(h)) {
+    try {
+      const live = win.frame();
+      if (live && live.width >= 100 && live.height >= 60) {
+        meta.pseudoFloatRect = { ...live };
+        return;
+      }
+    } catch (e) {}
+  }
+  if (meta.floatRect && meta.floatRect.width >= 100 && meta.floatRect.height >= 60) {
+    meta.pseudoFloatRect = { ...meta.floatRect };
+  } else if (frame.floatRect && frame.floatRect.width >= 100 && frame.floatRect.height >= 60) {
+    meta.pseudoFloatRect = { ...frame.floatRect };
+  }
+}
+
 export function attachWindowToFrame(win: Window | null | undefined, frame: FrameNode | null | undefined): number | null {
   if (!win || !frame) return null;
   const h = registerWindow(win);
   if (!h) return null;
+  let capturedPreAttachRect: Rectangle | null = null;
+  if (frame.isFloating && !STATE.parked.has(h)) {
+    try {
+      const live = win.frame();
+      if (live && live.width >= 100 && live.height >= 60) {
+        capturedPreAttachRect = { ...live };
+      }
+    } catch (e) {}
+  }
   detachWindowEverywhere(h, frame.id);
   frame.tabs.push(h);
   frame.activeTab = frame.tabs.length - 1;
+  frame.pseudoCycle = null;
   normalizeFrameTabsAndScroll(frame);
   if (frame.isFloating) {
     STATE.floating.add(h);
@@ -630,14 +672,19 @@ export function attachWindowToFrame(win: Window | null | undefined, frame: Frame
           : attachedLoc.screenState.activeWsIndex,
         frameId: frame.id,
       };
+      ensureFloatingClientPseudotileDefault(win, h, frame, capturedPreAttachRect);
       if (frame.floatRect) {
         STATE.windows[h].floatRect = { ...frame.floatRect };
       }
+    } else {
+      ensureFloatingClientPseudotileDefault(win, h, frame, capturedPreAttachRect);
     }
   } else {
     STATE.floating.delete(h);
+    STATE.pseudotiled.delete(h);
     if (STATE.windows[h]) {
       STATE.windows[h].returnPlacement = null;
+      STATE.windows[h].pseudoFloatRect = null;
     }
   }
   if (STATE.windows[h]) {

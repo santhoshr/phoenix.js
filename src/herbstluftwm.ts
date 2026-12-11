@@ -1,4 +1,4 @@
-import { destroyActiveFrame, getActiveContextWindow, switchTabInActiveFrame } from './actions';
+import { destroyActiveFrame, getActiveContextWindow, resolveActiveActionFrame, switchTabInActiveFrame } from './actions';
 import { CONFIG } from './config';
 import { notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
 import { applyLayout, cancelPendingFocusAssert, focusWindowReliably, parkWindow, unparkWindow } from './layout';
@@ -516,18 +516,64 @@ function findFloatingCollisionDelta(
   return { dx: Math.round(dx), dy: Math.round(dy) };
 }
 
-export function applyFloatingRect(win: Window, hash: number, rect: Rectangle): void {
+export function applyFloatingRect(
+  win: Window,
+  hash: number,
+  rect: Rectangle,
+  options?: { mode?: 'move' | 'resize' }
+): void {
   setEventGuard(180);
+  const mode = options?.mode || 'resize';
   const loc = findWindowLocation(hash);
+  const isPseudo = STATE.pseudotiled.has(hash);
   if (loc && loc.type === 'floating_frame') {
-    loc.frame.floatRect = { ...rect };
-    for (const th of loc.frame.tabs) {
-      if (STATE.windows[th]) {
-        STATE.windows[th].floatRect = { ...rect };
-        STATE.windows[th].lastAppliedRect = th === hash ? { ...rect } : null;
+    if (mode === 'move') {
+      const prevBase =
+        (isPseudo ? STATE.windows[hash]?.pseudoFloatRect : null) || loc.frame.floatRect || rect;
+      const dx = Math.round(rect.x - prevBase.x);
+      const dy = Math.round(rect.y - prevBase.y);
+      if (loc.frame.floatRect) {
+        loc.frame.floatRect = {
+          x: Math.round(loc.frame.floatRect.x + dx),
+          y: Math.round(loc.frame.floatRect.y + dy),
+          width: isPseudo ? loc.frame.floatRect.width : rect.width,
+          height: isPseudo ? loc.frame.floatRect.height : rect.height,
+        };
+      } else {
+        loc.frame.floatRect = { ...rect };
+      }
+      for (const th of loc.frame.tabs) {
+        const tMeta = STATE.windows[th];
+        if (!tMeta) continue;
+        if (th === hash && isPseudo) {
+          tMeta.pseudoFloatRect = { ...rect };
+        } else if (tMeta.pseudoFloatRect) {
+          tMeta.pseudoFloatRect = {
+            x: Math.round(tMeta.pseudoFloatRect.x + dx),
+            y: Math.round(tMeta.pseudoFloatRect.y + dy),
+            width: tMeta.pseudoFloatRect.width,
+            height: tMeta.pseudoFloatRect.height,
+          };
+        }
+        tMeta.floatRect = { ...loc.frame.floatRect };
+        tMeta.lastAppliedRect = th === hash ? { ...rect } : null;
+      }
+    } else if (isPseudo) {
+      if (STATE.windows[hash]) {
+        STATE.windows[hash].pseudoFloatRect = { ...rect };
+        STATE.windows[hash].lastAppliedRect = { ...rect };
+      }
+    } else {
+      loc.frame.floatRect = { ...rect };
+      for (const th of loc.frame.tabs) {
+        const tMeta = STATE.windows[th];
+        if (!tMeta || STATE.pseudotiled.has(th)) continue;
+        tMeta.floatRect = { ...rect };
+        tMeta.lastAppliedRect = th === hash ? { ...rect } : null;
       }
     }
   } else if (STATE.windows[hash]) {
+    if (isPseudo) STATE.windows[hash].pseudoFloatRect = { ...rect };
     STATE.windows[hash].floatRect = { ...rect };
     STATE.windows[hash].lastAppliedRect = { ...rect };
   }
@@ -566,7 +612,7 @@ export function hlwmShiftFloatingWindow(dir: CardinalDirection): boolean {
     width: Math.round(curRect.width),
     height: Math.round(curRect.height),
   };
-  applyFloatingRect(fl.win, fl.hash, nextRect);
+  applyFloatingRect(fl.win, fl.hash, nextRect, { mode: 'move' });
   return true;
 }
 
@@ -588,7 +634,7 @@ export function hlwmResizeFloatingWindow(dir: CardinalDirection): boolean {
   const clearAxisMax = (horizontal: boolean) => {
     const loc = findWindowLocation(fl.hash);
     const meta = STATE.windows[fl.hash];
-    if (loc && loc.type === 'floating_frame') {
+    if (loc && loc.type === 'floating_frame' && !STATE.pseudotiled.has(fl.hash)) {
       if (horizontal) {
         loc.frame.maxH = false;
         loc.frame.floatMaxH = null;
@@ -620,7 +666,7 @@ export function hlwmResizeFloatingWindow(dir: CardinalDirection): boolean {
       growRect.height = Math.round(curRect.height - dy);
     }
     clearAxisMax(isHoriz);
-    applyFloatingRect(fl.win, fl.hash, growRect);
+    applyFloatingRect(fl.win, fl.hash, growRect, { mode: 'resize' });
     return true;
   }
 
@@ -648,7 +694,7 @@ export function hlwmResizeFloatingWindow(dir: CardinalDirection): boolean {
   }
 
   clearAxisMax(isHoriz);
-  applyFloatingRect(fl.win, fl.hash, shrinkRect);
+  applyFloatingRect(fl.win, fl.hash, shrinkRect, { mode: 'resize' });
   return true;
 }
 
@@ -662,7 +708,7 @@ export function resetFocusedFloatingWindow(): boolean {
     width: Math.round(svf.width * 0.64),
     height: Math.round(svf.height * 0.68),
   };
-  applyFloatingRect(fl.win, fl.hash, rect);
+  applyFloatingRect(fl.win, fl.hash, rect, { mode: 'resize' });
   if (STATE.windows[fl.hash]) {
     STATE.windows[fl.hash].floatMaxH = null;
     STATE.windows[fl.hash].floatMaxV = null;
@@ -691,7 +737,7 @@ export function centerFocusedFloatingWindow(): boolean {
     width: w,
     height: h,
   };
-  applyFloatingRect(fl.win, fl.hash, rect);
+  applyFloatingRect(fl.win, fl.hash, rect, { mode: 'move' });
   if (STATE.windows[fl.hash]) {
     STATE.windows[fl.hash].floatMaxH = null;
     STATE.windows[fl.hash].floatMaxV = null;
@@ -727,7 +773,7 @@ export function hlwmNudgeFloatingWindow(dir: CardinalDirection): boolean {
 
   x = Math.max(svf.x, Math.min(svf.x + svf.width - w, x));
   y = Math.max(svf.y, Math.min(svf.y + svf.height - h, y));
-  applyFloatingRect(fl.win, fl.hash, { x, y, width: w, height: h });
+  applyFloatingRect(fl.win, fl.hash, { x, y, width: w, height: h }, { mode: 'move' });
   return true;
 }
 
@@ -1159,6 +1205,76 @@ export function hlwmMoveFocusedWindowToWorkspace(wsIndex: number): void {
  * Keeps the window tiled in its frame, but preserves its preferred floating size
  * (clamped to the tile) and centers it inside its tile.
  */
+function initTiledPseudotileSizeForHash(
+  h: number,
+  bounds: Rectangle
+): void {
+  const meta = STATE.windows[h];
+  if (!meta) return;
+  let curW = 0;
+  let curH = 0;
+  if (meta.win && !STATE.parked.has(h)) {
+    try {
+      const live = meta.win.frame();
+      if (live) {
+        curW = live.width;
+        curH = live.height;
+      }
+    } catch (e) {}
+  }
+  const rulePt = resolveRulePseudotileRectForHash(h, bounds);
+  if (rulePt && rulePt.hasSize) {
+    meta.floatRect = { ...rulePt.rect };
+  } else if (!meta.floatRect || meta.floatRect.width < 100 || meta.floatRect.height < 60) {
+    const targetW = curW >= 240 ? Math.round(curW * 0.68) : Math.round(bounds.width * 0.55);
+    const targetH = curH >= 180 ? Math.round(curH * 0.68) : Math.round(bounds.height * 0.6);
+    meta.floatRect = {
+      x: Math.round(bounds.x + (bounds.width - targetW) / 2),
+      y: Math.round(bounds.y + (bounds.height - targetH) / 2),
+      width: Math.max(200, targetW),
+      height: Math.max(140, targetH),
+    };
+  }
+}
+
+function setFloatingClientPseudotile(
+  h: number,
+  enable: boolean,
+  frame?: FrameNode | null
+): void {
+  const meta = STATE.windows[h];
+  if (enable) {
+    STATE.pseudotiled.add(h);
+    if (meta) {
+      if (!meta.pseudoFloatRect || meta.pseudoFloatRect.width < 100 || meta.pseudoFloatRect.height < 60) {
+        let captured: Rectangle | null = null;
+        if (meta.win && !STATE.parked.has(h)) {
+          try {
+            const live = meta.win.frame();
+            if (live && live.width >= 100 && live.height >= 60) captured = { ...live };
+          } catch (e) {}
+        }
+        meta.pseudoFloatRect =
+          captured ||
+          (frame?.floatRect ? { ...frame.floatRect } : null) ||
+          (meta.floatRect ? { ...meta.floatRect } : null);
+      }
+      meta.lastAppliedRect = null;
+    }
+  } else {
+    if (STATE.pseudotiled.has(h) && meta && meta.win && !STATE.parked.has(h)) {
+      try {
+        const live = meta.win.frame();
+        if (live && live.width >= 100 && live.height >= 60) {
+          meta.pseudoFloatRect = { ...live };
+        }
+      } catch (e) {}
+    }
+    STATE.pseudotiled.delete(h);
+    if (meta) meta.lastAppliedRect = null;
+  }
+}
+
 export function hlwmTogglePseudotile(): void {
   const ctx = getActiveTreeContext();
   const win = getActiveContextWindow();
@@ -1166,18 +1282,58 @@ export function hlwmTogglePseudotile(): void {
   const h = registerWindow(win);
   if (!h) return;
 
+  const loc = findWindowLocation(h);
+  if (loc && loc.type === 'floating_frame') {
+    if (loc.isScratchpad) {
+      loc.screenState.scratchpad.focused = true;
+      loc.screenState.scratchpad.activeFloatingFrameId = loc.frame.id;
+    } else if (loc.workspace) {
+      const vm = loc.screenState.virtualMonitors.find((v) => v.visible && v.wsIndex === loc.workspace!.index);
+      loc.screenState.scratchpad.focused = false;
+      if (vm) {
+        loc.screenState.activeVirtualMonitorId = vm.id;
+        loc.screenState.lastVirtualMonitorId = vm.id;
+      } else if (loc.workspace.index === loc.screenState.activeWsIndex) {
+        loc.screenState.activeVirtualMonitorId = null;
+      }
+      loc.workspace.activeFloatingFrameId = loc.frame.id;
+    }
+    loc.frame.activeTab = loc.tabIndex;
+    loc.frame.pseudoCycle = null;
+    normalizeFrameTabsAndScroll(loc.frame);
+
+    const nextEnable = !STATE.pseudotiled.has(h);
+    setFloatingClientPseudotile(h, nextEnable, loc.frame);
+    applyLayout(ctx.screen, { forceResize: true, raiseActive: true, focusActive: true });
+    notifyToast(
+      nextEnable
+        ? `◰ Pseudotile ON: ${getWindowShortName(h).slice(0, 18)}`
+        : `Frame-tiled (◰ OFF): ${getWindowShortName(h).slice(0, 18)}`,
+      1.1
+    );
+    return;
+  }
+
   if (STATE.floating.has(h)) {
-    notifyToast('Window is floating (tile it first to pseudotile)', 1.3);
+    const nextEnable = !STATE.pseudotiled.has(h);
+    setFloatingClientPseudotile(h, nextEnable, null);
+    applyLayout(ctx.screen, { forceResize: true, raiseActive: true, focusActive: true });
+    notifyToast(
+      nextEnable
+        ? `◰ Pseudotile ON: ${getWindowShortName(h).slice(0, 18)}`
+        : `Frame-tiled (◰ OFF): ${getWindowShortName(h).slice(0, 18)}`,
+      1.1
+    );
     return;
   }
 
   // Ensure the workspace/scratchpad activeFrameId & activeTab point directly to this window
   // so applyLayout(..., { focusActive: true }) always keeps focus on the pseudotiled window.
-  const loc = findWindowLocation(h);
   if (loc && loc.type === 'scratchpad') {
     loc.screenState.scratchpad.focused = true;
     loc.screenState.scratchpad.activeFrameId = loc.frame.id;
     loc.frame.activeTab = loc.tabIndex;
+    loc.frame.pseudoCycle = null;
     normalizeFrameTabsAndScroll(loc.frame);
   } else if (loc && loc.type === 'workspace') {
     const vm = loc.screenState.virtualMonitors.find((v) => v.visible && v.wsIndex === loc.workspace.index);
@@ -1190,6 +1346,7 @@ export function hlwmTogglePseudotile(): void {
     }
     loc.workspace.activeFrameId = loc.frame.id;
     loc.frame.activeTab = loc.tabIndex;
+    loc.frame.pseudoCycle = null;
     normalizeFrameTabsAndScroll(loc.frame);
   }
 
@@ -1229,33 +1386,11 @@ export function hlwmTogglePseudotile(): void {
 
   // Initialize preferred pseudotile size if none saved yet (or if it currently fills the tile)
   if (meta) {
-    let curW = 0;
-    let curH = 0;
-    try {
-      const live = win.frame();
-      if (live) {
-        curW = live.width;
-        curH = live.height;
-      }
-    } catch (e) {}
-
-    const rulePt = resolveRulePseudotileRectForHash(h, ctx.bounds);
-    if (rulePt && rulePt.hasSize) {
-      meta.floatRect = { ...rulePt.rect };
-    } else if (!meta.floatRect || meta.floatRect.width < 100 || meta.floatRect.height < 60) {
-      const targetW = curW >= 240 ? Math.round(curW * 0.68) : Math.round(ctx.bounds.width * 0.55);
-      const targetH = curH >= 180 ? Math.round(curH * 0.68) : Math.round(ctx.bounds.height * 0.6);
-      meta.floatRect = {
-        x: Math.round(ctx.bounds.x + (ctx.bounds.width - targetW) / 2),
-        y: Math.round(ctx.bounds.y + (ctx.bounds.height - targetH) / 2),
-        width: Math.max(200, targetW),
-        height: Math.max(140, targetH),
-      };
-    }
+    initTiledPseudotileSizeForHash(h, ctx.bounds);
     for (const sh of siblingTabHashes) {
       STATE.pseudotiled.add(sh);
       if (STATE.windows[sh]) {
-        STATE.windows[sh].floatRect = { ...meta.floatRect };
+        STATE.windows[sh].floatRect = { ...meta.floatRect! };
         STATE.windows[sh].lastAppliedRect = null;
       }
     }
@@ -1265,6 +1400,77 @@ export function hlwmTogglePseudotile(): void {
 
   applyLayout(ctx.screen, { forceResize: true, raiseActive: true, focusActive: true });
   notifyToast(`◰ Pseudotile ON: ${getWindowShortName(h).slice(0, 18)}`, 1.1);
+}
+
+/**
+ * Cycles pseudotile across all clients in the active frame (`ALTMETA+P`):
+ * `on` (all pseudotile ON) -> `off` (all pseudotile OFF / frame-tiled) -> `toggle` (flip/invert baseline).
+ * Repeating a second cycle (`on -> off -> toggle`) restores the original client settings.
+ */
+export function hlwmCycleFramePseudotile(): void {
+  const ctx = getActiveTreeContext();
+  const resolved = resolveActiveActionFrame(ctx);
+  const frame = resolved ? resolved.frame : null;
+  if (!frame || frame.tabs.length === 0) {
+    notifyToast('Frame is empty', 1.1);
+    return;
+  }
+
+  const isFloatingFrame = Boolean(frame.isFloating);
+
+  if (!frame.pseudoCycle || frame.pseudoCycle.step === 'toggle') {
+    const baseStates: Record<number, boolean> = {};
+    for (const th of frame.tabs) {
+      baseStates[th] = STATE.pseudotiled.has(th);
+    }
+    frame.pseudoCycle = { step: 'on', baseStates };
+    for (const th of frame.tabs) {
+      if (isFloatingFrame) {
+        setFloatingClientPseudotile(th, true, frame);
+      } else {
+        initTiledPseudotileSizeForHash(th, ctx.bounds);
+        STATE.pseudotiled.add(th);
+        if (STATE.windows[th]) STATE.windows[th].lastAppliedRect = null;
+      }
+    }
+    applyLayout(ctx.screen, { forceResize: true, raiseActive: true, focusActive: true });
+    notifyToast(`${frame.id}: ◰ Pseudotile ALL ON (1/3: on→off→toggle)`, 1.2);
+    return;
+  }
+
+  if (frame.pseudoCycle.step === 'on') {
+    frame.pseudoCycle.step = 'off';
+    for (const th of frame.tabs) {
+      if (isFloatingFrame) {
+        setFloatingClientPseudotile(th, false, frame);
+      } else {
+        STATE.pseudotiled.delete(th);
+        if (STATE.windows[th]) STATE.windows[th].lastAppliedRect = null;
+      }
+    }
+    applyLayout(ctx.screen, { forceResize: true, raiseActive: true, focusActive: true });
+    notifyToast(`${frame.id}: Frame-tiled ALL OFF (2/3: on→off→toggle)`, 1.2);
+    return;
+  }
+
+  frame.pseudoCycle.step = 'toggle';
+  const baseStates = frame.pseudoCycle.baseStates || {};
+  for (const th of frame.tabs) {
+    const orig = baseStates[th] !== undefined ? baseStates[th] : isFloatingFrame;
+    const nextEnable = !orig;
+    if (isFloatingFrame) {
+      setFloatingClientPseudotile(th, nextEnable, frame);
+    } else if (nextEnable) {
+      initTiledPseudotileSizeForHash(th, ctx.bounds);
+      STATE.pseudotiled.add(th);
+      if (STATE.windows[th]) STATE.windows[th].lastAppliedRect = null;
+    } else {
+      STATE.pseudotiled.delete(th);
+      if (STATE.windows[th]) STATE.windows[th].lastAppliedRect = null;
+    }
+  }
+  applyLayout(ctx.screen, { forceResize: true, raiseActive: true, focusActive: true });
+  notifyToast(`${frame.id}: ◰ Pseudotile INVERTED (3/3: on→off→toggle)`, 1.2);
 }
 
 export function getFocusedPseudotiledWindow(): { hash: number; win: Window } | null {

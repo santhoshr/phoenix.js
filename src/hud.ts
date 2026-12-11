@@ -781,6 +781,9 @@ export function renderFrameTabBars(screen?: Screen): void {
       let anchorRect = getEffectiveFrameRect(ff, baseRect, bounds, CONFIG.GAP);
       const activeHash = ff.tabs[Math.min(ff.activeTab, ff.tabs.length - 1)];
       const activeMeta = activeHash ? STATE.windows[activeHash] : null;
+      if (activeHash && STATE.pseudotiled.has(activeHash) && activeMeta?.pseudoFloatRect) {
+        anchorRect = { ...activeMeta.pseudoFloatRect };
+      }
       if (activeMeta && activeMeta.win && !STATE.parked.has(activeHash)) {
         try {
           const live = activeMeta.win.frame();
@@ -806,7 +809,8 @@ export function renderFrameTabBars(screen?: Screen): void {
         if (rectsOverlap(barBand, focusedWinRect)) continue;
       }
       const tabsViewport = formatFixedWidthTabs(ff, CONFIG.BAR_VISIBLE_TABS);
-      placeBar(`${isFocused ? '▶▓' : ' ░'} ⧉${ff.id} │ ${tabsViewport}`, anchorRect, isFocused, true);
+      const pseudoBadge = activeHash && STATE.pseudotiled.has(activeHash) ? '◰' : '';
+      placeBar(`${isFocused ? '▶▓' : ' ░'} ⧉${ff.id}${pseudoBadge} │ ${tabsViewport}`, anchorRect, isFocused, true);
     }
   };
 

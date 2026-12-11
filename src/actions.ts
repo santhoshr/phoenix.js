@@ -6,6 +6,7 @@ import {
   cancelPendingFocusAssert,
   computeFrameClientRects,
   focusWindowReliably,
+  getFloatingFrameTabTargetRect,
   getWindowTargetRect,
   parkWindow,
   unparkWindow,
@@ -43,6 +44,7 @@ import {
 import {
   attachWindowToFrame,
   detachWindowEverywhere,
+  ensureFloatingClientPseudotileDefault,
   findWindowLocation,
   getWindowShortName,
   isManageableWindow,
@@ -225,10 +227,13 @@ export function destroyActiveFrame(): void {
       const tabsToMove = [...focusedFloatFrame.tabs];
       for (const h of tabsToMove) {
         STATE.floating.delete(h);
+        STATE.pseudotiled.delete(h);
         if (!recipient.tabs.includes(h)) recipient.tabs.push(h);
         if (STATE.windows[h]) {
           STATE.windows[h].floatMaxH = null;
           STATE.windows[h].floatMaxV = null;
+          STATE.windows[h].pseudoFloatRect = null;
+          STATE.windows[h].returnPlacement = null;
           STATE.windows[h].lastAppliedRect = null;
         }
         STATE.tagged.delete(h);
@@ -280,6 +285,19 @@ export function destroyActiveFrame(): void {
         for (const h of ff.tabs) {
           STATE.floating.add(h);
           if (STATE.windows[h]) {
+            let capturedRect: Rectangle | null = null;
+            if (STATE.windows[h].win && !STATE.parked.has(h)) {
+              try {
+                const live = STATE.windows[h].win.frame();
+                if (live && live.width >= 100 && live.height >= 60) capturedRect = { ...live };
+              } catch (e) {}
+            }
+            ensureFloatingClientPseudotileDefault(
+              STATE.windows[h].win,
+              h,
+              ff,
+              capturedRect || ff.floatRect
+            );
             STATE.windows[h].floatRect = { ...ff.floatRect! };
             STATE.windows[h].lastAppliedRect = null;
             STATE.windows[h].lastPlacement = {
@@ -288,6 +306,8 @@ export function destroyActiveFrame(): void {
               wsIndex: ctx.workspace.index,
               frameId: ff.id,
             };
+          } else {
+            STATE.pseudotiled.add(h);
           }
         }
         ctx.workspace.activeFloatingFrameId = ff.id;
@@ -403,6 +423,7 @@ export function createRootFrame(): void {
       const ff = createFloatingFrameNode(fRect, h);
       ffList.push(ff);
       STATE.floating.add(h);
+      ensureFloatingClientPseudotileDefault(meta?.win, h, ff, fRect);
       if (meta) {
         meta.floatRect = { ...fRect };
         meta.lastPlacement = {
@@ -1099,9 +1120,11 @@ export function switchTabInActiveFrame(indexOrDelta: number, isRelative: boolean
       unparkWindow(activeHash);
       const baseFloatRect = targetFrame.floatRect || activeMeta.floatRect;
       if (baseFloatRect) {
-        const effRect = getEffectiveFrameRect(targetFrame, baseFloatRect, ctx.bounds, CONFIG.GAP);
-        const targetRect = getWindowTargetRect(activeHash, effRect);
         targetFrame.floatRect = { ...baseFloatRect };
+        if (STATE.pseudotiled.has(activeHash) && (!activeMeta.pseudoFloatRect || activeMeta.pseudoFloatRect.width < 100 || activeMeta.pseudoFloatRect.height < 60)) {
+          activeMeta.pseudoFloatRect = { ...baseFloatRect };
+        }
+        const targetRect = getFloatingFrameTabTargetRect(activeHash, targetFrame, ctx.bounds);
         activeMeta.floatRect = { ...baseFloatRect };
         if (
           !activeMeta.lastAppliedRect ||
@@ -1207,15 +1230,17 @@ export function toggleMaximizeFrameDirection(dir: SplitDirection): void {
     const meta = STATE.windows[fl.hash];
     const loc = findWindowLocation(fl.hash);
     const floatFrame = loc && loc.type === 'floating_frame' ? loc.frame : null;
-    const maxHolder = floatFrame || meta;
+    const isPseudo = STATE.pseudotiled.has(fl.hash);
+    const maxHolder = floatFrame && !isPseudo ? floatFrame : meta;
     let liveRect: Rectangle | null = null;
     try {
       liveRect = fl.win.frame();
     } catch (e) {}
+    const storedRect = isPseudo ? meta.pseudoFloatRect || floatFrame?.floatRect || meta.floatRect : floatFrame?.floatRect || meta.floatRect;
     const baseRect =
-      STATE.shaded.has(fl.hash) && (floatFrame?.floatRect || meta.floatRect)
-        ? floatFrame?.floatRect || meta.floatRect
-        : liveRect || floatFrame?.floatRect || meta.floatRect;
+      STATE.shaded.has(fl.hash) && storedRect
+        ? storedRect
+        : liveRect || storedRect;
     if (!baseRect) return;
 
     const ss = getScreenState(fl.screen);
@@ -1234,12 +1259,12 @@ export function toggleMaximizeFrameDirection(dir: SplitDirection): void {
         nextRect.x = maxHolder.floatMaxH.x;
         nextRect.width = maxHolder.floatMaxH.width;
         maxHolder.floatMaxH = null;
-        if (floatFrame) floatFrame.maxH = false;
+        if (floatFrame && !isPseudo) floatFrame.maxH = false;
       } else {
         maxHolder.floatMaxH = { x: nextRect.x, width: nextRect.width };
         nextRect.x = Math.round(bounds.x + g);
         nextRect.width = Math.max(120, Math.round(bounds.width - g * 2));
-        if (floatFrame) floatFrame.maxH = true;
+        if (floatFrame && !isPseudo) floatFrame.maxH = true;
       }
     } else {
       if (STATE.shaded.has(fl.hash)) {
@@ -1249,16 +1274,16 @@ export function toggleMaximizeFrameDirection(dir: SplitDirection): void {
         nextRect.y = maxHolder.floatMaxV.y;
         nextRect.height = maxHolder.floatMaxV.height;
         maxHolder.floatMaxV = null;
-        if (floatFrame) floatFrame.maxV = false;
+        if (floatFrame && !isPseudo) floatFrame.maxV = false;
       } else {
         maxHolder.floatMaxV = { y: nextRect.y, height: nextRect.height };
         nextRect.y = Math.round(bounds.y + g);
         nextRect.height = Math.max(80, Math.round(bounds.height - g * 2));
-        if (floatFrame) floatFrame.maxV = true;
+        if (floatFrame && !isPseudo) floatFrame.maxV = true;
       }
     }
 
-    applyFloatingRect(fl.win, fl.hash, nextRect);
+    applyFloatingRect(fl.win, fl.hash, nextRect, { mode: 'resize' });
     renderPersistentHUD(fl.screen);
     renderFrameTabBars(fl.screen);
     return;
@@ -1347,12 +1372,21 @@ export function attachTaggedWindowsToActiveFrame(): void {
       if (prevLoc && prevLoc.type !== 'floating' && prevLoc.frame.id !== targetFrame.id) {
         affectedSourceFrames.add(prevLoc.frame);
       }
+      let capturedLive: Rectangle | null = null;
+      if (targetFrame.isFloating && !STATE.parked.has(h)) {
+        try {
+          const live = meta.win.frame();
+          if (live && live.width >= 100 && live.height >= 60) capturedLive = { ...live };
+        } catch (e) {}
+      }
       detachWindowEverywhere(h);
       if (!targetFrame.tabs.includes(h)) {
         targetFrame.tabs.push(h);
       }
+      targetFrame.pseudoCycle = null;
       if (targetFrame.isFloating) {
         STATE.floating.add(h);
+        ensureFloatingClientPseudotileDefault(meta.win, h, targetFrame, capturedLive);
         if (targetFrame.floatRect) meta.floatRect = { ...targetFrame.floatRect };
         meta.lastPlacement = {
           screenId: ctx.screenState.screenId,
@@ -1360,6 +1394,11 @@ export function attachTaggedWindowsToActiveFrame(): void {
           wsIndex: ctx.workspace ? ctx.workspace.index : ctx.screenState.activeWsIndex,
           frameId: targetFrame.id,
         };
+      } else {
+        STATE.floating.delete(h);
+        STATE.pseudotiled.delete(h);
+        meta.pseudoFloatRect = null;
+        meta.returnPlacement = null;
       }
       meta.lastAppliedRect = null;
       attachedCount++;
@@ -1498,6 +1537,7 @@ export function toggleFloatFocusedWindow(): void {
     if (STATE.windows[h]) {
       STATE.windows[h].floatMaxH = null;
       STATE.windows[h].floatMaxV = null;
+      STATE.windows[h].pseudoFloatRect = null;
     }
     const ctx = getActiveTreeContext(scr);
     const ret = STATE.windows[h]?.returnPlacement;
@@ -1584,6 +1624,7 @@ export function toggleFloatFocusedWindow(): void {
     recordWindowFocus(h);
     if (STATE.windows[h]) {
       STATE.windows[h].floatRect = floatRect;
+      STATE.windows[h].pseudoFloatRect = { ...floatRect };
       STATE.windows[h].returnPlacement = returnPlacement;
     }
     applyLayout(scr, { forceResize: true, raiseActive: true, focusActive: true });
