@@ -13,9 +13,9 @@ import {
   getScreenState,
   getVisibleWorkspaceIndices,
   getWindowLiveOrLastRect,
-  hasVisibleOverlayHeaderForScreen,
   isRectSignificantlyOccludedBy,
   isVirtualMonitorActiveForCurrentWs,
+  pushDiagTrace,
   recordWindowFocus,
   setEventGuard,
 } from './state';
@@ -332,16 +332,18 @@ export function getNotionTabStripHeight(scr?: Screen | null): number {
  * In fakeNotionWM + live desktopBg mode, reserves the top `NOTION_TAB_STRIP_HEIGHT` px
  * (DPI-scaled on Windows) for the native look_newviolet segmented tab strip so every code path
  * (applyLayout, switchTabInActiveFrame, etc.) keeps client windows aligned flush below the strip.
+ *
+ * This reservation must depend only on mode and background state, never on focus,
+ * Scratchpad visibility, or overlay header visibility. Header hiding is presentation
+ * only (native renderers skip drawing the strip); coupling client geometry to it
+ * made every tiled window jump 20px on each tiled/floating focus change.
  */
 export function computeFrameClientRects(frame: FrameNode, rawRect: Rectangle, scr?: Screen | null): Rectangle[] {
   const n = frame.tabs.length;
   if (n === 0) return [];
   const stripH = getNotionTabStripHeight(scr);
-  const resolvedScr = scr || currentScreen();
-  const ss = resolvedScr ? getScreenState(resolvedScr) : null;
-  const hideStrip = Boolean(ss && hasVisibleOverlayHeaderForScreen(ss));
   const rect: Rectangle =
-    STATE.fakeNotionWM && STATE.desktopBg && !hideStrip && !frame.isFloating && rawRect.height > stripH + 40
+    STATE.fakeNotionWM && STATE.desktopBg && !frame.isFloating && rawRect.height > stripH + 40
       ? {
           x: rawRect.x,
           y: rawRect.y + stripH,
@@ -411,7 +413,7 @@ export function computeFrameClientRects(frame: FrameNode, rawRect: Rectangle, sc
 }
 
 function applyWindowFrameIfNeeded(
-  meta: { win: Window; lastAppliedRect: Rectangle | null },
+  meta: { win: Window; lastAppliedRect: Rectangle | null; hash?: number },
   targetRect: Rectangle,
   forceResize: boolean,
   wasParked: boolean
@@ -439,8 +441,18 @@ function applyWindowFrameIfNeeded(
     meta.lastAppliedRect = { ...targetRect };
     return true;
   } catch (e) {
+    // TEMPORARY DIAG. REMOVE after diagnosis.
+    try {
+      pushDiagTrace(`setFrame FAILED hash=${meta.hash ?? '?'}`);
+    } catch (e2) {}
     return false;
   }
+}
+
+// TEMPORARY DIAG. REMOVE after diagnosis.
+function isDiagFreshHash(h: number): boolean {
+  const m = STATE.windows[h];
+  return Boolean(m && Date.now() - (m.registeredAt || 0) < 15000);
 }
 
 /**
@@ -515,8 +527,22 @@ export function applyFrameTabsGeometry(
 
   const activeTargetRect = getWindowTargetRect(activeHash, clientRects[frame.activeTab] || rect);
   const activeWasParked = unparkWindow(activeHash);
-  if (applyWindowFrameIfNeeded(activeMeta, activeTargetRect, Boolean(opts.forceResize), activeWasParked)) {
+  const activeMoved = applyWindowFrameIfNeeded(
+    activeMeta,
+    activeTargetRect,
+    Boolean(opts.forceResize),
+    activeWasParked
+  );
+  if (activeMoved) {
     anyMovedOrUnparked = true;
+  }
+  // TEMPORARY DIAG. REMOVE after diagnosis.
+  if (isDiagFreshHash(activeHash)) {
+    try {
+      pushDiagTrace(
+        `place tiled ${activeHash} → ${activeTargetRect.x},${activeTargetRect.y} ${activeTargetRect.width}x${activeTargetRect.height} moved=${activeMoved} wasParked=${activeWasParked}`
+      );
+    } catch (e) {}
   }
 
   // Focus first (activates app + sets AXMain), then raise second (AXRaise onto top of window stack)
@@ -743,9 +769,8 @@ function layoutZoomedContainer(
 
   const rawZoomRect = computeZoomRect(bounds);
   const stripH = getNotionTabStripHeight(scr);
-  const hideStrip = hasVisibleOverlayHeaderForScreen(getScreenState(scr));
   const zoomRect: Rectangle =
-    !isScratchpad && STATE.fakeNotionWM && STATE.desktopBg && !hideStrip && rawZoomRect.height > stripH + 40
+    !isScratchpad && STATE.fakeNotionWM && STATE.desktopBg && rawZoomRect.height > stripH + 40
       ? {
           x: rawZoomRect.x,
           y: rawZoomRect.y + stripH,

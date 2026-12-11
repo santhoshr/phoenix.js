@@ -7,7 +7,8 @@
     "typecheck": "tsc --noEmit",
     "build": "node scripts/build.mjs",
     "watch": "node scripts/build.mjs --watch",
-    "check": "node scripts/build.mjs"
+    "check": "node scripts/build.mjs",
+    "check:geometry": "node scripts/check-strip-geometry.mjs"
   },
   "devDependencies": {
     "esbuild": "^0.25.0",

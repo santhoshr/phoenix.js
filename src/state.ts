@@ -128,6 +128,20 @@ export function nowMs(): number {
   return Date.now();
 }
 
+// TEMPORARY diagnostic ring buffer for stuck 2nd-window investigation. REMOVE after diagnosis.
+const diagTrace: string[] = [];
+const diagT0 = Date.now();
+
+export function pushDiagTrace(line: string): void {
+  const t = ((Date.now() - diagT0) / 1000).toFixed(2);
+  diagTrace.push(`+${t}s ${line}`);
+  if (diagTrace.length > 200) diagTrace.splice(0, diagTrace.length - 200);
+}
+
+export function getDiagTrace(): string[] {
+  return [...diagTrace];
+}
+
 export function setEventGuard(ms?: number): void {
   STATE.ignoreEventsUntil = Math.max(STATE.ignoreEventsUntil, nowMs() + (ms || 220));
 }

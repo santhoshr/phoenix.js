@@ -13,9 +13,9 @@ import {
   getFocusedVirtualMonitor,
   getScreenState,
   getVisibleWorkspaceIndices,
-  hasVisibleOverlayHeaderForScreen,
   isEventGuarded,
   nowMs,
+  pushDiagTrace,
   recordWindowFocus,
   setEventGuard,
 } from './state';
@@ -24,7 +24,12 @@ import {
   markWindowUrgent,
   pollHiddenWindowTitles,
 } from './urgent';
-import { findFrameById, getLeafFrames, normalizeFrameTabsAndScroll } from './tree';
+import {
+  findFrameById,
+  getLeafFrames,
+  normalizeFrameTabsAndScroll,
+  rectAlmostEqual,
+} from './tree';
 import {
   adoptNativeTabIntoExistingEntry,
   attachWindowToFrame,
@@ -43,6 +48,15 @@ import {
   recordSpaceTransition,
 } from './workspaces';
 import type { FrameNode, RouteWindowOptions } from './types/wm';
+
+// TEMPORARY diagnostic tracing for stuck 2nd-window investigation. REMOVE after diagnosis.
+function diagRoute(...args: unknown[]): void {
+  try {
+    const line = args.map((a) => String(a)).join(' ');
+    pushDiagTrace(line);
+    Phoenix.log('[DIAG]', line);
+  } catch (e) {}
+}
 
 export function syncExistingWindows(): string {
   const t0 = Date.now();
@@ -238,12 +252,20 @@ export function syncExistingWindows(): string {
 export function routeWindowToActiveSplit(win: Window | null | undefined, options?: RouteWindowOptions): boolean {
   if (STATE.wmPaused || !win) return false;
   const opts = options || {};
-  if (!isManageableWindow(win, Boolean(opts.allowUntitled))) return false;
+  let diagApp = '?';
+  try {
+    diagApp = `${win.app()?.name()}:${(win.title() || '').slice(0, 24)}#${Number(win.hash())}`;
+  } catch (e) {}
+  if (!isManageableWindow(win, Boolean(opts.allowUntitled))) {
+    diagRoute('route REJECT unmanageable', diagApp);
+    return false;
+  }
 
   // If this is a new native macOS tab (Cmd+T in Ghostty/Finder/Safari) inside an already-tracked
   // NSWindowTabGroup, adopt it into the existing window entry instead of creating a phantom tile!
   const tabOwnerHash = findNativeTabGroupOwnerHash(win);
   if (tabOwnerHash && !findExistingRegisteredHash(win)) {
+    diagRoute('route ADOPT native-tab into', tabOwnerHash, 'for', diagApp);
     adoptNativeTabIntoExistingEntry(tabOwnerHash, win);
     renderPersistentHUD();
     renderFrameTabBars();
@@ -251,10 +273,14 @@ export function routeWindowToActiveSplit(win: Window | null | undefined, options
   }
 
   const h = registerWindow(win);
-  if (!h) return false;
+  if (!h) {
+    diagRoute('route REJECT register-null', diagApp);
+    return false;
+  }
 
   const existingLoc = findWindowLocation(h);
   if (existingLoc && !opts.allowMoveExisting) {
+    diagRoute('route REJECT already-located', h, existingLoc.type, diagApp);
     return false;
   }
 
@@ -319,9 +345,11 @@ export function routeWindowToActiveSplit(win: Window | null | undefined, options
   if (!existingLoc && STATE.rulesAutoApply && STATE.windowRules.length > 0) {
     const ruleOutcome = applyRulesToNewWindow(win, h);
     if (ruleOutcome === 'unmanaged') {
+      diagRoute('route REJECT rule-unmanaged', h, diagApp);
       return false;
     }
     if (ruleOutcome === 'handled') {
+      diagRoute('route rule-handled', h, diagApp);
       STATE.armedEmptyFrame = null;
       return true;
     }
@@ -342,10 +370,20 @@ export function routeWindowToActiveSplit(win: Window | null | undefined, options
     targetTiledFrame: targetFrame,
   });
   if (attached) {
+    diagRoute(
+      'route ATTACHED',
+      h,
+      attached.isFloating ? 'FLOATING-FF' : 'tiled',
+      attached.id,
+      'containerFloating=',
+      Boolean(container && container.floating),
+      diagApp
+    );
     STATE.armedEmptyFrame = null;
     applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
     return true;
   }
+  diagRoute('route REJECT attach-null', h, diagApp);
   return false;
 }
 
@@ -422,7 +460,7 @@ export function handleClosedWindow(win: Window | null | undefined): void {
   const loc = findWindowLocation(h);
   STATE.lastWindowCloseAt = nowMs();
   clearWindowUrgent(h, true);
-  detachWindowEverywhere(h);
+  detachWindowEverywhere(h, undefined, 'close');
   STATE.tagged.delete(h);
   STATE.parked.delete(h);
   STATE.shaded.delete(h);
@@ -521,17 +559,54 @@ export function handleClosedWindow(win: Window | null | undefined): void {
 
 export function registerEvents(): void {
   Event.on('windowDidOpen', (win: Window) => {
-    if (STATE.wmPaused || STATE.isApplyingLayout) return;
-    if (!routeWindowToActiveSplit(win, { allowUntitled: true, allowMoveExisting: Boolean(STATE.armedEmptyFrame) })) {
-      Timer.after(0.15, () => {
-        if (!STATE.wmPaused) {
+    // TEMPORARY DIAG entry/drop logging. REMOVE after diagnosis.
+    let openTag = '?';
+    try {
+      openTag = `${win?.app()?.name()}:${(win?.title() || '').slice(0, 24)}#${Number(win?.hash())}`;
+    } catch (e) {}
+    if (STATE.wmPaused) {
+      diagRoute('didOpen DROP paused', openTag);
+      return;
+    }
+    diagRoute('didOpen', openTag);
+    // Bounded retry chain: browsers construct windows asynchronously (placeholder AX
+    // element first, sized/titled later), so a single 0.15s retry misses slow windows
+    // and leaves them stuck at OS level forever. Each attempt re-checks the layout
+    // guard so opens during applyLayout defer instead of dropping silently.
+    const attemptRoute = (retriesLeft: number[]): void => {
+      if (STATE.wmPaused) return;
+      if (!STATE.isApplyingLayout) {
+        if (
           routeWindowToActiveSplit(win, {
             allowUntitled: true,
             allowMoveExisting: Boolean(STATE.armedEmptyFrame),
-          });
+          })
+        ) {
+          return;
         }
-      });
+        // Already placed by another path (launch poll, focus rescue) — stop retrying.
+        const hh = findExistingRegisteredHash(win);
+        if (hh && findWindowLocation(hh)) return;
+      } else {
+        diagRoute('didOpen defer layout-busy', openTag);
+      }
+      const next = retriesLeft[0];
+      if (next === undefined) return;
+      Timer.after(next, () => attemptRoute(retriesLeft.slice(1)));
+    };
+    if (!STATE.isApplyingLayout) {
+      if (
+        routeWindowToActiveSplit(win, {
+          allowUntitled: true,
+          allowMoveExisting: Boolean(STATE.armedEmptyFrame),
+        })
+      ) {
+        return;
+      }
+      const hh = findExistingRegisteredHash(win);
+      if (hh && findWindowLocation(hh)) return;
     }
+    attemptRoute([0.15, 0.45, 0.9]);
   });
 
   Event.on('appDidLaunch', (app: App) => {
@@ -605,6 +680,23 @@ export function registerEvents(): void {
     handleClosedWindow(win);
   });
 
+  // TEMPORARY DIAG: trace minimize/unminimize to catch windows appearing without
+  // creation events (restored/minimized/space windows never emit windowDidOpen).
+  // REMOVE after diagnosis.
+  const diagMinMax = (kind: string, win: Window) => {
+    try {
+      let tag = '?';
+      try {
+        tag = `${win?.app()?.name()}:${(win?.title() || '').slice(0, 24)}#${Number(win?.hash())}`;
+      } catch (e) {}
+      const hh = findExistingRegisteredHash(win);
+      const loc = hh ? findWindowLocation(hh) : null;
+      pushDiagTrace(`${kind} ${tag} tracked=${hh ? 'yes#' + hh : 'no'} loc=${loc ? loc.type : 'none'}`);
+    } catch (e) {}
+  };
+  Event.on('windowDidMinimize', (win: Window) => diagMinMax('minimize', win));
+  Event.on('windowDidUnminimize', (win: Window) => diagMinMax('unminimize', win));
+
   Event.on('appDidTerminate', (app: App) => {
     if (!app) return;
     let pid: number | null = null;
@@ -629,7 +721,7 @@ export function registerEvents(): void {
       if (meta && meta.pid === pid) {
         STATE.lastWindowCloseAt = nowMs();
         STATE.urgent.delete(h);
-        detachWindowEverywhere(h);
+        detachWindowEverywhere(h, undefined, 'terminate');
         STATE.tagged.delete(h);
         STATE.parked.delete(h);
         STATE.shaded.delete(h);
@@ -800,6 +892,11 @@ export function registerEvents(): void {
 
     const loc = findWindowLocation(h);
     if (!loc) {
+      // Self-heal windows missed by windowDidOpen (slow-constructing browser windows,
+      // events dropped during applyLayout): tile on first focus instead of leaving
+      // them stuck at OS level forever. Parked windows already returned above, and
+      // route honors manage=off rules, so this only rescues genuinely lost windows.
+      routeWindowToActiveSplit(win, { allowUntitled: false, allowMoveExisting: false });
       return;
     }
 
@@ -823,10 +920,6 @@ export function registerEvents(): void {
         }
       }
     } else if (loc.type === 'floating_frame') {
-      const prevOverlay =
-        STATE.fakeNotionWM && STATE.desktopBg && loc.screenState
-          ? hasVisibleOverlayHeaderForScreen(loc.screenState)
-          : false;
       loc.frame.activeTab = loc.tabIndex;
       normalizeFrameTabsAndScroll(loc.frame);
       recordWindowFocus(h);
@@ -849,14 +942,9 @@ export function registerEvents(): void {
           loc.screenState.activeVirtualMonitorId = null;
           loc.workspace.activeFloatingFrameId = loc.frame.id;
         }
-        const nextOverlay =
-          STATE.fakeNotionWM && STATE.desktopBg && loc.screenState
-            ? hasVisibleOverlayHeaderForScreen(loc.screenState)
-            : false;
         if (
-          nextOverlay !== prevOverlay ||
-          ((prevSpFocused || prevVmId !== loc.screenState.activeVirtualMonitorId) &&
-            loc.screenState.virtualMonitors.some((v) => v.visible))
+          (prevSpFocused || prevVmId !== loc.screenState.activeVirtualMonitorId) &&
+          loc.screenState.virtualMonitors.some((v) => v.visible)
         ) {
           const targetScr =
             Screen.all().find((s) => s.identifier() === loc.screenState.screenId) || currentScreen();
@@ -875,10 +963,6 @@ export function registerEvents(): void {
     } else if (loc.type === 'workspace') {
       const prevVmId = loc.screenState.activeVirtualMonitorId;
       const prevSpFocused = loc.screenState.scratchpad.focused;
-      const prevOverlay =
-        STATE.fakeNotionWM && STATE.desktopBg && loc.screenState
-          ? hasVisibleOverlayHeaderForScreen(loc.screenState)
-          : false;
       const matchingVm = loc.screenState.virtualMonitors.find(
         (v) => v.visible && v.wsIndex === loc.workspace.index
       );
@@ -904,17 +988,6 @@ export function registerEvents(): void {
         recordWindowFocus(h);
       }
 
-      const nextOverlay =
-        STATE.fakeNotionWM && STATE.desktopBg && loc.screenState
-          ? hasVisibleOverlayHeaderForScreen(loc.screenState)
-          : false;
-      if (nextOverlay !== prevOverlay) {
-        const targetScr =
-          Screen.all().find((s) => s.identifier() === loc.screenState.screenId) || currentScreen();
-        applyLayout(targetScr, { forceResize: false, raiseActive: true, focusActive: true });
-        return;
-      }
-
       // When clicking into a different monitor (VM or Physical) that has multiple splits/windows,
       // immediately bring all visible frames of that monitor forward as one cohesive z-order layer
       // so its windows never intermingle with underlying monitors.
@@ -938,7 +1011,24 @@ export function registerEvents(): void {
     const h = findExistingRegisteredHash(win);
     if (!h || STATE.parked.has(h) || STATE.shaded.has(h)) return;
     const loc = findWindowLocation(h);
-    if (!loc || loc.type !== 'floating_frame') return;
+    if (!loc) return;
+    // TEMPORARY DIAG: detect apps yanking tiled windows post-placement. REMOVE after diagnosis.
+    if (loc.type !== 'floating_frame') {
+      if ((loc.type === 'workspace' || loc.type === 'scratchpad') && !STATE.parked.has(h)) {
+        const tMeta = STATE.windows[h];
+        if (tMeta && tMeta.lastAppliedRect) {
+          try {
+            const live = win.frame();
+            if (live && !rectAlmostEqual(live, tMeta.lastAppliedRect, 12)) {
+              pushDiagTrace(
+                `YANK? tiled ${h} live=${Math.round(live.x)},${Math.round(live.y)} ${Math.round(live.width)}x${Math.round(live.height)} applied=${Math.round(tMeta.lastAppliedRect.x)},${Math.round(tMeta.lastAppliedRect.y)} ${Math.round(tMeta.lastAppliedRect.width)}x${Math.round(tMeta.lastAppliedRect.height)}`
+              );
+            }
+          } catch (e) {}
+        }
+      }
+      return;
+    }
     const ff = loc.frame;
     if (ff.tabs[ff.activeTab] !== h) return;
     const isPseudo = STATE.pseudotiled.has(h);

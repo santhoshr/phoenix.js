@@ -59,6 +59,7 @@ import {
   STATE,
   currentScreen,
   getActiveTreeContext,
+  getDiagTrace,
   getFocusedVirtualMonitor,
   getScreenState,
   isVirtualMonitorActiveForCurrentWs,
@@ -1994,11 +1995,10 @@ const HELP_PALETTE_COMMANDS: HelpPaletteCommand[] = [
   },
   {
     name: 'debug',
-    desc: 'Copy startup timing debug log to clipboard (pbcopy)',
+    desc: 'Copy startup timing debug log + routing trace to clipboard (pbcopy)',
     run: () => {
-      const logText = STATE.startupDebugLog || '(No startup debug log captured yet)';
-      copyText(logText);
-      notifyToast('📋 Copied startup debug log to clipboard', 1.8);
+      copyText(buildDebugBodyLines().join('\n'));
+      notifyToast('📋 Copied startup debug log + routing trace to clipboard', 1.8);
     },
   },
   {
@@ -3060,6 +3060,19 @@ function buildCommandPaletteBodyLines(rawCmdText: string, cmdQuery: string): str
   return lines;
 }
 
+// TEMPORARY: routing trace section appended for stuck 2nd-window investigation. REMOVE after diagnosis.
+function buildDebugBodyLines(): string[] {
+  const lines = (STATE.startupDebugLog || '(No startup debug log captured yet)').split('\n');
+  const trace = getDiagTrace();
+  lines.push('', '─── Routing trace (latest last; TEMPORARY) ───');
+  if (trace.length > 0) {
+    for (const t of trace) lines.push(`  ${t}`);
+  } else {
+    lines.push('  (no routing events yet)');
+  }
+  return lines;
+}
+
 function buildRulesPanelBodyLines(rawText: string): string[] {
   const lines: string[] = [];
   const info = rulesPanelWinInfo || getCurrentWindowInfo();
@@ -3342,7 +3355,7 @@ function renderHelpOverlay(filterQuery?: string): void {
   const rawBody = isRulesMode
     ? buildRulesPanelBodyLines(rawCmdText)
     : isDebugCmd
-    ? (STATE.startupDebugLog || '(No startup debug log captured yet)').split('\n')
+    ? buildDebugBodyLines()
     : isKeyCmd
     ? buildKeyOverridesHelpLines(keyRest, isUnkeybindCmd)
     : isMetaCmd

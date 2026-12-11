@@ -6,6 +6,7 @@ import {
   ensureContainerFloatingFrames,
   getContainerFloatingFrames,
   getVisibleWorkspaceIndices,
+  pushDiagTrace,
   recordWindowFocus,
 } from './state';
 import { findFrameById, getLeafFrames, normalizeFrameTabsAndScroll, rectAlmostEqual } from './tree';
@@ -421,8 +422,15 @@ function detachHashFromFloatingFrames(
   }
 }
 
-export function detachWindowEverywhere(winHash: number, preserveFrameId?: string): void {
+export function detachWindowEverywhere(winHash: number, preserveFrameId?: string, reason?: string): void {
   const h = Number(winHash);
+  // TEMPORARY DIAG. REMOVE after diagnosis.
+  try {
+    const preLoc = findWindowLocation(h);
+    if (preLoc && preLoc.type !== 'floating') {
+      pushDiagTrace(`detach ${h} from ${preLoc.type} (${reason || 'internal'})`);
+    }
+  } catch (e) {}
   // Remove ALL occurrences across every workspace and scratchpad frame so duplicates never linger
   for (const screenId of Object.keys(STATE.screens)) {
     const ss = STATE.screens[screenId];
