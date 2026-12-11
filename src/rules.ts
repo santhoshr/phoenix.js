@@ -4,12 +4,14 @@ import { applyLayout } from './layout';
 import { markWindowUrgent } from './urgent';
 import {
   STATE,
+  boxToRect,
   createFloatingFrameNode,
   createFrameNode,
   currentScreen,
   ensureContainerFloatingFrames,
   getActiveTreeContext,
   getActiveWorkspace,
+  getEffectivePhysicalBounds,
   getScreenState,
   getVisibleWorkspaceIndices,
   nextNodeId,
@@ -21,6 +23,7 @@ import { saveUserPrefs } from './userPrefs';
 import { parseVimKeySpec } from './virtualMonitors';
 import {
   attachWindowToFrame,
+  attachWindowToTargetContainer,
   detachWindowEverywhere,
   findWindowLocation,
   registerWindow,
@@ -1347,13 +1350,19 @@ function applyCombinedActionsToWindow(
     const spFrame =
       findFrameById(ss.scratchpad.root, ss.scratchpad.activeFrameId) ||
       getLeafFrames(ss.scratchpad.root)[0];
-    if (spFrame) {
-      attachWindowToFrame(win, spFrame);
-      ss.scratchpad.activeFrameId = spFrame.id;
-      if (actions.focus === true) {
-        ss.scratchpad.visible = true;
-        ss.scratchpad.focused = true;
+    attachWindowToTargetContainer(
+      win,
+      ss.scratchpad,
+      boxToRect(scr.flippedVisibleFrame(), ss.scratchpad.box),
+      {
+        targetTiledFrame: spFrame,
+        forceTiled: wantTiled,
+        focusWindow: actions.focus === true,
       }
+    );
+    if (actions.focus === true) {
+      ss.scratchpad.visible = true;
+      ss.scratchpad.focused = true;
     }
   } else if (wantFloating) {
     const destWs = targetWs || ss.workspaces[ss.activeWsIndex];
@@ -1410,22 +1419,26 @@ function applyCombinedActionsToWindow(
     STATE.floating.delete(hash);
     const targetFrame =
       findFrameById(targetWs.root, targetWs.activeFrameId) || getLeafFrames(targetWs.root)[0];
-    if (targetFrame) {
-      attachWindowToFrame(win, targetFrame);
-      targetWs.activeFrameId = targetFrame.id;
-    }
+    const wsBounds = getEffectivePhysicalBounds(ss, scr.flippedVisibleFrame(), scr);
+    attachWindowToTargetContainer(win, targetWs, wsBounds, {
+      targetTiledFrame: targetFrame,
+      forceTiled: wantTiled,
+      focusWindow: actions.focus !== false,
+    });
   } else if (wantTiled || (isNewWindow && !findWindowLocation(hash))) {
     const loc = findWindowLocation(hash);
     if (!loc || loc.type === 'floating' || loc.type === 'floating_frame') {
       detachWindowEverywhere(hash);
       STATE.floating.delete(hash);
       const ctx = getActiveTreeContext(scr);
+      const container = ctx.isScratchpad ? ctx.screenState.scratchpad : ctx.workspace;
       const targetFrame: FrameNode | null =
         findFrameById(ctx.root, ctx.activeFrameId) || getLeafFrames(ctx.root)[0] || null;
-      if (targetFrame) {
-        attachWindowToFrame(win, targetFrame);
-        ctx.activeFrameId = targetFrame.id;
-      }
+      attachWindowToTargetContainer(win, container, ctx.bounds, {
+        targetTiledFrame: targetFrame,
+        forceTiled: wantTiled,
+        focusWindow: actions.focus !== false,
+      });
     }
   }
 

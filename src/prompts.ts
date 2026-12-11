@@ -86,6 +86,7 @@ import {
 } from './virtualMonitors';
 import {
   attachWindowToFrame,
+  attachWindowToTargetContainer,
   findWindowLocation,
   getWindowShortName,
   safeWindowTitle,
@@ -567,6 +568,26 @@ export function queryPullWindowToActiveFrame(): void {
         prevLoc && prevLoc.type !== 'floating' && prevLoc.frame.id !== targetFrame.id
           ? prevLoc.frame
           : null;
+
+      const container = ctx.isScratchpad ? ctx.screenState.scratchpad : ctx.workspace;
+      if (STATE.fakeNotionWM && !targetFrame.isFloating && container && container.floating) {
+        const dest = attachWindowToTargetContainer(meta.win, container, ctx.bounds);
+        recordWindowFocus(h);
+        if (sourceFrame) {
+          normalizeFrameTabsAndScroll(sourceFrame);
+          for (const sh of sourceFrame.tabs) {
+            if (STATE.windows[sh]) STATE.windows[sh].lastAppliedRect = null;
+          }
+        }
+        applyLayout(ctx.screen, {
+          forceResize: true,
+          raiseAll: true,
+          raiseActive: true,
+          focusActive: true,
+        });
+        notifyToast(`Moved ${getWindowShortName(h).slice(0, 18)} → ${dest ? dest.id : 'floating'}`, 1.2);
+        return;
+      }
 
       attachWindowToFrame(meta.win, targetFrame);
       if (!targetFrame.isFloating) {

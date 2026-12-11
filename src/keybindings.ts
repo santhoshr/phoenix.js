@@ -114,15 +114,18 @@ import {
 } from './rules';
 import {
   STATE,
+  boxToRect,
   createDefaultScratchpadTree,
   createDefaultWorkspaceTree,
   createFrameNode,
   currentScreen,
   getActiveWorkspace,
+  getEffectivePhysicalBounds,
   getScreenState,
 } from './state';
 import { getLeafFrames, normalizeFrameTabsAndScroll } from './tree';
 import { saveUserPrefs } from './userPrefs';
+import { convertFloatingContainerTabsToFrames } from './windows';
 import type { UrgentReason } from './types/wm';
 import {
   applyVmLayoutPreset,
@@ -791,13 +794,21 @@ export function toggleFakeNotionWMMode(forceState?: boolean): void {
     for (const scr of Screen.all()) {
       const ss = getScreenState(scr);
       if (!ss) continue;
+      const svf = scr.flippedVisibleFrame();
+      const physBounds = getEffectivePhysicalBounds(ss, svf, scr);
       for (const ws of ss.workspaces) {
+        if (ws.floating) {
+          convertFloatingContainerTabsToFrames(ws, physBounds);
+        }
         for (const f of getLeafFrames(ws.root)) {
           f.layout = 'max';
           for (const h of f.tabs) {
             if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
           }
         }
+      }
+      if (ss.scratchpad.floating) {
+        convertFloatingContainerTabsToFrames(ss.scratchpad, boxToRect(svf, ss.scratchpad.box));
       }
       for (const f of getLeafFrames(ss.scratchpad.root)) {
         f.layout = 'max';

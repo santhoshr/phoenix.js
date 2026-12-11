@@ -1,8 +1,15 @@
 import { CONFIG } from './config';
 import { isNonMac } from './platform';
-import { STATE, getContainerFloatingFrames, getVisibleWorkspaceIndices, recordWindowFocus } from './state';
-import { getLeafFrames, normalizeFrameTabsAndScroll, rectAlmostEqual } from './tree';
-import type { FrameNode, WindowLocation } from './types/wm';
+import {
+  STATE,
+  createFloatingFrameNode,
+  ensureContainerFloatingFrames,
+  getContainerFloatingFrames,
+  getVisibleWorkspaceIndices,
+  recordWindowFocus,
+} from './state';
+import { findFrameById, getLeafFrames, normalizeFrameTabsAndScroll, rectAlmostEqual } from './tree';
+import type { FrameNode, LayoutNode, WindowLocation } from './types/wm';
 
 export const IGNORED_BUNDLE_IDS = new Set<string>([
   'org.khirviko.Phoenix',
@@ -695,4 +702,145 @@ export function attachWindowToFrame(win: Window | null | undefined, frame: Frame
     STATE.armedEmptyFrame = null;
   }
   return h;
+}
+
+/**
+ * Computes a floating frame rect reduced by 10% from `sourceRect` and lowered
+ * by at least 24px so the Notion floating header bar fits cleanly above the window.
+ */
+export function computeReducedFloatRect(sourceRect: Rectangle): Rectangle {
+  const floatW = Math.max(160, Math.round(sourceRect.width * 0.9));
+  const floatH = Math.max(120, Math.round(sourceRect.height * 0.9));
+  const headerPad = Math.max(24, Math.round((sourceRect.height - floatH) / 2));
+  const floatX = Math.round(sourceRect.x + (sourceRect.width - floatW) / 2);
+  const floatY = Math.round(
+    Math.min(sourceRect.y + sourceRect.height - floatH, sourceRect.y + headerPad)
+  );
+  return { x: floatX, y: floatY, width: floatW, height: floatH };
+}
+
+export function resolveFloatingContainerDefaultRect(
+  win: Window | null | undefined,
+  h: number,
+  bounds: Rectangle,
+  containerFloatCount: number,
+  preferredRect?: Rectangle | null
+): Rectangle {
+  if (preferredRect && preferredRect.width >= 100 && preferredRect.height >= 60) {
+    return { ...preferredRect };
+  }
+  const meta = STATE.windows[h];
+  if (meta?.pseudoFloatRect && meta.pseudoFloatRect.width >= 100 && meta.pseudoFloatRect.height >= 60) {
+    return { ...meta.pseudoFloatRect };
+  }
+  if (meta?.floatRect && meta.floatRect.width >= 100 && meta.floatRect.height >= 60) {
+    return { ...meta.floatRect };
+  }
+  if (win && !STATE.parked.has(h)) {
+    try {
+      const live = win.frame();
+      if (live && live.width >= 100 && live.height >= 60) {
+        if (live.width >= bounds.width * 0.92 || live.height >= bounds.height * 0.92) {
+          return computeReducedFloatRect(live);
+        }
+        const headerPad = 26;
+        const y = Math.max(bounds.y + headerPad, Math.min(bounds.y + bounds.height - live.height, live.y));
+        const x = Math.max(bounds.x, Math.min(bounds.x + bounds.width - live.width, live.x));
+        return {
+          x: Math.round(x),
+          y: Math.round(y),
+          width: Math.round(live.width),
+          height: Math.round(live.height),
+        };
+      }
+    } catch (e) {}
+  }
+  const off = (containerFloatCount % 6) * 28;
+  const w = Math.max(240, Math.round(bounds.width * 0.64));
+  const hPx = Math.max(180, Math.round(bounds.height * 0.68));
+  return {
+    x: Math.round(bounds.x + Math.max(8, (bounds.width - w) / 2) + off),
+    y: Math.round(bounds.y + Math.max(26, (bounds.height - hPx) / 2) + off),
+    width: Math.min(w, Math.max(160, bounds.width - 16)),
+    height: Math.min(hPx, Math.max(120, bounds.height - 32)),
+  };
+}
+
+export function attachWindowToTargetContainer(
+  win: Window | null | undefined,
+  container:
+    | {
+        root: LayoutNode;
+        activeFrameId: string;
+        floating?: boolean;
+        floatingFrames?: FrameNode[];
+        activeFloatingFrameId?: string | null;
+      }
+    | null
+    | undefined,
+  bounds: Rectangle,
+  options?: {
+    targetTiledFrame?: FrameNode | null;
+    forceTiled?: boolean;
+    focusWindow?: boolean;
+    preferredRect?: Rectangle | null;
+  }
+): FrameNode | null {
+  if (!win || !container) return null;
+  const h = registerWindow(win);
+  if (!h) return null;
+  const opts = options || {};
+  if (STATE.fakeNotionWM && container.floating && !opts.forceTiled) {
+    const ffList = ensureContainerFloatingFrames(container);
+    const floatRect = resolveFloatingContainerDefaultRect(win, h, bounds, ffList.length, opts.preferredRect);
+    const ff = createFloatingFrameNode(floatRect);
+    ffList.push(ff);
+    attachWindowToFrame(win, ff);
+    if (STATE.windows[h] && STATE.pseudotiled.has(h)) {
+      STATE.windows[h].pseudoFloatRect = { ...floatRect };
+    }
+    if (opts.focusWindow !== false) {
+      container.activeFloatingFrameId = ff.id;
+      recordWindowFocus(h);
+    }
+    return ff;
+  }
+  const dest =
+    opts.targetTiledFrame || findFrameById(container.root, container.activeFrameId) || getLeafFrames(container.root)[0];
+  if (!dest) return null;
+  attachWindowToFrame(win, dest);
+  container.activeFrameId = dest.id;
+  container.activeFloatingFrameId = null;
+  return dest;
+}
+
+export function convertFloatingContainerTabsToFrames(
+  container: {
+    root: LayoutNode;
+    activeFrameId: string;
+    floating?: boolean;
+    floatingFrames?: FrameNode[];
+    activeFloatingFrameId?: string | null;
+  },
+  bounds: Rectangle
+): number {
+  if (!STATE.fakeNotionWM || !container.floating) return 0;
+  let moved = 0;
+  const ffList = ensureContainerFloatingFrames(container);
+  for (const f of getLeafFrames(container.root)) {
+    const hashes = [...f.tabs];
+    for (const h of hashes) {
+      const meta = STATE.windows[h];
+      if (!meta || !meta.win) continue;
+      const rect = resolveFloatingContainerDefaultRect(meta.win, h, bounds, ffList.length);
+      const ff = createFloatingFrameNode(rect);
+      ffList.push(ff);
+      attachWindowToFrame(meta.win, ff);
+      moved++;
+    }
+    f.tabs = [];
+    f.activeTab = 0;
+    normalizeFrameTabsAndScroll(f);
+  }
+  return moved;
 }

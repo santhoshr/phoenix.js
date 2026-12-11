@@ -1493,6 +1493,105 @@
     }
     return h;
   }
+  function computeReducedFloatRect(sourceRect) {
+    const floatW = Math.max(160, Math.round(sourceRect.width * 0.9));
+    const floatH = Math.max(120, Math.round(sourceRect.height * 0.9));
+    const headerPad = Math.max(24, Math.round((sourceRect.height - floatH) / 2));
+    const floatX = Math.round(sourceRect.x + (sourceRect.width - floatW) / 2);
+    const floatY = Math.round(
+      Math.min(sourceRect.y + sourceRect.height - floatH, sourceRect.y + headerPad)
+    );
+    return { x: floatX, y: floatY, width: floatW, height: floatH };
+  }
+  function resolveFloatingContainerDefaultRect(win, h, bounds, containerFloatCount, preferredRect) {
+    if (preferredRect && preferredRect.width >= 100 && preferredRect.height >= 60) {
+      return { ...preferredRect };
+    }
+    const meta = STATE.windows[h];
+    if (meta?.pseudoFloatRect && meta.pseudoFloatRect.width >= 100 && meta.pseudoFloatRect.height >= 60) {
+      return { ...meta.pseudoFloatRect };
+    }
+    if (meta?.floatRect && meta.floatRect.width >= 100 && meta.floatRect.height >= 60) {
+      return { ...meta.floatRect };
+    }
+    if (win && !STATE.parked.has(h)) {
+      try {
+        const live = win.frame();
+        if (live && live.width >= 100 && live.height >= 60) {
+          if (live.width >= bounds.width * 0.92 || live.height >= bounds.height * 0.92) {
+            return computeReducedFloatRect(live);
+          }
+          const headerPad = 26;
+          const y = Math.max(bounds.y + headerPad, Math.min(bounds.y + bounds.height - live.height, live.y));
+          const x = Math.max(bounds.x, Math.min(bounds.x + bounds.width - live.width, live.x));
+          return {
+            x: Math.round(x),
+            y: Math.round(y),
+            width: Math.round(live.width),
+            height: Math.round(live.height)
+          };
+        }
+      } catch (e) {
+      }
+    }
+    const off = containerFloatCount % 6 * 28;
+    const w = Math.max(240, Math.round(bounds.width * 0.64));
+    const hPx = Math.max(180, Math.round(bounds.height * 0.68));
+    return {
+      x: Math.round(bounds.x + Math.max(8, (bounds.width - w) / 2) + off),
+      y: Math.round(bounds.y + Math.max(26, (bounds.height - hPx) / 2) + off),
+      width: Math.min(w, Math.max(160, bounds.width - 16)),
+      height: Math.min(hPx, Math.max(120, bounds.height - 32))
+    };
+  }
+  function attachWindowToTargetContainer(win, container, bounds, options) {
+    if (!win || !container) return null;
+    const h = registerWindow(win);
+    if (!h) return null;
+    const opts = options || {};
+    if (STATE.fakeNotionWM && container.floating && !opts.forceTiled) {
+      const ffList = ensureContainerFloatingFrames(container);
+      const floatRect = resolveFloatingContainerDefaultRect(win, h, bounds, ffList.length, opts.preferredRect);
+      const ff = createFloatingFrameNode(floatRect);
+      ffList.push(ff);
+      attachWindowToFrame(win, ff);
+      if (STATE.windows[h] && STATE.pseudotiled.has(h)) {
+        STATE.windows[h].pseudoFloatRect = { ...floatRect };
+      }
+      if (opts.focusWindow !== false) {
+        container.activeFloatingFrameId = ff.id;
+        recordWindowFocus(h);
+      }
+      return ff;
+    }
+    const dest = opts.targetTiledFrame || findFrameById(container.root, container.activeFrameId) || getLeafFrames(container.root)[0];
+    if (!dest) return null;
+    attachWindowToFrame(win, dest);
+    container.activeFrameId = dest.id;
+    container.activeFloatingFrameId = null;
+    return dest;
+  }
+  function convertFloatingContainerTabsToFrames(container, bounds) {
+    if (!STATE.fakeNotionWM || !container.floating) return 0;
+    let moved = 0;
+    const ffList = ensureContainerFloatingFrames(container);
+    for (const f of getLeafFrames(container.root)) {
+      const hashes = [...f.tabs];
+      for (const h of hashes) {
+        const meta = STATE.windows[h];
+        if (!meta || !meta.win) continue;
+        const rect = resolveFloatingContainerDefaultRect(meta.win, h, bounds, ffList.length);
+        const ff = createFloatingFrameNode(rect);
+        ffList.push(ff);
+        attachWindowToFrame(meta.win, ff);
+        moved++;
+      }
+      f.tabs = [];
+      f.activeTab = 0;
+      normalizeFrameTabsAndScroll(f);
+    }
+    return moved;
+  }
 
   // src/urgent.ts
   var lastUrgentToastAt = 0;
@@ -2932,6 +3031,9 @@
           meta.lastAppliedRect = null;
         }
       }
+      if (STATE.fakeNotionWM) {
+        convertFloatingContainerTabsToFrames(ws, getEffectivePhysicalBounds(ss, scr.flippedVisibleFrame(), scr));
+      }
       applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
       notifyToast(`${ws.name}: Floating mode (tag floating)`, 1.2);
     }
@@ -3650,8 +3752,9 @@
       return;
     }
     const targetFrame = findFrameById(targetWs.root, targetWs.activeFrameId) || getLeafFrames(targetWs.root)[0];
-    if (!targetFrame) return;
-    attachWindowToFrame(win, targetFrame);
+    if (!targetFrame && !(STATE.fakeNotionWM && targetWs.floating)) return;
+    const wsBounds = getEffectivePhysicalBounds(ss, scr.flippedVisibleFrame(), scr);
+    attachWindowToTargetContainer(win, targetWs, wsBounds, { targetTiledFrame: targetFrame });
     applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
     renderPersistentHUD(scr);
     renderFrameTabBars(scr);
@@ -4044,7 +4147,24 @@
         }
       }
       if (targetFrame) {
-        attachWindowToFrame(meta.win, targetFrame);
+        if (STATE.fakeNotionWM && entry.isScratchpad && ss.scratchpad.floating) {
+          attachWindowToTargetContainer(
+            meta.win,
+            ss.scratchpad,
+            boxToRect(targetScr.flippedVisibleFrame(), ss.scratchpad.box),
+            { targetTiledFrame: targetFrame }
+          );
+        } else if (STATE.fakeNotionWM && !entry.isScratchpad && ss.workspaces[entry.wsIndex]?.floating) {
+          const ws = ss.workspaces[entry.wsIndex];
+          attachWindowToTargetContainer(
+            meta.win,
+            ws,
+            getEffectivePhysicalBounds(ss, targetScr.flippedVisibleFrame(), targetScr),
+            { targetTiledFrame: targetFrame }
+          );
+        } else {
+          attachWindowToFrame(meta.win, targetFrame);
+        }
       }
     }
     applyLayout(targetScr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
@@ -5162,13 +5282,15 @@
         ctx.workspace.floating = true;
         const targetNode2 = findFrameById(ctx.root, targetId);
         if (targetNode2 && targetNode2.tabs.length > 0) {
-          const defaultRect = {
-            x: Math.round(ctx.bounds.x + ctx.bounds.width * 0.08),
-            y: Math.round(ctx.bounds.y + ctx.bounds.height * 0.08),
-            width: Math.max(300, Math.round(ctx.bounds.width * 0.84)),
-            height: Math.max(220, Math.round(ctx.bounds.height * 0.84))
-          };
-          const ff = createFloatingFrameNode(targetNode2.floatRect || defaultRect);
+          const rects = computeFrameRects(ctx.root, ctx.bounds, CONFIG.GAP);
+          const sourceRect = getEffectiveFrameRect(
+            targetNode2,
+            rects[targetNode2.id] || ctx.bounds,
+            ctx.bounds,
+            CONFIG.GAP
+          );
+          const reducedRect = computeReducedFloatRect(sourceRect);
+          const ff = createFloatingFrameNode(reducedRect);
           ff.tabs = [...targetNode2.tabs];
           ff.activeTab = targetNode2.activeTab;
           normalizeFrameTabsAndScroll(ff);
@@ -5179,19 +5301,15 @@
           for (const h of ff.tabs) {
             STATE.floating.add(h);
             if (STATE.windows[h]) {
-              let capturedRect = null;
-              if (STATE.windows[h].win && !STATE.parked.has(h)) {
-                try {
-                  const live = STATE.windows[h].win.frame();
-                  if (live && live.width >= 100 && live.height >= 60) capturedRect = { ...live };
-                } catch (e) {
-                }
+              let customPseudoRect = null;
+              if (STATE.pseudotiled.has(h) && STATE.windows[h].floatRect && STATE.windows[h].floatRect.width >= 100 && STATE.windows[h].floatRect.height >= 60 && (STATE.windows[h].floatRect.width < sourceRect.width * 0.95 || STATE.windows[h].floatRect.height < sourceRect.height * 0.95)) {
+                customPseudoRect = { ...STATE.windows[h].floatRect };
               }
               ensureFloatingClientPseudotileDefault(
                 STATE.windows[h].win,
                 h,
                 ff,
-                capturedRect || ff.floatRect
+                customPseudoRect || reducedRect
               );
               STATE.windows[h].floatRect = { ...ff.floatRect };
               STATE.windows[h].lastAppliedRect = null;
@@ -6197,19 +6315,21 @@
     const ss = getScreenState(scr);
     if (!scr || !ss) return;
     const loc = findWindowLocation(h);
-    if (loc && loc.type === "scratchpad") {
+    if (loc && (loc.type === "scratchpad" || loc.type === "floating_frame" && loc.isScratchpad)) {
       const ws = getActiveWorkspace(ss);
       const targetFrame = findFrameById(ws.root, ws.activeFrameId) || getLeafFrames(ws.root)[0];
-      if (targetFrame) {
-        attachWindowToFrame(win, targetFrame);
-        notifyToast(`Moved ${getWindowShortName(h).slice(0, 18)} → ${ws.name} (${targetFrame.id})`, 1.2);
+      const wsBounds = getEffectivePhysicalBounds(ss, scr.flippedVisibleFrame(), scr);
+      const dest = attachWindowToTargetContainer(win, ws, wsBounds, { targetTiledFrame: targetFrame });
+      if (dest) {
+        notifyToast(`Moved ${getWindowShortName(h).slice(0, 18)} → ${ws.name} (${dest.id})`, 1.2);
       }
     } else {
       const sp = ss.scratchpad;
       const spFrame = findFrameById(sp.root, sp.activeFrameId) || getLeafFrames(sp.root)[0];
-      if (spFrame) {
-        attachWindowToFrame(win, spFrame);
-        notifyToast(`Moved ${getWindowShortName(h).slice(0, 18)} → Scratchpad (${spFrame.id})`, 1.2);
+      const spBounds = boxToRect(scr.flippedVisibleFrame(), sp.box);
+      const dest = attachWindowToTargetContainer(win, sp, spBounds, { targetTiledFrame: spFrame });
+      if (dest) {
+        notifyToast(`Moved ${getWindowShortName(h).slice(0, 18)} → Scratchpad (${dest.id})`, 1.2);
       }
     }
     applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
@@ -6222,12 +6342,17 @@
     const scr = win.screen() || currentScreen();
     if (!scr) return;
     if (STATE.floating.has(h)) {
+      const ctx = getActiveTreeContext(scr);
+      const isFloatingCtx = ctx.isScratchpad ? Boolean(ctx.screenState.scratchpad.floating) : Boolean(ctx.workspace && ctx.workspace.floating);
+      if (STATE.fakeNotionWM && isFloatingCtx) {
+        notifyToast("No tiling frame (create one with ALTMETA+X / ALTMETA+B)", 1.3);
+        return;
+      }
       if (STATE.windows[h]) {
         STATE.windows[h].floatMaxH = null;
         STATE.windows[h].floatMaxV = null;
         STATE.windows[h].pseudoFloatRect = null;
       }
-      const ctx = getActiveTreeContext(scr);
       const ret = STATE.fakeNotionWM ? STATE.windows[h]?.returnPlacement : null;
       let returnFrame = null;
       if (ret && ret.frameId && (!ret.screenId || ret.screenId === ctx.screenState.screenId) && (ctx.isScratchpad ? ret.isScratchpad : !ret.isScratchpad && Boolean(ctx.workspace && ret.wsIndex === ctx.workspace.index))) {
@@ -6245,6 +6370,10 @@
     } else {
       const ctx = getActiveTreeContext(scr);
       const preLoc = findWindowLocation(h);
+      if (STATE.fakeNotionWM && (ctx.isScratchpad || preLoc && preLoc.type === "scratchpad")) {
+        notifyToast("Scratchpad clients stay tiled in fakeNotionWM", 1.2);
+        return;
+      }
       const returnPlacement = preLoc && preLoc.type === "workspace" ? {
         screenId: preLoc.screenState.screenId,
         isScratchpad: false,
@@ -6316,19 +6445,7 @@
         notifyToast(`Floating ${getWindowShortName(h).slice(0, 18)}`, 1.1);
         return;
       }
-      const floatW = Math.max(160, Math.round(sourceRect.width * 0.9));
-      const floatH = Math.max(120, Math.round(sourceRect.height * 0.9));
-      const headerPad = Math.max(24, Math.round((sourceRect.height - floatH) / 2));
-      const floatX = Math.round(sourceRect.x + (sourceRect.width - floatW) / 2);
-      const floatY = Math.round(
-        Math.min(sourceRect.y + sourceRect.height - floatH, sourceRect.y + headerPad)
-      );
-      const defaultFloatRect = {
-        x: floatX,
-        y: floatY,
-        width: floatW,
-        height: floatH
-      };
+      const defaultFloatRect = computeReducedFloatRect(sourceRect);
       const floatRect = resolveRuleFloatRectForHash(h, scr, defaultFloatRect) || defaultFloatRect;
       const floatFrames = ensureContextFloatingFrames(ctx);
       const ff = createFloatingFrameNode(floatRect);
@@ -8801,13 +8918,19 @@
       detachWindowEverywhere(hash);
       STATE.floating.delete(hash);
       const spFrame = findFrameById(ss.scratchpad.root, ss.scratchpad.activeFrameId) || getLeafFrames(ss.scratchpad.root)[0];
-      if (spFrame) {
-        attachWindowToFrame(win, spFrame);
-        ss.scratchpad.activeFrameId = spFrame.id;
-        if (actions.focus === true) {
-          ss.scratchpad.visible = true;
-          ss.scratchpad.focused = true;
+      attachWindowToTargetContainer(
+        win,
+        ss.scratchpad,
+        boxToRect(scr.flippedVisibleFrame(), ss.scratchpad.box),
+        {
+          targetTiledFrame: spFrame,
+          forceTiled: wantTiled,
+          focusWindow: actions.focus === true
         }
+      );
+      if (actions.focus === true) {
+        ss.scratchpad.visible = true;
+        ss.scratchpad.focused = true;
       }
     } else if (wantFloating) {
       const destWs = targetWs || ss.workspaces[ss.activeWsIndex];
@@ -8865,21 +8988,25 @@
       detachWindowEverywhere(hash);
       STATE.floating.delete(hash);
       const targetFrame = findFrameById(targetWs.root, targetWs.activeFrameId) || getLeafFrames(targetWs.root)[0];
-      if (targetFrame) {
-        attachWindowToFrame(win, targetFrame);
-        targetWs.activeFrameId = targetFrame.id;
-      }
+      const wsBounds = getEffectivePhysicalBounds(ss, scr.flippedVisibleFrame(), scr);
+      attachWindowToTargetContainer(win, targetWs, wsBounds, {
+        targetTiledFrame: targetFrame,
+        forceTiled: wantTiled,
+        focusWindow: actions.focus !== false
+      });
     } else if (wantTiled || isNewWindow && !findWindowLocation(hash)) {
       const loc = findWindowLocation(hash);
       if (!loc || loc.type === "floating" || loc.type === "floating_frame") {
         detachWindowEverywhere(hash);
         STATE.floating.delete(hash);
         const ctx = getActiveTreeContext(scr);
+        const container = ctx.isScratchpad ? ctx.screenState.scratchpad : ctx.workspace;
         const targetFrame = findFrameById(ctx.root, ctx.activeFrameId) || getLeafFrames(ctx.root)[0] || null;
-        if (targetFrame) {
-          attachWindowToFrame(win, targetFrame);
-          ctx.activeFrameId = targetFrame.id;
-        }
+        attachWindowToTargetContainer(win, container, ctx.bounds, {
+          targetTiledFrame: targetFrame,
+          forceTiled: wantTiled,
+          focusWindow: actions.focus !== false
+        });
       }
     }
     if (actions.pseudotile === true) {
@@ -11567,20 +11694,6 @@
       return;
     }
     let slotIdx = 0;
-    const placeBar = (text, rect, isActive, aboveRect) => {
-      const bar = getPooledFrameBarModal(slotIdx++);
-      if (isNonMac()) {
-        bar.appearance = STATE.fakeNotionWM ? isActive ? "notion-tab-active" : "notion-tab-normal" : isActive ? "hlwm-tab-active" : "hlwm-tab-normal";
-      }
-      bar.text = text;
-      const bf = bar.frame();
-      const barTop = aboveRect ? Math.max(svf.y, Math.round(rect.y - bf.height - 2)) : Math.round(rect.y + 2);
-      const unflippedY = primaryH - barTop - bf.height;
-      bar.origin = {
-        x: Math.round(rect.x + 4),
-        y: Math.round(unflippedY)
-      };
-    };
     let focusedWinHash = null;
     let focusedWinRect = null;
     try {
@@ -11593,7 +11706,34 @@
     } catch (e) {
     }
     const rectsOverlap = (a, b) => a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+    const floatingOcclusionRects = [];
+    const placeBar = (text, rect, isActive, aboveRect, skipIfOccludedBy) => {
+      const bar = getPooledFrameBarModal(slotIdx);
+      if (isNonMac()) {
+        bar.appearance = STATE.fakeNotionWM ? isActive ? "notion-tab-active" : "notion-tab-normal" : isActive ? "hlwm-tab-active" : "hlwm-tab-normal";
+      }
+      bar.text = text;
+      const bf = bar.frame();
+      const barTop = aboveRect ? Math.max(svf.y, Math.round(rect.y - bf.height - 2)) : Math.round(rect.y + 2);
+      const barRect = {
+        x: Math.round(rect.x + 4),
+        y: barTop,
+        width: bf.width,
+        height: bf.height
+      };
+      if (!isActive && skipIfOccludedBy && skipIfOccludedBy.some((occ) => rectsOverlap(barRect, occ))) {
+        return null;
+      }
+      const unflippedY = primaryH - barTop - bf.height;
+      bar.origin = {
+        x: barRect.x,
+        y: Math.round(unflippedY)
+      };
+      slotIdx++;
+      return barRect;
+    };
     const renderFloatingGroupBars = (floatingFrames, activeFloatId, bounds, isContainerFocused) => {
+      const armedEmptyInContainer = Boolean(isContainerFocused && !activeFloatId && STATE.armedEmptyFrame);
       for (const ff of floatingFrames) {
         if (ff.tabs.length === 0) continue;
         if (!CONFIG.SHOW_FRAME_TAB_BARS && !STATE.fakeNotionWM && ff.tabs.length < 2) continue;
@@ -11615,7 +11755,7 @@
           }
         }
         const osFocusedElsewhere = focusedWinHash !== null && !ff.tabs.includes(focusedWinHash);
-        const isFocused = !osFocusedElsewhere && isContainerFocused && (Boolean(activeFloatId) && activeFloatId === ff.id || focusedWinHash !== null && ff.tabs.includes(focusedWinHash));
+        const isFocused = !osFocusedElsewhere && !armedEmptyInContainer && isContainerFocused && (Boolean(activeFloatId) && activeFloatId === ff.id || focusedWinHash !== null && ff.tabs.includes(focusedWinHash));
         if ((osFocusedElsewhere || !isFocused) && focusedWinRect) {
           const barBand = {
             x: anchorRect.x,
@@ -11627,7 +11767,21 @@
         }
         const tabsViewport = formatFixedWidthTabs(ff, CONFIG.BAR_VISIBLE_TABS);
         const pseudoBadge = activeHash && STATE.pseudotiled.has(activeHash) ? "◰" : "";
-        placeBar(`${isFocused ? "▶▓" : " ░"} ⧉${ff.id}${pseudoBadge} │ ${tabsViewport}`, anchorRect, isFocused, true);
+        const placed = placeBar(
+          `${isFocused ? "▶▓" : " ░"} ⧉${ff.id}${pseudoBadge} │ ${tabsViewport}`,
+          anchorRect,
+          isFocused,
+          true
+        );
+        if (placed) {
+          floatingOcclusionRects.push(anchorRect);
+          floatingOcclusionRects.push({
+            x: placed.x,
+            y: placed.y - 4,
+            width: placed.width,
+            height: placed.height + 8
+          });
+        }
       }
     };
     const renderTreeBars = (root, activeFrameId, bounds, isContainerFocused, isZoomed) => {
@@ -11679,7 +11833,9 @@
             placeBar(
               `${isWinFocused ? "▶▓" : " ░"} ${f.id} │ ${i + 1}:${tagBadge}${pinBadge}${name}`,
               winRect,
-              isWinFocused
+              isWinFocused,
+              false,
+              floatingOcclusionRects
             );
           }
         } else {
@@ -11699,11 +11855,41 @@
             }
           }
           const tabsViewport = formatFixedWidthTabs(f, CONFIG.BAR_VISIBLE_TABS);
-          placeBar(`${isFocusedFrame ? "▶▓" : " ░"} ${f.id} │ ${tabsViewport}`, r, isFocusedFrame);
+          placeBar(
+            `${isFocusedFrame ? "▶▓" : " ░"} ${f.id} │ ${tabsViewport}`,
+            r,
+            isFocusedFrame,
+            false,
+            floatingOcclusionRects
+          );
         }
       }
     };
     const physBounds = getEffectivePhysicalBounds(ss, svf, scr);
+    if (physWs) {
+      renderFloatingGroupBars(
+        getContainerFloatingFrames(physWs),
+        physWs.activeFloatingFrameId,
+        physBounds,
+        !focusedVm && !spFocused
+      );
+    }
+    for (const vm of ss.virtualMonitors) {
+      if (!isVirtualMonitorActiveForCurrentWs(vm, ss)) continue;
+      const vmWs = ss.workspaces[vm.wsIndex];
+      if (!vmWs) continue;
+      renderFloatingGroupBars(
+        getContainerFloatingFrames(vmWs),
+        vmWs.activeFloatingFrameId,
+        getEffectiveVmBounds(ss, vm, svf),
+        Boolean(focusedVm && focusedVm.id === vm.id && !spFocused)
+      );
+    }
+    const spFloatingFrames = sp.visible ? getContainerFloatingFrames(sp) : [];
+    if (sp.visible) {
+      const spBounds = boxToRect(svf, sp.box);
+      renderFloatingGroupBars(spFloatingFrames, sp.activeFloatingFrameId, spBounds, spFocused);
+    }
     if (!floatOrScratchOnly) {
       if (physWs && !physWs.floating) {
         renderTreeBars(
@@ -11730,31 +11916,14 @@
         );
       }
     }
-    if (physWs) {
-      renderFloatingGroupBars(
-        getContainerFloatingFrames(physWs),
-        physWs.activeFloatingFrameId,
-        physBounds,
-        !focusedVm && !spFocused
-      );
-    }
-    for (const vm of ss.virtualMonitors) {
-      if (!isVirtualMonitorActiveForCurrentWs(vm, ss)) continue;
-      const vmWs = ss.workspaces[vm.wsIndex];
-      if (!vmWs) continue;
-      renderFloatingGroupBars(
-        getContainerFloatingFrames(vmWs),
-        vmWs.activeFloatingFrameId,
-        getEffectiveVmBounds(ss, vm, svf),
-        Boolean(focusedVm && focusedVm.id === vm.id && !spFocused)
-      );
-    }
-    if (sp.visible) {
+    if (sp.visible && !sp.floating) {
       const spBounds = boxToRect(svf, sp.box);
-      if (!sp.floating) {
+      const spIsSingleEmptyRootBehindFloat = Boolean(
+        spFloatingFrames.length > 0 && sp.activeFloatingFrameId && sp.root.type === "frame" && sp.root.tabs.length === 0
+      );
+      if (!spIsSingleEmptyRootBehindFloat) {
         renderTreeBars(sp.root, sp.activeFrameId, spBounds, spFocused && !sp.activeFloatingFrameId, sp.zoomed);
       }
-      renderFloatingGroupBars(getContainerFloatingFrames(sp), sp.activeFloatingFrameId, spBounds, spFocused);
     }
     hideAllPooledFrameBars(slotIdx);
   }
@@ -13517,13 +13686,21 @@
       for (const scr2 of Screen.all()) {
         const ss = getScreenState(scr2);
         if (!ss) continue;
+        const svf = scr2.flippedVisibleFrame();
+        const physBounds = getEffectivePhysicalBounds(ss, svf, scr2);
         for (const ws of ss.workspaces) {
+          if (ws.floating) {
+            convertFloatingContainerTabsToFrames(ws, physBounds);
+          }
           for (const f of getLeafFrames(ws.root)) {
             f.layout = "max";
             for (const h of f.tabs) {
               if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
             }
           }
+        }
+        if (ss.scratchpad.floating) {
+          convertFloatingContainerTabsToFrames(ss.scratchpad, boxToRect(svf, ss.scratchpad.box));
         }
         for (const f of getLeafFrames(ss.scratchpad.root)) {
           f.layout = "max";
@@ -15460,6 +15637,25 @@
         if (curHash && curHash !== h) recordWindowFocus(curHash);
         const prevLoc = findWindowLocation(h);
         const sourceFrame = prevLoc && prevLoc.type !== "floating" && prevLoc.frame.id !== targetFrame.id ? prevLoc.frame : null;
+        const container = ctx.isScratchpad ? ctx.screenState.scratchpad : ctx.workspace;
+        if (STATE.fakeNotionWM && !targetFrame.isFloating && container && container.floating) {
+          const dest = attachWindowToTargetContainer(meta.win, container, ctx.bounds);
+          recordWindowFocus(h);
+          if (sourceFrame) {
+            normalizeFrameTabsAndScroll(sourceFrame);
+            for (const sh of sourceFrame.tabs) {
+              if (STATE.windows[sh]) STATE.windows[sh].lastAppliedRect = null;
+            }
+          }
+          applyLayout(ctx.screen, {
+            forceResize: true,
+            raiseAll: true,
+            raiseActive: true,
+            focusActive: true
+          });
+          notifyToast(`Moved ${getWindowShortName(h).slice(0, 18)} → ${dest ? dest.id : "floating"}`, 1.2);
+          return;
+        }
         attachWindowToFrame(meta.win, targetFrame);
         if (!targetFrame.isFloating) {
           ctx.activeFrameId = targetFrame.id;
@@ -18619,10 +18815,15 @@ ${pct}${padLine}`;
       const frames = getLeafFrames(ws.root);
       const firstFrame = frames[0];
       if (!firstFrame) continue;
+      const wsBounds = getEffectivePhysicalBounds(ss, screen.flippedVisibleFrame(), screen);
       for (const win of wins) {
         const h = registerWindow(win);
         if (h && !findWindowLocation(h)) {
-          firstFrame.tabs.push(h);
+          if (STATE.fakeNotionWM && ws.floating) {
+            attachWindowToTargetContainer(win, ws, wsBounds);
+          } else {
+            firstFrame.tabs.push(h);
+          }
         }
       }
       firstFrame.activeTab = 0;
@@ -18673,10 +18874,12 @@ ${pct}${padLine}`;
         const ssSpawn = getScreenState(scrSpawn);
         if (scrSpawn && ssSpawn) {
           if (pending.isScratchpad) {
+            const spBounds = boxToRect(scrSpawn.flippedVisibleFrame(), ssSpawn.scratchpad.box);
             const spFrame = findFrameById(ssSpawn.scratchpad.root, ssSpawn.scratchpad.activeFrameId) || getLeafFrames(ssSpawn.scratchpad.root)[0];
-            if (spFrame) {
-              attachWindowToFrame(win, spFrame);
-              ssSpawn.scratchpad.activeFrameId = spFrame.id;
+            const attached2 = attachWindowToTargetContainer(win, ssSpawn.scratchpad, spBounds, {
+              targetTiledFrame: spFrame
+            });
+            if (attached2) {
               STATE.armedEmptyFrame = null;
               applyLayout(scrSpawn, {
                 forceResize: true,
@@ -18693,9 +18896,11 @@ ${pct}${padLine}`;
             const targetWs = ssSpawn.workspaces[pending.wsIndex];
             if (targetWs) {
               const destFrame = findFrameById(targetWs.root, targetWs.activeFrameId) || getLeafFrames(targetWs.root)[0];
-              if (destFrame) {
-                attachWindowToFrame(win, destFrame);
-                targetWs.activeFrameId = destFrame.id;
+              const wsBounds = getEffectivePhysicalBounds(ssSpawn, scrSpawn.flippedVisibleFrame(), scrSpawn);
+              const attached2 = attachWindowToTargetContainer(win, targetWs, wsBounds, {
+                targetTiledFrame: destFrame
+              });
+              if (attached2) {
                 STATE.armedEmptyFrame = null;
                 applyLayout(scrSpawn, {
                   forceResize: true,
@@ -18725,6 +18930,7 @@ ${pct}${padLine}`;
     }
     const scr = win.screen() || currentScreen();
     const ctx = getActiveTreeContext(scr);
+    const container = ctx.isScratchpad ? ctx.screenState.scratchpad : ctx.workspace;
     let targetFrame = null;
     if (STATE.armedEmptyFrame) {
       targetFrame = findFrameById(ctx.root, STATE.armedEmptyFrame.frameId);
@@ -18732,10 +18938,10 @@ ${pct}${padLine}`;
     if (!targetFrame) {
       targetFrame = findFrameById(ctx.root, ctx.activeFrameId) || getLeafFrames(ctx.root)[0] || null;
     }
-    if (targetFrame) {
-      attachWindowToFrame(win, targetFrame);
-      ctx.activeFrameId = targetFrame.id;
-      ctx.activeFloatingFrameId = null;
+    const attached = attachWindowToTargetContainer(win, container, ctx.bounds, {
+      targetTiledFrame: targetFrame
+    });
+    if (attached) {
       STATE.armedEmptyFrame = null;
       applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
       return true;
@@ -19058,9 +19264,12 @@ ${pct}${padLine}`;
               const ctx = getActiveTreeContext(scr);
               targetFrame = findFrameById(ctx.root, ctx.activeFrameId) || getLeafFrames(ctx.root)[0] || null;
             }
-            if (targetFrame) {
-              attachWindowToFrame(entry.win, targetFrame);
-              reattached = true;
+            if (targetFrame || STATE.fakeNotionWM && lp && !lp.isScratchpad && ss && ss.workspaces[lp.wsIndex]?.floating) {
+              const targetWs = lp && !lp.isScratchpad && ss ? ss.workspaces[lp.wsIndex] : getActiveTreeContext(scr).workspace;
+              const attached = targetWs ? attachWindowToTargetContainer(entry.win, targetWs, scr.flippedVisibleFrame(), {
+                targetTiledFrame: targetFrame
+              }) : null;
+              if (attached) reattached = true;
             }
           } catch (e) {
           }

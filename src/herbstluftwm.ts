@@ -6,6 +6,7 @@ import { resolveRuleFloatRectForHash, resolveRulePseudotileRectForHash } from '.
 import { saveUserPrefs } from './userPrefs';
 import {
   STATE,
+  boxToRect,
   createFloatingFrameNode,
   createFrameNode,
   currentScreen,
@@ -35,6 +36,8 @@ import {
 } from './tree';
 import {
   attachWindowToFrame,
+  attachWindowToTargetContainer,
+  convertFloatingContainerTabsToFrames,
   detachWindowEverywhere,
   findWindowLocation,
   getWindowShortName,
@@ -329,6 +332,9 @@ export function hlwmToggleWorkspaceFloating(): void {
         }
         meta.lastAppliedRect = null;
       }
+    }
+    if (STATE.fakeNotionWM) {
+      convertFloatingContainerTabsToFrames(ws, getEffectivePhysicalBounds(ss, scr.flippedVisibleFrame(), scr));
     }
     applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
     notifyToast(`${ws.name}: Floating mode (tag floating)`, 1.2);
@@ -1191,9 +1197,10 @@ export function hlwmMoveFocusedWindowToWorkspace(wsIndex: number): void {
   }
 
   const targetFrame = findFrameById(targetWs.root, targetWs.activeFrameId) || getLeafFrames(targetWs.root)[0];
-  if (!targetFrame) return;
+  if (!targetFrame && !(STATE.fakeNotionWM && targetWs.floating)) return;
 
-  attachWindowToFrame(win, targetFrame);
+  const wsBounds = getEffectivePhysicalBounds(ss, scr.flippedVisibleFrame(), scr);
+  attachWindowToTargetContainer(win, targetWs, wsBounds, { targetTiledFrame: targetFrame });
   applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
   renderPersistentHUD(scr);
   renderFrameTabBars(scr);
@@ -1679,7 +1686,24 @@ export function unminimizeWindowByHash(h: number): boolean {
       }
     }
     if (targetFrame) {
-      attachWindowToFrame(meta.win, targetFrame);
+      if (STATE.fakeNotionWM && entry.isScratchpad && ss.scratchpad.floating) {
+        attachWindowToTargetContainer(
+          meta.win,
+          ss.scratchpad,
+          boxToRect(targetScr.flippedVisibleFrame(), ss.scratchpad.box),
+          { targetTiledFrame: targetFrame }
+        );
+      } else if (STATE.fakeNotionWM && !entry.isScratchpad && ss.workspaces[entry.wsIndex]?.floating) {
+        const ws = ss.workspaces[entry.wsIndex];
+        attachWindowToTargetContainer(
+          meta.win,
+          ws,
+          getEffectivePhysicalBounds(ss, targetScr.flippedVisibleFrame(), targetScr),
+          { targetTiledFrame: targetFrame }
+        );
+      } else {
+        attachWindowToFrame(meta.win, targetFrame);
+      }
     }
   }
 

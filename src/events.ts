@@ -5,9 +5,11 @@ import { syncManagedHotkeysRegistration } from './modes';
 import { applyAllWorkspaceRulesAcrossScreens, applyRulesToNewWindow } from './rules';
 import {
   STATE,
+  boxToRect,
   currentScreen,
   getActiveTreeContext,
   getActiveWorkspace,
+  getEffectivePhysicalBounds,
   getFocusedVirtualMonitor,
   getScreenState,
   getVisibleWorkspaceIndices,
@@ -25,6 +27,7 @@ import { findFrameById, getLeafFrames, normalizeFrameTabsAndScroll } from './tre
 import {
   adoptNativeTabIntoExistingEntry,
   attachWindowToFrame,
+  attachWindowToTargetContainer,
   detachWindowEverywhere,
   findExistingRegisteredHash,
   findNativeTabGroupOwnerHash,
@@ -183,11 +186,16 @@ export function syncExistingWindows(): string {
     const frames = getLeafFrames(ws.root);
     const firstFrame = frames[0];
     if (!firstFrame) continue;
+    const wsBounds = getEffectivePhysicalBounds(ss, screen.flippedVisibleFrame(), screen);
 
     for (const win of wins) {
       const h = registerWindow(win);
       if (h && !findWindowLocation(h)) {
-        firstFrame.tabs.push(h);
+        if (STATE.fakeNotionWM && ws.floating) {
+          attachWindowToTargetContainer(win, ws, wsBounds);
+        } else {
+          firstFrame.tabs.push(h);
+        }
       }
     }
 
@@ -258,12 +266,14 @@ export function routeWindowToActiveSplit(win: Window | null | undefined, options
       const ssSpawn = getScreenState(scrSpawn);
       if (scrSpawn && ssSpawn) {
         if (pending.isScratchpad) {
+          const spBounds = boxToRect(scrSpawn.flippedVisibleFrame(), ssSpawn.scratchpad.box);
           const spFrame =
             findFrameById(ssSpawn.scratchpad.root, ssSpawn.scratchpad.activeFrameId) ||
             getLeafFrames(ssSpawn.scratchpad.root)[0];
-          if (spFrame) {
-            attachWindowToFrame(win, spFrame);
-            ssSpawn.scratchpad.activeFrameId = spFrame.id;
+          const attached = attachWindowToTargetContainer(win, ssSpawn.scratchpad, spBounds, {
+            targetTiledFrame: spFrame,
+          });
+          if (attached) {
             STATE.armedEmptyFrame = null;
             applyLayout(scrSpawn, {
               forceResize: true,
@@ -281,9 +291,11 @@ export function routeWindowToActiveSplit(win: Window | null | undefined, options
           if (targetWs) {
             const destFrame =
               findFrameById(targetWs.root, targetWs.activeFrameId) || getLeafFrames(targetWs.root)[0];
-            if (destFrame) {
-              attachWindowToFrame(win, destFrame);
-              targetWs.activeFrameId = destFrame.id;
+            const wsBounds = getEffectivePhysicalBounds(ssSpawn, scrSpawn.flippedVisibleFrame(), scrSpawn);
+            const attached = attachWindowToTargetContainer(win, targetWs, wsBounds, {
+              targetTiledFrame: destFrame,
+            });
+            if (attached) {
               STATE.armedEmptyFrame = null;
               applyLayout(scrSpawn, {
                 forceResize: true,
@@ -316,6 +328,7 @@ export function routeWindowToActiveSplit(win: Window | null | undefined, options
 
   const scr = win.screen() || currentScreen();
   const ctx = getActiveTreeContext(scr);
+  const container = ctx.isScratchpad ? ctx.screenState.scratchpad : ctx.workspace;
   let targetFrame: FrameNode | null = null;
   if (STATE.armedEmptyFrame) {
     targetFrame = findFrameById(ctx.root, STATE.armedEmptyFrame.frameId);
@@ -324,10 +337,10 @@ export function routeWindowToActiveSplit(win: Window | null | undefined, options
     targetFrame = findFrameById(ctx.root, ctx.activeFrameId) || getLeafFrames(ctx.root)[0] || null;
   }
 
-  if (targetFrame) {
-    attachWindowToFrame(win, targetFrame);
-    ctx.activeFrameId = targetFrame.id;
-    ctx.activeFloatingFrameId = null;
+  const attached = attachWindowToTargetContainer(win, container, ctx.bounds, {
+    targetTiledFrame: targetFrame,
+  });
+  if (attached) {
     STATE.armedEmptyFrame = null;
     applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
     return true;
@@ -701,9 +714,14 @@ export function registerEvents(): void {
             const ctx = getActiveTreeContext(scr);
             targetFrame = findFrameById(ctx.root, ctx.activeFrameId) || getLeafFrames(ctx.root)[0] || null;
           }
-          if (targetFrame) {
-            attachWindowToFrame(entry.win, targetFrame);
-            reattached = true;
+          if (targetFrame || (STATE.fakeNotionWM && lp && !lp.isScratchpad && ss && ss.workspaces[lp.wsIndex]?.floating)) {
+            const targetWs = lp && !lp.isScratchpad && ss ? ss.workspaces[lp.wsIndex] : getActiveTreeContext(scr).workspace;
+            const attached = targetWs
+              ? attachWindowToTargetContainer(entry.win, targetWs, scr.flippedVisibleFrame(), {
+                  targetTiledFrame: targetFrame,
+                })
+              : null;
+            if (attached) reattached = true;
           }
         } catch (e) {}
       }

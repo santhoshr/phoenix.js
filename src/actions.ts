@@ -44,6 +44,8 @@ import {
 } from './tree';
 import {
   attachWindowToFrame,
+  attachWindowToTargetContainer,
+  computeReducedFloatRect,
   detachWindowEverywhere,
   ensureFloatingClientPseudotileDefault,
   findWindowLocation,
@@ -269,13 +271,15 @@ export function destroyActiveFrame(): void {
       ctx.workspace.floating = true;
       const targetNode = findFrameById(ctx.root, targetId);
       if (targetNode && targetNode.tabs.length > 0) {
-        const defaultRect: Rectangle = {
-          x: Math.round(ctx.bounds.x + ctx.bounds.width * 0.08),
-          y: Math.round(ctx.bounds.y + ctx.bounds.height * 0.08),
-          width: Math.max(300, Math.round(ctx.bounds.width * 0.84)),
-          height: Math.max(220, Math.round(ctx.bounds.height * 0.84)),
-        };
-        const ff = createFloatingFrameNode(targetNode.floatRect || defaultRect);
+        const rects = computeFrameRects(ctx.root, ctx.bounds, CONFIG.GAP);
+        const sourceRect = getEffectiveFrameRect(
+          targetNode,
+          rects[targetNode.id] || ctx.bounds,
+          ctx.bounds,
+          CONFIG.GAP
+        );
+        const reducedRect = computeReducedFloatRect(sourceRect);
+        const ff = createFloatingFrameNode(reducedRect);
         ff.tabs = [...targetNode.tabs];
         ff.activeTab = targetNode.activeTab;
         normalizeFrameTabsAndScroll(ff);
@@ -286,18 +290,22 @@ export function destroyActiveFrame(): void {
         for (const h of ff.tabs) {
           STATE.floating.add(h);
           if (STATE.windows[h]) {
-            let capturedRect: Rectangle | null = null;
-            if (STATE.windows[h].win && !STATE.parked.has(h)) {
-              try {
-                const live = STATE.windows[h].win.frame();
-                if (live && live.width >= 100 && live.height >= 60) capturedRect = { ...live };
-              } catch (e) {}
+            let customPseudoRect: Rectangle | null = null;
+            if (
+              STATE.pseudotiled.has(h) &&
+              STATE.windows[h].floatRect &&
+              STATE.windows[h].floatRect!.width >= 100 &&
+              STATE.windows[h].floatRect!.height >= 60 &&
+              (STATE.windows[h].floatRect!.width < sourceRect.width * 0.95 ||
+                STATE.windows[h].floatRect!.height < sourceRect.height * 0.95)
+            ) {
+              customPseudoRect = { ...STATE.windows[h].floatRect! };
             }
             ensureFloatingClientPseudotileDefault(
               STATE.windows[h].win,
               h,
               ff,
-              capturedRect || ff.floatRect
+              customPseudoRect || reducedRect
             );
             STATE.windows[h].floatRect = { ...ff.floatRect! };
             STATE.windows[h].lastAppliedRect = null;
@@ -1517,19 +1525,21 @@ export function moveFocusedWindowToOrFromScratchpad(): void {
   if (!scr || !ss) return;
   const loc = findWindowLocation(h);
 
-  if (loc && loc.type === 'scratchpad') {
+  if (loc && (loc.type === 'scratchpad' || (loc.type === 'floating_frame' && loc.isScratchpad))) {
     const ws = getActiveWorkspace(ss);
     const targetFrame = findFrameById(ws.root, ws.activeFrameId) || getLeafFrames(ws.root)[0];
-    if (targetFrame) {
-      attachWindowToFrame(win, targetFrame);
-      notifyToast(`Moved ${getWindowShortName(h).slice(0, 18)} → ${ws.name} (${targetFrame.id})`, 1.2);
+    const wsBounds = getEffectivePhysicalBounds(ss, scr.flippedVisibleFrame(), scr);
+    const dest = attachWindowToTargetContainer(win, ws, wsBounds, { targetTiledFrame: targetFrame });
+    if (dest) {
+      notifyToast(`Moved ${getWindowShortName(h).slice(0, 18)} → ${ws.name} (${dest.id})`, 1.2);
     }
   } else {
     const sp = ss.scratchpad;
     const spFrame = findFrameById(sp.root, sp.activeFrameId) || getLeafFrames(sp.root)[0];
-    if (spFrame) {
-      attachWindowToFrame(win, spFrame);
-      notifyToast(`Moved ${getWindowShortName(h).slice(0, 18)} → Scratchpad (${spFrame.id})`, 1.2);
+    const spBounds = boxToRect(scr.flippedVisibleFrame(), sp.box);
+    const dest = attachWindowToTargetContainer(win, sp, spBounds, { targetTiledFrame: spFrame });
+    if (dest) {
+      notifyToast(`Moved ${getWindowShortName(h).slice(0, 18)} → Scratchpad (${dest.id})`, 1.2);
     }
   }
   applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
@@ -1544,12 +1554,19 @@ export function toggleFloatFocusedWindow(): void {
   if (!scr) return;
 
   if (STATE.floating.has(h)) {
+    const ctx = getActiveTreeContext(scr);
+    const isFloatingCtx = ctx.isScratchpad
+      ? Boolean(ctx.screenState.scratchpad.floating)
+      : Boolean(ctx.workspace && ctx.workspace.floating);
+    if (STATE.fakeNotionWM && isFloatingCtx) {
+      notifyToast('No tiling frame (create one with ALTMETA+X / ALTMETA+B)', 1.3);
+      return;
+    }
     if (STATE.windows[h]) {
       STATE.windows[h].floatMaxH = null;
       STATE.windows[h].floatMaxV = null;
       STATE.windows[h].pseudoFloatRect = null;
     }
-    const ctx = getActiveTreeContext(scr);
     const ret = STATE.fakeNotionWM ? STATE.windows[h]?.returnPlacement : null;
     let returnFrame: FrameNode | null = null;
     if (
@@ -1574,6 +1591,10 @@ export function toggleFloatFocusedWindow(): void {
   } else {
     const ctx = getActiveTreeContext(scr);
     const preLoc = findWindowLocation(h);
+    if (STATE.fakeNotionWM && (ctx.isScratchpad || (preLoc && preLoc.type === 'scratchpad'))) {
+      notifyToast('Scratchpad clients stay tiled in fakeNotionWM', 1.2);
+      return;
+    }
     const returnPlacement: WindowPlacement | null =
       preLoc && preLoc.type === 'workspace'
         ? {
@@ -1657,19 +1678,7 @@ export function toggleFloatFocusedWindow(): void {
       return;
     }
 
-    const floatW = Math.max(160, Math.round(sourceRect.width * 0.9));
-    const floatH = Math.max(120, Math.round(sourceRect.height * 0.9));
-    const headerPad = Math.max(24, Math.round((sourceRect.height - floatH) / 2));
-    const floatX = Math.round(sourceRect.x + (sourceRect.width - floatW) / 2);
-    const floatY = Math.round(
-      Math.min(sourceRect.y + sourceRect.height - floatH, sourceRect.y + headerPad)
-    );
-    const defaultFloatRect: Rectangle = {
-      x: floatX,
-      y: floatY,
-      width: floatW,
-      height: floatH,
-    };
+    const defaultFloatRect = computeReducedFloatRect(sourceRect);
     const floatRect = resolveRuleFloatRectForHash(h, scr, defaultFloatRect) || defaultFloatRect;
     const floatFrames = ensureContextFloatingFrames(ctx);
     const ff = createFloatingFrameNode(floatRect);

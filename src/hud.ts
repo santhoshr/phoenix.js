@@ -727,29 +727,6 @@ export function renderFrameTabBars(screen?: Screen): void {
 
   let slotIdx = 0;
 
-  const placeBar = (text: string, rect: Rectangle, isActive: boolean, aboveRect?: boolean) => {
-    const bar = getPooledFrameBarModal(slotIdx++);
-    if (isNonMac()) {
-      bar.appearance = STATE.fakeNotionWM
-        ? isActive
-          ? 'notion-tab-active'
-          : 'notion-tab-normal'
-        : isActive
-        ? 'hlwm-tab-active'
-        : 'hlwm-tab-normal';
-    }
-    bar.text = text;
-    const bf = bar.frame();
-    const barTop = aboveRect
-      ? Math.max(svf.y, Math.round(rect.y - bf.height - 2))
-      : Math.round(rect.y + 2);
-    const unflippedY = primaryH - barTop - bf.height;
-    bar.origin = {
-      x: Math.round(rect.x + 4),
-      y: Math.round(unflippedY),
-    };
-  };
-
   let focusedWinHash: number | null = null;
   let focusedWinRect: Rectangle | null = null;
   try {
@@ -767,12 +744,55 @@ export function renderFrameTabBars(screen?: Screen): void {
     a.y < b.y + b.height &&
     a.y + a.height > b.y;
 
+  const floatingOcclusionRects: Rectangle[] = [];
+
+  const placeBar = (
+    text: string,
+    rect: Rectangle,
+    isActive: boolean,
+    aboveRect?: boolean,
+    skipIfOccludedBy?: Rectangle[]
+  ): Rectangle | null => {
+    const bar = getPooledFrameBarModal(slotIdx);
+    if (isNonMac()) {
+      bar.appearance = STATE.fakeNotionWM
+        ? isActive
+          ? 'notion-tab-active'
+          : 'notion-tab-normal'
+        : isActive
+        ? 'hlwm-tab-active'
+        : 'hlwm-tab-normal';
+    }
+    bar.text = text;
+    const bf = bar.frame();
+    const barTop = aboveRect
+      ? Math.max(svf.y, Math.round(rect.y - bf.height - 2))
+      : Math.round(rect.y + 2);
+    const barRect: Rectangle = {
+      x: Math.round(rect.x + 4),
+      y: barTop,
+      width: bf.width,
+      height: bf.height,
+    };
+    if (!isActive && skipIfOccludedBy && skipIfOccludedBy.some((occ) => rectsOverlap(barRect, occ))) {
+      return null;
+    }
+    const unflippedY = primaryH - barTop - bf.height;
+    bar.origin = {
+      x: barRect.x,
+      y: Math.round(unflippedY),
+    };
+    slotIdx++;
+    return barRect;
+  };
+
   const renderFloatingGroupBars = (
     floatingFrames: FrameNode[],
     activeFloatId: string | null | undefined,
     bounds: Rectangle,
     isContainerFocused: boolean
   ) => {
+    const armedEmptyInContainer = Boolean(isContainerFocused && !activeFloatId && STATE.armedEmptyFrame);
     for (const ff of floatingFrames) {
       if (ff.tabs.length === 0) continue;
       if (!CONFIG.SHOW_FRAME_TAB_BARS && !STATE.fakeNotionWM && ff.tabs.length < 2) continue;
@@ -795,6 +815,7 @@ export function renderFrameTabBars(screen?: Screen): void {
       const osFocusedElsewhere = focusedWinHash !== null && !ff.tabs.includes(focusedWinHash);
       const isFocused =
         !osFocusedElsewhere &&
+        !armedEmptyInContainer &&
         isContainerFocused &&
         ((Boolean(activeFloatId) && activeFloatId === ff.id) ||
           (focusedWinHash !== null && ff.tabs.includes(focusedWinHash)));
@@ -810,7 +831,21 @@ export function renderFrameTabBars(screen?: Screen): void {
       }
       const tabsViewport = formatFixedWidthTabs(ff, CONFIG.BAR_VISIBLE_TABS);
       const pseudoBadge = activeHash && STATE.pseudotiled.has(activeHash) ? '◰' : '';
-      placeBar(`${isFocused ? '▶▓' : ' ░'} ⧉${ff.id}${pseudoBadge} │ ${tabsViewport}`, anchorRect, isFocused, true);
+      const placed = placeBar(
+        `${isFocused ? '▶▓' : ' ░'} ⧉${ff.id}${pseudoBadge} │ ${tabsViewport}`,
+        anchorRect,
+        isFocused,
+        true
+      );
+      if (placed) {
+        floatingOcclusionRects.push(anchorRect);
+        floatingOcclusionRects.push({
+          x: placed.x,
+          y: placed.y - 4,
+          width: placed.width,
+          height: placed.height + 8,
+        });
+      }
     }
   };
 
@@ -872,7 +907,9 @@ export function renderFrameTabBars(screen?: Screen): void {
           placeBar(
             `${isWinFocused ? '▶▓' : ' ░'} ${f.id} │ ${i + 1}:${tagBadge}${pinBadge}${name}`,
             winRect,
-            isWinFocused
+            isWinFocused,
+            false,
+            floatingOcclusionRects
           );
         }
       } else {
@@ -892,13 +929,46 @@ export function renderFrameTabBars(screen?: Screen): void {
           }
         }
         const tabsViewport = formatFixedWidthTabs(f, CONFIG.BAR_VISIBLE_TABS);
-        placeBar(`${isFocusedFrame ? '▶▓' : ' ░'} ${f.id} │ ${tabsViewport}`, r, isFocusedFrame);
+        placeBar(
+          `${isFocusedFrame ? '▶▓' : ' ░'} ${f.id} │ ${tabsViewport}`,
+          r,
+          isFocusedFrame,
+          false,
+          floatingOcclusionRects
+        );
       }
     }
   };
 
-  // 1. Physical monitor (skip tiled bars if in workspace floating mode or floatOrScratchOnly mode)
   const physBounds = getEffectivePhysicalBounds(ss, svf, scr);
+
+  // Render floating group tab bars FIRST so occluded unfocused tiled frame bars behind them are skipped
+  if (physWs) {
+    renderFloatingGroupBars(
+      getContainerFloatingFrames(physWs),
+      physWs.activeFloatingFrameId,
+      physBounds,
+      !focusedVm && !spFocused
+    );
+  }
+  for (const vm of ss.virtualMonitors) {
+    if (!isVirtualMonitorActiveForCurrentWs(vm, ss)) continue;
+    const vmWs = ss.workspaces[vm.wsIndex];
+    if (!vmWs) continue;
+    renderFloatingGroupBars(
+      getContainerFloatingFrames(vmWs),
+      vmWs.activeFloatingFrameId,
+      getEffectiveVmBounds(ss, vm, svf),
+      Boolean(focusedVm && focusedVm.id === vm.id && !spFocused)
+    );
+  }
+  const spFloatingFrames = sp.visible ? getContainerFloatingFrames(sp) : [];
+  if (sp.visible) {
+    const spBounds = boxToRect(svf, sp.box);
+    renderFloatingGroupBars(spFloatingFrames, sp.activeFloatingFrameId, spBounds, spFocused);
+  }
+
+  // 1. Physical monitor (skip tiled bars if in workspace floating mode or floatOrScratchOnly mode)
   if (!floatOrScratchOnly) {
     if (physWs && !physWs.floating) {
       renderTreeBars(
@@ -928,34 +998,18 @@ export function renderFrameTabBars(screen?: Screen): void {
     }
   }
 
-  // Render floating group tab bars for visible physical/VM workspaces
-  if (physWs) {
-    renderFloatingGroupBars(
-      getContainerFloatingFrames(physWs),
-      physWs.activeFloatingFrameId,
-      physBounds,
-      !focusedVm && !spFocused
-    );
-  }
-  for (const vm of ss.virtualMonitors) {
-    if (!isVirtualMonitorActiveForCurrentWs(vm, ss)) continue;
-    const vmWs = ss.workspaces[vm.wsIndex];
-    if (!vmWs) continue;
-    renderFloatingGroupBars(
-      getContainerFloatingFrames(vmWs),
-      vmWs.activeFloatingFrameId,
-      getEffectiveVmBounds(ss, vm, svf),
-      Boolean(focusedVm && focusedVm.id === vm.id && !spFocused)
-    );
-  }
-
-  // 3. Scratchpad (if visible)
-  if (sp.visible) {
+  // 3. Scratchpad tiled frames (if visible, not in floating mode, and not an unfocused empty single root behind FF#)
+  if (sp.visible && !sp.floating) {
     const spBounds = boxToRect(svf, sp.box);
-    if (!sp.floating) {
+    const spIsSingleEmptyRootBehindFloat = Boolean(
+      spFloatingFrames.length > 0 &&
+        sp.activeFloatingFrameId &&
+        sp.root.type === 'frame' &&
+        sp.root.tabs.length === 0
+    );
+    if (!spIsSingleEmptyRootBehindFloat) {
       renderTreeBars(sp.root, sp.activeFrameId, spBounds, spFocused && !sp.activeFloatingFrameId, sp.zoomed);
     }
-    renderFloatingGroupBars(getContainerFloatingFrames(sp), sp.activeFloatingFrameId, spBounds, spFocused);
   }
 
   // Park any unused modal slots off-screen immediately (zero residue!)
