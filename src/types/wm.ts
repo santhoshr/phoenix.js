@@ -230,6 +230,7 @@ export interface WindowMeta {
   floatMaxV?: { y: number; height: number } | null;
   lastAppliedRect: Rectangle | null;
   lastPlacement: WindowPlacement | null;
+  returnPlacement?: WindowPlacement | null;
 }
 
 export interface FullScreenSpaceEntry {

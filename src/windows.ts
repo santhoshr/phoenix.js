@@ -383,7 +383,8 @@ function detachHashFromFloatingFrames(
   h: number,
   screenId: string,
   isScratchpad: boolean,
-  wsIndex: number
+  wsIndex: number,
+  preserveFrameId?: string
 ): void {
   if (!container || !Array.isArray(container.floatingFrames) || container.floatingFrames.length === 0) {
     return;
@@ -404,7 +405,7 @@ function detachHashFromFloatingFrames(
       normalizeFrameTabsAndScroll(frame);
       idx = frame.tabs.indexOf(h);
     }
-    if (frame.tabs.length === 0) {
+    if (frame.tabs.length === 0 && frame.id !== preserveFrameId) {
       if (container.activeFloatingFrameId === frame.id) {
         container.activeFloatingFrameId = null;
       }
@@ -413,7 +414,7 @@ function detachHashFromFloatingFrames(
   }
 }
 
-export function detachWindowEverywhere(winHash: number): void {
+export function detachWindowEverywhere(winHash: number, preserveFrameId?: string): void {
   const h = Number(winHash);
   // Remove ALL occurrences across every workspace and scratchpad frame so duplicates never linger
   for (const screenId of Object.keys(STATE.screens)) {
@@ -434,7 +435,7 @@ export function detachWindowEverywhere(winHash: number): void {
         idx = frame.tabs.indexOf(h);
       }
     }
-    detachHashFromFloatingFrames(ss.scratchpad, h, ss.screenId, true, ss.activeWsIndex);
+    detachHashFromFloatingFrames(ss.scratchpad, h, ss.screenId, true, ss.activeWsIndex, preserveFrameId);
     for (const ws of ss.workspaces) {
       for (const frame of getLeafFrames(ws.root)) {
         let idx = frame.tabs.indexOf(h);
@@ -452,7 +453,7 @@ export function detachWindowEverywhere(winHash: number): void {
           idx = frame.tabs.indexOf(h);
         }
       }
-      detachHashFromFloatingFrames(ws, h, ss.screenId, false, ws.index);
+      detachHashFromFloatingFrames(ws, h, ss.screenId, false, ws.index, preserveFrameId);
     }
   }
   STATE.floating.delete(h);
@@ -613,7 +614,7 @@ export function attachWindowToFrame(win: Window | null | undefined, frame: Frame
   if (!win || !frame) return null;
   const h = registerWindow(win);
   if (!h) return null;
-  detachWindowEverywhere(h);
+  detachWindowEverywhere(h, frame.id);
   frame.tabs.push(h);
   frame.activeTab = frame.tabs.length - 1;
   normalizeFrameTabsAndScroll(frame);
@@ -635,6 +636,9 @@ export function attachWindowToFrame(win: Window | null | undefined, frame: Frame
     }
   } else {
     STATE.floating.delete(h);
+    if (STATE.windows[h]) {
+      STATE.windows[h].returnPlacement = null;
+    }
   }
   if (STATE.windows[h]) {
     STATE.windows[h].lastAppliedRect = null;

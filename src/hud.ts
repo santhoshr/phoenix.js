@@ -727,7 +727,7 @@ export function renderFrameTabBars(screen?: Screen): void {
 
   let slotIdx = 0;
 
-  const placeBar = (text: string, rect: Rectangle, isActive: boolean) => {
+  const placeBar = (text: string, rect: Rectangle, isActive: boolean, aboveRect?: boolean) => {
     const bar = getPooledFrameBarModal(slotIdx++);
     if (isNonMac()) {
       bar.appearance = STATE.fakeNotionWM
@@ -740,12 +740,32 @@ export function renderFrameTabBars(screen?: Screen): void {
     }
     bar.text = text;
     const bf = bar.frame();
-    const unflippedY = primaryH - rect.y - bf.height - 2;
+    const barTop = aboveRect
+      ? Math.max(svf.y, Math.round(rect.y - bf.height - 2))
+      : Math.round(rect.y + 2);
+    const unflippedY = primaryH - barTop - bf.height;
     bar.origin = {
       x: Math.round(rect.x + 4),
       y: Math.round(unflippedY),
     };
   };
+
+  let focusedWinHash: number | null = null;
+  let focusedWinRect: Rectangle | null = null;
+  try {
+    const fw = Window.focused();
+    if (fw) {
+      focusedWinHash = Number(fw.hash()) || null;
+      const fr = fw.frame();
+      if (fr && fr.width > 0 && fr.height > 0) focusedWinRect = fr;
+    }
+  } catch (e) {}
+
+  const rectsOverlap = (a: Rectangle, b: Rectangle): boolean =>
+    a.x < b.x + b.width &&
+    a.x + a.width > b.x &&
+    a.y < b.y + b.height &&
+    a.y + a.height > b.y;
 
   const renderFloatingGroupBars = (
     floatingFrames: FrameNode[],
@@ -758,10 +778,35 @@ export function renderFrameTabBars(screen?: Screen): void {
       if (!CONFIG.SHOW_FRAME_TAB_BARS && !STATE.fakeNotionWM && ff.tabs.length < 2) continue;
       const baseRect = ff.floatRect;
       if (!baseRect || baseRect.width < 80 || baseRect.height < 40) continue;
-      const effRect = getEffectiveFrameRect(ff, baseRect, bounds, CONFIG.GAP);
-      const isFocused = isContainerFocused && Boolean(activeFloatId) && activeFloatId === ff.id;
+      let anchorRect = getEffectiveFrameRect(ff, baseRect, bounds, CONFIG.GAP);
+      const activeHash = ff.tabs[Math.min(ff.activeTab, ff.tabs.length - 1)];
+      const activeMeta = activeHash ? STATE.windows[activeHash] : null;
+      if (activeMeta && activeMeta.win && !STATE.parked.has(activeHash)) {
+        try {
+          const live = activeMeta.win.frame();
+          if (live && live.width >= 80 && live.height >= 40) {
+            anchorRect = live;
+          }
+        } catch (e) {}
+      }
+      const osFocusedElsewhere = focusedWinHash !== null && !ff.tabs.includes(focusedWinHash);
+      const isFocused =
+        !osFocusedElsewhere &&
+        isContainerFocused &&
+        ((Boolean(activeFloatId) && activeFloatId === ff.id) ||
+          (focusedWinHash !== null && ff.tabs.includes(focusedWinHash)));
+      // Never draw an always-on-top overlay header for an unfocused floating frame when the focused window overlaps its bar
+      if ((osFocusedElsewhere || !isFocused) && focusedWinRect) {
+        const barBand: Rectangle = {
+          x: anchorRect.x,
+          y: Math.max(svf.y, anchorRect.y - 26),
+          width: anchorRect.width,
+          height: 28,
+        };
+        if (rectsOverlap(barBand, focusedWinRect)) continue;
+      }
       const tabsViewport = formatFixedWidthTabs(ff, CONFIG.BAR_VISIBLE_TABS);
-      placeBar(`${isFocused ? '▶▓' : ' ░'} ⧉${ff.id} │ ${tabsViewport}`, effRect, isFocused);
+      placeBar(`${isFocused ? '▶▓' : ' ░'} ⧉${ff.id} │ ${tabsViewport}`, anchorRect, isFocused, true);
     }
   };
 

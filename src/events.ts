@@ -530,7 +530,10 @@ export function registerEvents(): void {
     if (STATE.windowRules.some((r) => r.actions.keysInactive !== undefined || r.actions.keysPanelEnable !== undefined)) {
       syncManagedHotkeysRegistration();
     }
-    if (isEventGuarded()) return;
+    if (isEventGuarded()) {
+      if (!STATE.isApplyingLayout) renderFrameTabBars();
+      return;
+    }
     const ctx = getActiveTreeContext();
     const isExplicitlyArmed = Boolean(
       STATE.armedEmptyFrame && STATE.armedEmptyFrame.frameId === ctx.activeFrameId
@@ -557,10 +560,24 @@ export function registerEvents(): void {
                 ? !loc.screenState.scratchpad.visible
                 : !loc.workspace || !getVisibleWorkspaceIndices(loc.screenState).has(loc.workspace.index))) ||
             (loc && loc.type === 'scratchpad' && !loc.screenState.scratchpad.visible);
-          if (isHidden) {
-            markWindowUrgent(ch, 'activate');
-            break;
-          }
+            if (isHidden) {
+              markWindowUrgent(ch, 'activate');
+              break;
+            }
+            if (loc && loc.type === 'floating_frame') {
+              if (loc.isScratchpad) loc.screenState.scratchpad.activeFloatingFrameId = loc.frame.id;
+              else if (loc.workspace) loc.workspace.activeFloatingFrameId = loc.frame.id;
+              renderPersistentHUD();
+              renderFrameTabBars();
+            } else if (loc && loc.type === 'scratchpad') {
+              loc.screenState.scratchpad.activeFloatingFrameId = null;
+              renderPersistentHUD();
+              renderFrameTabBars();
+            } else if (loc && loc.type === 'workspace') {
+              loc.workspace.activeFloatingFrameId = null;
+              renderPersistentHUD();
+              renderFrameTabBars();
+            }
         }
       } catch (e) {}
     }
@@ -713,7 +730,10 @@ export function registerEvents(): void {
     if (STATE.windowRules.some((r) => r.actions.keysInactive !== undefined || r.actions.keysPanelEnable !== undefined)) {
       syncManagedHotkeysRegistration();
     }
-    if (isEventGuarded()) return;
+    if (isEventGuarded()) {
+      if (!STATE.isApplyingLayout) renderFrameTabBars();
+      return;
+    }
     if (!isManageableWindow(win, false)) return;
 
     // If user switched native macOS tabs (e.g. Cmd+1..9 in Ghostty/Finder), update the existing
@@ -743,11 +763,14 @@ export function registerEvents(): void {
 
     if (isExplicitlyArmed) {
       const originHash = STATE.armedEmptyFrame ? STATE.armedEmptyFrame.originWinHash : null;
-      if (h === originHash) {
+      if (h === originHash && nowMs() - STATE.armedEmptyFrame!.timestamp <= 350) {
         return;
       }
-      routeWindowToActiveSplit(win, { allowUntitled: true, allowMoveExisting: true });
-      return;
+      if (h !== originHash) {
+        routeWindowToActiveSplit(win, { allowUntitled: true, allowMoveExisting: true });
+        return;
+      }
+      STATE.armedEmptyFrame = null;
     }
 
     const loc = findWindowLocation(h);

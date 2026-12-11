@@ -14,6 +14,7 @@ import { resolveRuleFloatRectForHash } from './rules';
 import { pruneStaleUrgentWindows, registerUrgentAutoJumpHandler } from './urgent';
 import {
   STATE,
+  boxToRect,
   createFloatingFrameNode,
   createFrameNode,
   currentScreen,
@@ -64,6 +65,7 @@ import type {
   WindowLocationFloatingFrame,
   WindowLocationScratchpad,
   WindowLocationWorkspace,
+  WindowPlacement,
 } from './types/wm';
 
 /**
@@ -162,8 +164,38 @@ export function findFocusedFloatingFrameInContext(ctx: TreeContext | null | unde
   const activeFloatId = ctx.isScratchpad
     ? ctx.screenState.scratchpad.activeFloatingFrameId
     : ctx.workspace?.activeFloatingFrameId;
-  if (!activeFloatId) return null;
-  return floatFrames.find((ff) => ff.id === activeFloatId && ff.tabs.length > 0) || null;
+  if (activeFloatId) {
+    const byId = floatFrames.find((ff) => ff.id === activeFloatId && ff.tabs.length > 0);
+    if (byId) return byId;
+  }
+
+  // Fallback: if no empty/armed tiled frame is holding virtual focus, trust OS Window.focused()
+  // so clicking during event-guard, Cmd+Tab, or rule-floated windows still resolves the focused floating frame.
+  const activeTiled = findFrameById(ctx.root, ctx.activeFrameId);
+  const isArmed = Boolean(STATE.armedEmptyFrame && STATE.armedEmptyFrame.frameId === ctx.activeFrameId);
+  const isFloatingContainer = ctx.isScratchpad
+    ? Boolean(ctx.screenState.scratchpad.floating)
+    : Boolean(ctx.workspace && ctx.workspace.floating);
+  if (!isArmed && ((activeTiled && activeTiled.tabs.length > 0) || isFloatingContainer || !activeTiled)) {
+    try {
+      const fw = Window.focused();
+      if (fw) {
+        const fh = registerWindow(fw);
+        if (fh) {
+          const match = floatFrames.find((ff) => ff.tabs.includes(fh));
+          if (match) {
+            if (ctx.isScratchpad) {
+              ctx.screenState.scratchpad.activeFloatingFrameId = match.id;
+            } else if (ctx.workspace) {
+              ctx.workspace.activeFloatingFrameId = match.id;
+            }
+            return match;
+          }
+        }
+      }
+    } catch (e) {}
+  }
+  return null;
 }
 
 export function resolveActiveActionFrame(
@@ -688,10 +720,13 @@ export function notionCycleHorizontalOrTopLevel(delta: number): void {
   const originWinHash = currentWin ? registerWindow(currentWin) : null;
   if (originWinHash) recordWindowFocus(originWinHash);
 
+  const isArmedEmpty = Boolean(
+    STATE.armedEmptyFrame && STATE.armedEmptyFrame.frameId === ctx.activeFrameId
+  );
   let curFloatIdx = -1;
   if (activeFf && activeFf.tabs.length > 0) {
     curFloatIdx = floatingHashes.indexOf(activeFf.tabs[activeFf.activeTab]);
-  } else if (originWinHash !== null && floatingHashes.includes(originWinHash)) {
+  } else if (!isArmedEmpty && originWinHash !== null && floatingHashes.includes(originWinHash)) {
     const loc = findWindowLocation(originWinHash);
     if (!loc || loc.type === 'floating') {
       curFloatIdx = floatingHashes.indexOf(originWinHash);
@@ -805,11 +840,14 @@ export function cycleFrameFocus(delta: number): void {
   }
   if (targets.length === 0) return;
 
+  const isArmedEmpty = Boolean(
+    STATE.armedEmptyFrame && STATE.armedEmptyFrame.frameId === ctx.activeFrameId
+  );
   const activeFf = findFocusedFloatingFrameInContext(ctx);
   let curIdx = -1;
   if (activeFf && activeFf.tabs.length > 0) {
     curIdx = targets.findIndex((t) => t.type === 'float' && t.hash === activeFf.tabs[activeFf.activeTab]);
-  } else if (!activeFf && originWinHash !== null && floatingHashes.includes(originWinHash)) {
+  } else if (!isArmedEmpty && !activeFf && originWinHash !== null && floatingHashes.includes(originWinHash)) {
     const loc = findWindowLocation(originWinHash);
     if (!loc || loc.type === 'floating') {
       curIdx = targets.findIndex((t) => t.type === 'float' && t.hash === originWinHash);
@@ -1462,22 +1500,80 @@ export function toggleFloatFocusedWindow(): void {
       STATE.windows[h].floatMaxV = null;
     }
     const ctx = getActiveTreeContext(scr);
-    const frame = findFrameById(ctx.root, ctx.activeFrameId) || getLeafFrames(ctx.root)[0];
+    const ret = STATE.windows[h]?.returnPlacement;
+    let returnFrame: FrameNode | null = null;
+    if (
+      ret &&
+      ret.frameId &&
+      (!ret.screenId || ret.screenId === ctx.screenState.screenId) &&
+      (ctx.isScratchpad
+        ? ret.isScratchpad
+        : !ret.isScratchpad && Boolean(ctx.workspace && ret.wsIndex === ctx.workspace.index))
+    ) {
+      returnFrame = findFrameById(ctx.root, ret.frameId);
+    }
+    const frame = returnFrame || findFrameById(ctx.root, ctx.activeFrameId) || getLeafFrames(ctx.root)[0];
     if (frame) {
       attachWindowToFrame(win, frame);
       ctx.activeFrameId = frame.id;
       ctx.activeFloatingFrameId = null;
+      recordWindowFocus(h);
       notifyToast(`Tiled ${getWindowShortName(h).slice(0, 18)} → ${frame.id}`, 1.1);
     }
     applyLayout(scr, { forceResize: true, raiseActive: true, focusActive: true });
   } else {
     const ctx = getActiveTreeContext(scr);
-    const svf = scr.flippedVisibleFrame();
+    const preLoc = findWindowLocation(h);
+    const returnPlacement: WindowPlacement | null =
+      preLoc && preLoc.type === 'workspace'
+        ? {
+            screenId: preLoc.screenState.screenId,
+            isScratchpad: false,
+            wsIndex: preLoc.workspace.index,
+            frameId: preLoc.frame.id,
+          }
+        : preLoc && preLoc.type === 'scratchpad'
+        ? {
+            screenId: preLoc.screenState.screenId,
+            isScratchpad: true,
+            wsIndex: preLoc.screenState.activeWsIndex,
+            frameId: preLoc.frame.id,
+          }
+        : null;
+    let sourceRect: Rectangle | null = null;
+    if (preLoc && (preLoc.type === 'workspace' || preLoc.type === 'scratchpad')) {
+      const containerBounds =
+        preLoc.type === 'scratchpad' ? boxToRect(scr.flippedVisibleFrame(), preLoc.screenState.scratchpad.box) : ctx.bounds;
+      const containerRoot =
+        preLoc.type === 'scratchpad' ? preLoc.screenState.scratchpad.root : preLoc.workspace.root;
+      const rects = computeFrameRects(containerRoot, containerBounds, CONFIG.GAP);
+      const rawRect = rects[preLoc.frame.id];
+      if (rawRect) {
+        sourceRect = getEffectiveFrameRect(preLoc.frame, rawRect, containerBounds, CONFIG.GAP);
+      }
+    }
+    if (!sourceRect) {
+      try {
+        const live = win.frame();
+        if (live && live.width >= 100 && live.height >= 60) sourceRect = live;
+      } catch (e) {}
+    }
+    if (!sourceRect) {
+      sourceRect = ctx.bounds;
+    }
+
+    const floatW = Math.max(160, Math.round(sourceRect.width * 0.9));
+    const floatH = Math.max(120, Math.round(sourceRect.height * 0.9));
+    const headerPad = Math.max(24, Math.round((sourceRect.height - floatH) / 2));
+    const floatX = Math.round(sourceRect.x + (sourceRect.width - floatW) / 2);
+    const floatY = Math.round(
+      Math.min(sourceRect.y + sourceRect.height - floatH, sourceRect.y + headerPad)
+    );
     const defaultFloatRect: Rectangle = {
-      x: Math.round(svf.x + svf.width * 0.18),
-      y: Math.round(svf.y + svf.height * 0.15),
-      width: Math.round(svf.width * 0.64),
-      height: Math.round(svf.height * 0.68),
+      x: floatX,
+      y: floatY,
+      width: floatW,
+      height: floatH,
     };
     const floatRect = resolveRuleFloatRectForHash(h, scr, defaultFloatRect) || defaultFloatRect;
     const floatFrames = ensureContextFloatingFrames(ctx);
@@ -1485,8 +1581,10 @@ export function toggleFloatFocusedWindow(): void {
     floatFrames.push(ff);
     attachWindowToFrame(win, ff);
     ctx.activeFloatingFrameId = ff.id;
+    recordWindowFocus(h);
     if (STATE.windows[h]) {
       STATE.windows[h].floatRect = floatRect;
+      STATE.windows[h].returnPlacement = returnPlacement;
     }
     applyLayout(scr, { forceResize: true, raiseActive: true, focusActive: true });
     notifyToast(`Floating ${getWindowShortName(h).slice(0, 18)} (${ff.id})`, 1.1);

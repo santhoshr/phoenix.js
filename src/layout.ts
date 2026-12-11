@@ -117,6 +117,12 @@ function scheduleFinalFocusAssert(winHash: number | null): void {
 
 function getWorkspacePreferredFocusHash(ws: WorkspaceState, screenId: string): number | null {
   const activeFrame = findFrameById(ws.root, ws.activeFrameId);
+  const isArmedEmpty = Boolean(
+    activeFrame &&
+      activeFrame.tabs.length === 0 &&
+      STATE.armedEmptyFrame &&
+      STATE.armedEmptyFrame.frameId === activeFrame.id
+  );
   let tiledHash: number | null = null;
   if (activeFrame && activeFrame.tabs.length > 0) {
     normalizeFrameTabsAndScroll(activeFrame);
@@ -124,6 +130,9 @@ function getWorkspacePreferredFocusHash(ws: WorkspaceState, screenId: string): n
     if (candidate && STATE.windows[candidate]?.win) {
       tiledHash = candidate;
     }
+  }
+  if (isArmedEmpty) {
+    return null;
   }
   if (!tiledHash) {
     for (const f of getLeafFrames(ws.root)) {
@@ -538,7 +547,7 @@ function pickMostRecentFloatingFrameHash(floatingFrames: FrameNode[]): number | 
 }
 
 function layoutFloatingFramesList(
-  container: { floatingFrames?: FrameNode[] },
+  container: { floatingFrames?: FrameNode[]; activeFloatingFrameId?: string | null },
   bounds: Rectangle,
   scr: Screen,
   shouldFocusContainer: boolean,
@@ -619,6 +628,7 @@ function layoutFloatingFramesList(
     const moved = applyWindowFrameIfNeeded(meta, targetRect, Boolean(opts.forceResize), wasParked);
     const isPref = preferredHash !== null && activeHash === preferredHash;
     if (isPref && shouldFocusContainer) {
+      container.activeFloatingFrameId = ff.id;
       recordWindowFocus(activeHash);
       focusWindowReliably(win);
     } else if (bringLayerToFront || opts.raiseActive || moved || isPref) {
@@ -1251,6 +1261,18 @@ export function applyLayout(screen?: Screen, options?: ApplyLayoutOptions): void
       }
 
       if (finalFocusHash && STATE.windows[finalFocusHash]?.win && !STATE.parked.has(finalFocusHash)) {
+        const focusFf = spFocused
+          ? getContainerFloatingFrames(sp).find((f) => f.tabs.includes(finalFocusHash!))
+          : (() => {
+              const aws = focusedVm ? ss.workspaces[focusedVm.wsIndex] : physWs;
+              return aws ? getContainerFloatingFrames(aws).find((f) => f.tabs.includes(finalFocusHash!)) : undefined;
+            })();
+        if (spFocused) {
+          sp.activeFloatingFrameId = focusFf ? focusFf.id : null;
+        } else {
+          const aws = focusedVm ? ss.workspaces[focusedVm.wsIndex] : physWs;
+          if (aws) aws.activeFloatingFrameId = focusFf ? focusFf.id : null;
+        }
         recordWindowFocus(finalFocusHash);
         focusWindowReliably(STATE.windows[finalFocusHash].win);
         scheduleFinalFocusAssert(finalFocusHash);

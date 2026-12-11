@@ -13,6 +13,7 @@ import {
   getScreenState,
   getVisibleWorkspaceIndices,
   nextNodeId,
+  recordWindowFocus,
   setEventGuard,
 } from './state';
 import { findFrameById, getLeafFrames, normalizeFrameTabsAndScroll } from './tree';
@@ -1378,6 +1379,10 @@ function applyCombinedActionsToWindow(
       const ff = createFloatingFrameNode(finalRect);
       floatFrames.push(ff);
       attachWindowToFrame(win, ff);
+      if (actions.focus !== false) {
+        destWs.activeFloatingFrameId = ff.id;
+        recordWindowFocus(hash);
+      }
     } else {
       detachWindowEverywhere(hash);
       STATE.floating.add(hash);

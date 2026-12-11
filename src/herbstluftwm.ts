@@ -1710,6 +1710,7 @@ export function hlwmToggleFloatingFocused(): void {
 
   if (isCurrentlyFloating) {
     // Jump from floating layer -> active tiled frame
+    ctx.activeFloatingFrameId = null;
     const activeFrame =
       findFrameById(ctx.root, ctx.activeFrameId) ||
       getLeafFrames(ctx.root).find((f) => f.tabs.length > 0) ||
@@ -1740,6 +1741,10 @@ export function hlwmToggleFloatingFocused(): void {
       STATE.focusHistory.find((h) => floatingHashes.includes(h)) || floatingHashes[0];
     const targetMeta = STATE.windows[targetHash];
     if (!targetMeta || !targetMeta.win) return;
+    const targetLoc = findWindowLocation(targetHash);
+    if (targetLoc && targetLoc.type === 'floating_frame') {
+      ctx.activeFloatingFrameId = targetLoc.frame.id;
+    }
     recordWindowFocus(targetHash);
     cancelPendingFocusAssert();
     setEventGuard(220);
