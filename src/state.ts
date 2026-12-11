@@ -437,89 +437,41 @@ export function isRectSignificantlyOccludedBy(
   return overlapArea / Math.max(1, innerArea) >= 0.45;
 }
 
-export function getFloatingFrameDisplayRect(ff: FrameNode): Rectangle | null {
-  if (ff.tabs.length > 0) {
-    const ah = ff.tabs[Math.max(0, Math.min(ff.activeTab, ff.tabs.length - 1))];
-    const meta = ah ? STATE.windows[ah] : null;
-    if (meta && STATE.pseudotiled.has(ah) && meta.pseudoFloatRect) {
-      return meta.pseudoFloatRect;
-    }
-    if (meta && meta.win && !STATE.parked.has(ah)) {
-      try {
-        const live = meta.win.frame();
-        if (live && live.width >= 40 && live.height >= 40) return live;
-      } catch (e) {}
-    }
-    if (meta?.floatRect && meta.floatRect.width >= 40 && meta.floatRect.height >= 40) {
-      return meta.floatRect;
-    }
-  }
-  return ff.floatRect || null;
-}
-
-export interface TiledOccluderInfo {
-  hash: number;
-  rank: number;
-  rect: Rectangle;
-}
-
-/**
- * Collects visible non-parked tiled window rects + focusHistory ranks across visible
- * non-floating workspaces on `screenState` to determine accurate z-order occlusion.
- */
-export function getVisibleTiledOccluders(
+export function isFocusedOverlayActiveOnScreen(
   screenState: ScreenState,
   visWs: Set<number>,
   focusedHash: number | null
-): TiledOccluderInfo[] {
-  const out: TiledOccluderInfo[] = [];
-  const collectRoot = (node: LayoutNode | null | undefined) => {
-    if (!node) return;
-    if (node.type === 'frame') {
-      if (node.tabs.length === 0) return;
-      const algo = node.layout || 'vertical';
-      const indices =
-        algo === 'max'
-          ? [Math.max(0, Math.min(node.activeTab, node.tabs.length - 1))]
-          : node.tabs.map((_, i) => i);
-      for (const idx of indices) {
-        const th = node.tabs[idx];
-        if (!th || STATE.parked.has(th)) continue;
-        const rect = getWindowLiveOrLastRect(th);
-        if (!rect) continue;
-        const histIdx = STATE.focusHistory.indexOf(th);
-        const rank = th === focusedHash ? -1 : histIdx === -1 ? 999999 : histIdx;
-        out.push({ hash: th, rank, rect });
-      }
-      return;
-    }
-    collectRoot(node.first);
-    collectRoot(node.second);
-  };
-  for (const wsIdx of visWs) {
-    const ws = screenState.workspaces[wsIdx];
-    if (!ws || ws.floating) continue;
-    collectRoot(ws.root);
-  }
-  return out;
-}
-
-/**
- * Returns true if a non-focused floating window/frame sits behind a more-recently-focused
- * visible tiled window that covers at least 45% of its area.
- */
-export function isOverlayFloatOccluded(
-  itemHash: number | null,
-  itemRect: Rectangle | null | undefined,
-  focusedHash: number | null,
-  tiledOccluders: TiledOccluderInfo[]
 ): boolean {
-  if (!itemRect || itemHash === null) return false;
-  if (focusedHash !== null && itemHash === focusedHash) return false;
-  const fHist = STATE.focusHistory.indexOf(itemHash);
-  const fRank = fHist === -1 ? 999999 : fHist;
-  for (const occ of tiledOccluders) {
-    if (occ.rank < fRank && isRectSignificantlyOccludedBy(itemRect, occ.rect)) {
+  if (screenState.scratchpad.visible) return true;
+
+  const activeWs = getActiveWorkspace(screenState);
+  const activeFloatId = activeWs ? activeWs.activeFloatingFrameId || null : null;
+  const activeFfValid = Boolean(
+    activeWs &&
+      activeFloatId &&
+      getContainerFloatingFrames(activeWs).some((ff) => ff.id === activeFloatId && ff.tabs.length > 0)
+  );
+
+  // Empty active tiled frame (armed or after closing last client) means user is on tiling layer,
+  // even though macOS Window.focused() has no NSWindow to move away from the previous float.
+  const findLeaf = (node: LayoutNode | null | undefined, id: string): FrameNode | null => {
+    if (!node) return null;
+    if (node.type === 'frame') return node.id === id ? node : null;
+    return findLeaf(node.first, id) || findLeaf(node.second, id);
+  };
+  const activeTiledFrame = activeWs ? findLeaf(activeWs.root, activeWs.activeFrameId) : null;
+  const tiledEmptyActive = Boolean(
+    !activeFfValid &&
+      (STATE.armedEmptyFrame || (activeTiledFrame && activeTiledFrame.tabs.length === 0))
+  );
+  if (tiledEmptyActive) return false;
+
+  if (activeFfValid) return true;
+  if (focusedHash === null) return false;
+  if (STATE.floating.has(focusedHash)) return true;
+  for (const wsIdx of visWs) {
+    const w = screenState.workspaces[wsIdx];
+    if (w && getContainerFloatingFrames(w).some((ff) => ff.tabs.includes(focusedHash))) {
       return true;
     }
   }
@@ -527,8 +479,8 @@ export function isOverlayFloatOccluded(
 }
 
 /**
- * True whenever Scratchpad or any unoccluded floating window / floating frame (overlay header)
- * is visible on this screen, in which case tiling headers are hidden cleanly.
+ * True whenever Scratchpad or a focused floating window / floating frame (overlay header)
+ * is active on this screen, in which case tiling headers are hidden cleanly.
  */
 export function hasVisibleOverlayHeaderForScreen(
   screenState: ScreenState | null | undefined,
@@ -539,52 +491,7 @@ export function hasVisibleOverlayHeaderForScreen(
 
   const visWs = visibleWsIndices || getVisibleWorkspaceIndices(screenState);
   const focusedHash = getEffectiveFocusedHash();
-  const tiledOccluders = getVisibleTiledOccluders(screenState, visWs, focusedHash);
-  const groupedHashes = new Set<number>();
-
-  const hasNonEmptyFloat = (ws: WorkspaceState | undefined): boolean => {
-    if (!ws) return false;
-    for (const ff of getContainerFloatingFrames(ws)) {
-      for (const h of ff.tabs) groupedHashes.add(h);
-      if (ff.tabs.length === 0) continue;
-      if (focusedHash !== null && ff.tabs.includes(focusedHash)) return true;
-      const ah = ff.tabs[Math.max(0, Math.min(ff.activeTab, ff.tabs.length - 1))] ?? null;
-      if (isOverlayFloatOccluded(ah, getFloatingFrameDisplayRect(ff), focusedHash, tiledOccluders)) {
-        continue;
-      }
-      return true;
-    }
-    return false;
-  };
-
-  if (hasNonEmptyFloat(screenState.workspaces[screenState.activeWsIndex])) return true;
-  for (const wsIdx of visWs) {
-    if (wsIdx === screenState.activeWsIndex) continue;
-    if (hasNonEmptyFloat(screenState.workspaces[wsIdx])) return true;
-  }
-
-  if (STATE.floating.size > 0) {
-    for (const h of STATE.floating) {
-      if (groupedHashes.has(h)) continue;
-      const meta = STATE.windows[h];
-      if (!meta || !meta.win) continue;
-      const lp = meta.lastPlacement;
-      if (lp && lp.screenId && lp.screenId !== screenState.screenId) continue;
-      const isPinned = STATE.pinnedWindows.has(h);
-      const isVis = isPinned
-        ? true
-        : lp
-        ? lp.isScratchpad
-          ? screenState.scratchpad.visible
-          : visWs.has(lp.wsIndex)
-        : true;
-      if (!isVis) continue;
-      const floatRect = meta.floatRect || getWindowLiveOrLastRect(h);
-      if (isOverlayFloatOccluded(h, floatRect, focusedHash, tiledOccluders)) continue;
-      return true;
-    }
-  }
-  return false;
+  return isFocusedOverlayActiveOnScreen(screenState, visWs, focusedHash);
 }
 
 export function ensureContainerFloatingFrames(

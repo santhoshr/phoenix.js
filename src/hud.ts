@@ -10,13 +10,10 @@ import {
   getEffectiveFocusedHash,
   getEffectivePhysicalBounds,
   getEffectiveVmBounds,
-  getFloatingFrameDisplayRect,
   getFocusedVirtualMonitor,
   getScreenState,
-  getVisibleTiledOccluders,
   getVisibleWorkspaceIndices,
-  getWindowLiveOrLastRect,
-  isOverlayFloatOccluded,
+  isFocusedOverlayActiveOnScreen,
   isVirtualMonitorActiveForCurrentWs,
 } from './state';
 import { computeFrameRects, findFrameById, getEffectiveFrameRect, getLeafFrames } from './tree';
@@ -59,7 +56,11 @@ function getVisibleFloatingOverlayInfo(
   const focusedVm = getFocusedVirtualMonitor(ss);
   const spFocused = Boolean(sp.visible && sp.focused);
   const focusedHash = getEffectiveFocusedHash();
-  const tiledOccluders = getVisibleTiledOccluders(ss, getVisibleWorkspaceIndices(ss), focusedHash);
+  const visWsAll = getVisibleWorkspaceIndices(ss);
+
+  if (!isFocusedOverlayActiveOnScreen(ss, visWsAll, focusedHash)) {
+    return { hasVisibleOverlayHeader: false, headerTabs: null };
+  }
 
   const groupedHashes = new Set<number>();
   const visibleFloatingFrames: Array<{
@@ -78,11 +79,6 @@ function getVisibleFloatingOverlayInfo(
     for (const ff of getContainerFloatingFrames(c)) {
       for (const h of ff.tabs) groupedHashes.add(h);
       if (ff.tabs.length > 0) {
-        const containsFocused = focusedHash !== null && ff.tabs.includes(focusedHash);
-        const ah = ff.tabs[Math.max(0, Math.min(ff.activeTab, ff.tabs.length - 1))] ?? null;
-        if (!isScratchpad && !containsFocused && isOverlayFloatOccluded(ah, getFloatingFrameDisplayRect(ff), focusedHash, tiledOccluders)) {
-          continue;
-        }
         visibleFloatingFrames.push({
           ff,
           isContainerFocused,
@@ -124,8 +120,6 @@ function getVisibleFloatingOverlayInfo(
         : lp.wsIndex === ss.activeWsIndex || visibleWsIndices.has(lp.wsIndex)
       : true;
     if (!isVis || STATE.parked.has(h)) continue;
-    const floatRect = meta.floatRect || getWindowLiveOrLastRect(h);
-    if (isOverlayFloatOccluded(h, floatRect, focusedHash, tiledOccluders)) continue;
     const rank = STATE.focusHistory.indexOf(h);
     visibleUngroupedFloats.push({
       hash: h,
