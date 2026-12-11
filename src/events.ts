@@ -13,7 +13,6 @@ import {
   getFocusedVirtualMonitor,
   getScreenState,
   getVisibleWorkspaceIndices,
-  hasVisibleOverlayHeaderForScreen,
   isEventGuarded,
   nowMs,
   recordWindowFocus,
@@ -43,6 +42,8 @@ import {
   recordSpaceTransition,
 } from './workspaces';
 import type { FrameNode, RouteWindowOptions } from './types/wm';
+
+let lastUntrackedAdoptAt = 0;
 
 export function syncExistingWindows(): string {
   const t0 = Date.now();
@@ -521,17 +522,43 @@ export function handleClosedWindow(win: Window | null | undefined): void {
 
 export function registerEvents(): void {
   Event.on('windowDidOpen', (win: Window) => {
-    if (STATE.wmPaused || STATE.isApplyingLayout) return;
-    if (!routeWindowToActiveSplit(win, { allowUntitled: true, allowMoveExisting: Boolean(STATE.armedEmptyFrame) })) {
-      Timer.after(0.15, () => {
-        if (!STATE.wmPaused) {
+    if (STATE.wmPaused) return;
+    // Bounded retry chain: browsers construct windows asynchronously (placeholder AX
+    // element first, sized/titled later), so a single 0.15s retry misses slow windows
+    // and leaves them stuck at OS level forever. Each attempt re-checks the layout
+    // guard so opens during applyLayout defer instead of dropping silently.
+    const attemptRoute = (retriesLeft: number[]): void => {
+      if (STATE.wmPaused) return;
+      if (!STATE.isApplyingLayout) {
+        if (
           routeWindowToActiveSplit(win, {
             allowUntitled: true,
             allowMoveExisting: Boolean(STATE.armedEmptyFrame),
-          });
+          })
+        ) {
+          return;
         }
-      });
+        // Already placed by another path (launch poll, focus rescue) — stop retrying.
+        const hh = findExistingRegisteredHash(win);
+        if (hh && findWindowLocation(hh)) return;
+      }
+      const next = retriesLeft[0];
+      if (next === undefined) return;
+      Timer.after(next, () => attemptRoute(retriesLeft.slice(1)));
+    };
+    if (!STATE.isApplyingLayout) {
+      if (
+        routeWindowToActiveSplit(win, {
+          allowUntitled: true,
+          allowMoveExisting: Boolean(STATE.armedEmptyFrame),
+        })
+      ) {
+        return;
+      }
+      const hh = findExistingRegisteredHash(win);
+      if (hh && findWindowLocation(hh)) return;
     }
+    attemptRoute([0.15, 0.45, 0.9, 1.8]);
   });
 
   Event.on('appDidLaunch', (app: App) => {
@@ -603,6 +630,18 @@ export function registerEvents(): void {
   Event.on('windowDidClose', (win: Window) => {
     if (STATE.wmPaused || STATE.isApplyingLayout) return;
     handleClosedWindow(win);
+  });
+
+  // Adopt unminimized windows: restoring a minimized window never emits windowDidOpen,
+  // so without this the window sits unmanaged at OS level forever. Lenient on titles
+  // like windowDidOpen: an interacting window proves itself; phantoms still fail the
+  // size/normal/app gates.
+  Event.on('windowDidUnminimize', (win: Window) => {
+    if (STATE.wmPaused || STATE.isApplyingLayout || isEventGuarded() || !win) return;
+    if (!isManageableWindow(win, true)) return;
+    const h = registerWindow(win);
+    if (!h || findWindowLocation(h)) return;
+    routeWindowToActiveSplit(win, { allowUntitled: true, allowMoveExisting: false });
   });
 
   Event.on('appDidTerminate', (app: App) => {
@@ -759,7 +798,10 @@ export function registerEvents(): void {
       }
       return;
     }
-    if (!isManageableWindow(win, false)) return;
+    // Lenient on titles like windowDidOpen: a focused window proves itself real, and
+    // requiring title+main here would permanently blind the focus rescue below to
+    // background/slow-title windows that missed the open retries.
+    if (!isManageableWindow(win, true)) return;
 
     // If user switched native macOS tabs (e.g. Cmd+1..9 in Ghostty/Finder), update the existing
     // tracked entry in-place instead of registering a duplicate window.
@@ -779,11 +821,17 @@ export function registerEvents(): void {
     // Never steal a parked window (from Scratchpad or another workspace) when macOS auto-focuses
     // after closing the last window in a workspace. External activations outside the close cooldown
     // are flagged as urgent/demanding so META+O / META+I can jump to them.
+    // A stale park flag with no location (detached without unparking) would block the
+    // focus rescue below forever, so release it and fall through instead.
     if (STATE.parked.has(h)) {
-      if (nowMs() - STATE.lastWindowCloseAt > 650) {
-        markWindowUrgent(h, 'activate');
+      if (!findWindowLocation(h)) {
+        STATE.parked.delete(h);
+      } else {
+        if (nowMs() - STATE.lastWindowCloseAt > 650) {
+          markWindowUrgent(h, 'activate');
+        }
+        return;
       }
-      return;
     }
 
     if (isExplicitlyArmed) {
@@ -800,6 +848,12 @@ export function registerEvents(): void {
 
     const loc = findWindowLocation(h);
     if (!loc) {
+      // Self-heal windows missed by windowDidOpen (slow-constructing browser windows,
+      // events dropped during applyLayout, reveals without creation events): tile on
+      // first focus instead of leaving them stuck at OS level forever. Located parked
+      // windows already returned above, and route honors manage=off rules, so this
+      // only rescues genuinely lost windows.
+      routeWindowToActiveSplit(win, { allowUntitled: true, allowMoveExisting: false });
       return;
     }
 
@@ -823,10 +877,6 @@ export function registerEvents(): void {
         }
       }
     } else if (loc.type === 'floating_frame') {
-      const prevOverlay =
-        STATE.fakeNotionWM && STATE.desktopBg && loc.screenState
-          ? hasVisibleOverlayHeaderForScreen(loc.screenState)
-          : false;
       loc.frame.activeTab = loc.tabIndex;
       normalizeFrameTabsAndScroll(loc.frame);
       recordWindowFocus(h);
@@ -849,14 +899,9 @@ export function registerEvents(): void {
           loc.screenState.activeVirtualMonitorId = null;
           loc.workspace.activeFloatingFrameId = loc.frame.id;
         }
-        const nextOverlay =
-          STATE.fakeNotionWM && STATE.desktopBg && loc.screenState
-            ? hasVisibleOverlayHeaderForScreen(loc.screenState)
-            : false;
         if (
-          nextOverlay !== prevOverlay ||
-          ((prevSpFocused || prevVmId !== loc.screenState.activeVirtualMonitorId) &&
-            loc.screenState.virtualMonitors.some((v) => v.visible))
+          (prevSpFocused || prevVmId !== loc.screenState.activeVirtualMonitorId) &&
+          loc.screenState.virtualMonitors.some((v) => v.visible)
         ) {
           const targetScr =
             Screen.all().find((s) => s.identifier() === loc.screenState.screenId) || currentScreen();
@@ -875,10 +920,6 @@ export function registerEvents(): void {
     } else if (loc.type === 'workspace') {
       const prevVmId = loc.screenState.activeVirtualMonitorId;
       const prevSpFocused = loc.screenState.scratchpad.focused;
-      const prevOverlay =
-        STATE.fakeNotionWM && STATE.desktopBg && loc.screenState
-          ? hasVisibleOverlayHeaderForScreen(loc.screenState)
-          : false;
       const matchingVm = loc.screenState.virtualMonitors.find(
         (v) => v.visible && v.wsIndex === loc.workspace.index
       );
@@ -904,17 +945,6 @@ export function registerEvents(): void {
         recordWindowFocus(h);
       }
 
-      const nextOverlay =
-        STATE.fakeNotionWM && STATE.desktopBg && loc.screenState
-          ? hasVisibleOverlayHeaderForScreen(loc.screenState)
-          : false;
-      if (nextOverlay !== prevOverlay) {
-        const targetScr =
-          Screen.all().find((s) => s.identifier() === loc.screenState.screenId) || currentScreen();
-        applyLayout(targetScr, { forceResize: false, raiseActive: true, focusActive: true });
-        return;
-      }
-
       // When clicking into a different monitor (VM or Physical) that has multiple splits/windows,
       // immediately bring all visible frames of that monitor forward as one cohesive z-order layer
       // so its windows never intermingle with underlying monitors.
@@ -936,7 +966,22 @@ export function registerEvents(): void {
   const syncFloatingFrameFromMouseGeometry = (win: Window, isResize: boolean) => {
     if (STATE.wmPaused || STATE.isApplyingLayout || isEventGuarded() || !win) return;
     const h = findExistingRegisteredHash(win);
-    if (!h || STATE.parked.has(h) || STATE.shaded.has(h)) return;
+    if (!h) {
+      // Adopt slow-constructing windows (Firefox etc.): a window unready at open that
+      // is already focused receives no further open/focus events, so its first real
+      // move/resize is the only readiness signal. Throttled: tooltip/phantom moves
+      // must not cost AX IPC on every cursor tick.
+      if (nowMs() - lastUntrackedAdoptAt < 100) return;
+      lastUntrackedAdoptAt = nowMs();
+      if (isManageableWindow(win, true)) {
+        const nh = registerWindow(win);
+        if (nh && !findWindowLocation(nh)) {
+          routeWindowToActiveSplit(win, { allowUntitled: true, allowMoveExisting: false });
+        }
+      }
+      return;
+    }
+    if (STATE.parked.has(h) || STATE.shaded.has(h)) return;
     const loc = findWindowLocation(h);
     if (!loc || loc.type !== 'floating_frame') return;
     const ff = loc.frame;

@@ -726,13 +726,6 @@
     }
     return false;
   }
-  function hasVisibleOverlayHeaderForScreen(screenState, visibleWsIndices) {
-    if (!screenState) return false;
-    if (screenState.scratchpad.visible) return true;
-    const visWs = visibleWsIndices || getVisibleWorkspaceIndices(screenState);
-    const focusedHash = getEffectiveFocusedHash();
-    return isFocusedOverlayActiveOnScreen(screenState, visWs, focusedHash);
-  }
   function ensureContainerFloatingFrames(container) {
     if (!container) return [];
     if (!container.floatingFrames) container.floatingFrames = [];
@@ -10416,10 +10409,7 @@
     const n = frame.tabs.length;
     if (n === 0) return [];
     const stripH = getNotionTabStripHeight(scr);
-    const resolvedScr = scr || currentScreen();
-    const ss = resolvedScr ? getScreenState(resolvedScr) : null;
-    const hideStrip = Boolean(ss && hasVisibleOverlayHeaderForScreen(ss));
-    const rect = STATE.fakeNotionWM && STATE.desktopBg && !hideStrip && !frame.isFloating && rawRect.height > stripH + 40 ? {
+    const rect = STATE.fakeNotionWM && STATE.desktopBg && !frame.isFloating && rawRect.height > stripH + 40 ? {
       x: rawRect.x,
       y: rawRect.y + stripH,
       width: rawRect.width,
@@ -10727,8 +10717,7 @@
     }
     const rawZoomRect = computeZoomRect(bounds);
     const stripH = getNotionTabStripHeight(scr);
-    const hideStrip = hasVisibleOverlayHeaderForScreen(getScreenState(scr));
-    const zoomRect = !isScratchpad && STATE.fakeNotionWM && STATE.desktopBg && !hideStrip && rawZoomRect.height > stripH + 40 ? {
+    const zoomRect = !isScratchpad && STATE.fakeNotionWM && STATE.desktopBg && rawZoomRect.height > stripH + 40 ? {
       x: rawZoomRect.x,
       y: rawZoomRect.y + stripH,
       width: rawZoomRect.width,
@@ -19065,6 +19054,7 @@ ${pct}${padLine}`;
   }
 
   // src/events.ts
+  var lastUntrackedAdoptAt = 0;
   function syncExistingWindows() {
     const t0 = Date.now();
     const allScreens = Screen.all();
@@ -19474,17 +19464,34 @@ ${pct}${padLine}`;
   }
   function registerEvents() {
     Event.on("windowDidOpen", (win) => {
-      if (STATE.wmPaused || STATE.isApplyingLayout) return;
-      if (!routeWindowToActiveSplit(win, { allowUntitled: true, allowMoveExisting: Boolean(STATE.armedEmptyFrame) })) {
-        Timer.after(0.15, () => {
-          if (!STATE.wmPaused) {
-            routeWindowToActiveSplit(win, {
-              allowUntitled: true,
-              allowMoveExisting: Boolean(STATE.armedEmptyFrame)
-            });
+      if (STATE.wmPaused) return;
+      const attemptRoute = (retriesLeft) => {
+        if (STATE.wmPaused) return;
+        if (!STATE.isApplyingLayout) {
+          if (routeWindowToActiveSplit(win, {
+            allowUntitled: true,
+            allowMoveExisting: Boolean(STATE.armedEmptyFrame)
+          })) {
+            return;
           }
-        });
+          const hh = findExistingRegisteredHash(win);
+          if (hh && findWindowLocation(hh)) return;
+        }
+        const next = retriesLeft[0];
+        if (next === void 0) return;
+        Timer.after(next, () => attemptRoute(retriesLeft.slice(1)));
+      };
+      if (!STATE.isApplyingLayout) {
+        if (routeWindowToActiveSplit(win, {
+          allowUntitled: true,
+          allowMoveExisting: Boolean(STATE.armedEmptyFrame)
+        })) {
+          return;
+        }
+        const hh = findExistingRegisteredHash(win);
+        if (hh && findWindowLocation(hh)) return;
       }
+      attemptRoute([0.15, 0.45, 0.9, 1.8]);
     });
     Event.on("appDidLaunch", (app) => {
       if (STATE.wmPaused) return;
@@ -19543,6 +19550,13 @@ ${pct}${padLine}`;
     Event.on("windowDidClose", (win) => {
       if (STATE.wmPaused || STATE.isApplyingLayout) return;
       handleClosedWindow(win);
+    });
+    Event.on("windowDidUnminimize", (win) => {
+      if (STATE.wmPaused || STATE.isApplyingLayout || isEventGuarded() || !win) return;
+      if (!isManageableWindow(win, true)) return;
+      const h = registerWindow(win);
+      if (!h || findWindowLocation(h)) return;
+      routeWindowToActiveSplit(win, { allowUntitled: true, allowMoveExisting: false });
     });
     Event.on("appDidTerminate", (app) => {
       if (!app) return;
@@ -19689,7 +19703,7 @@ ${pct}${padLine}`;
         }
         return;
       }
-      if (!isManageableWindow(win, false)) return;
+      if (!isManageableWindow(win, true)) return;
       const existingDirect = findExistingRegisteredHash(win);
       const tabOwnerHash = existingDirect ? null : findNativeTabGroupOwnerHash(win);
       if (tabOwnerHash) {
@@ -19702,10 +19716,14 @@ ${pct}${padLine}`;
         STATE.armedEmptyFrame && STATE.armedEmptyFrame.frameId === ctx.activeFrameId
       );
       if (STATE.parked.has(h)) {
-        if (nowMs() - STATE.lastWindowCloseAt > 650) {
-          markWindowUrgent(h, "activate");
+        if (!findWindowLocation(h)) {
+          STATE.parked.delete(h);
+        } else {
+          if (nowMs() - STATE.lastWindowCloseAt > 650) {
+            markWindowUrgent(h, "activate");
+          }
+          return;
         }
-        return;
       }
       if (isExplicitlyArmed) {
         const originHash = STATE.armedEmptyFrame ? STATE.armedEmptyFrame.originWinHash : null;
@@ -19720,6 +19738,7 @@ ${pct}${padLine}`;
       }
       const loc = findWindowLocation(h);
       if (!loc) {
+        routeWindowToActiveSplit(win, { allowUntitled: true, allowMoveExisting: false });
         return;
       }
       if (loc.type === "scratchpad") {
@@ -19740,7 +19759,6 @@ ${pct}${padLine}`;
           }
         }
       } else if (loc.type === "floating_frame") {
-        const prevOverlay = STATE.fakeNotionWM && STATE.desktopBg && loc.screenState ? hasVisibleOverlayHeaderForScreen(loc.screenState) : false;
         loc.frame.activeTab = loc.tabIndex;
         normalizeFrameTabsAndScroll(loc.frame);
         recordWindowFocus(h);
@@ -19763,8 +19781,7 @@ ${pct}${padLine}`;
             loc.screenState.activeVirtualMonitorId = null;
             loc.workspace.activeFloatingFrameId = loc.frame.id;
           }
-          const nextOverlay = STATE.fakeNotionWM && STATE.desktopBg && loc.screenState ? hasVisibleOverlayHeaderForScreen(loc.screenState) : false;
-          if (nextOverlay !== prevOverlay || (prevSpFocused || prevVmId !== loc.screenState.activeVirtualMonitorId) && loc.screenState.virtualMonitors.some((v) => v.visible)) {
+          if ((prevSpFocused || prevVmId !== loc.screenState.activeVirtualMonitorId) && loc.screenState.virtualMonitors.some((v) => v.visible)) {
             const targetScr = Screen.all().find((s) => s.identifier() === loc.screenState.screenId) || currentScreen();
             applyLayout(targetScr, { forceResize: false, raiseActive: true, focusActive: true });
             return;
@@ -19781,7 +19798,6 @@ ${pct}${padLine}`;
       } else if (loc.type === "workspace") {
         const prevVmId = loc.screenState.activeVirtualMonitorId;
         const prevSpFocused = loc.screenState.scratchpad.focused;
-        const prevOverlay = STATE.fakeNotionWM && STATE.desktopBg && loc.screenState ? hasVisibleOverlayHeaderForScreen(loc.screenState) : false;
         const matchingVm = loc.screenState.virtualMonitors.find(
           (v) => v.visible && v.wsIndex === loc.workspace.index
         );
@@ -19806,12 +19822,6 @@ ${pct}${padLine}`;
           normalizeFrameTabsAndScroll(loc.frame);
           recordWindowFocus(h);
         }
-        const nextOverlay = STATE.fakeNotionWM && STATE.desktopBg && loc.screenState ? hasVisibleOverlayHeaderForScreen(loc.screenState) : false;
-        if (nextOverlay !== prevOverlay) {
-          const targetScr = Screen.all().find((s) => s.identifier() === loc.screenState.screenId) || currentScreen();
-          applyLayout(targetScr, { forceResize: false, raiseActive: true, focusActive: true });
-          return;
-        }
         if (switchedMonitor && loc.screenState.virtualMonitors.some((v) => v.visible)) {
           const wsFrames = getLeafFrames(loc.workspace.root);
           const hasOtherFrames = wsFrames.some((f) => f.id !== loc.frame.id && f.tabs.length > 0);
@@ -19828,7 +19838,18 @@ ${pct}${padLine}`;
     const syncFloatingFrameFromMouseGeometry = (win, isResize) => {
       if (STATE.wmPaused || STATE.isApplyingLayout || isEventGuarded() || !win) return;
       const h = findExistingRegisteredHash(win);
-      if (!h || STATE.parked.has(h) || STATE.shaded.has(h)) return;
+      if (!h) {
+        if (nowMs() - lastUntrackedAdoptAt < 100) return;
+        lastUntrackedAdoptAt = nowMs();
+        if (isManageableWindow(win, true)) {
+          const nh = registerWindow(win);
+          if (nh && !findWindowLocation(nh)) {
+            routeWindowToActiveSplit(win, { allowUntitled: true, allowMoveExisting: false });
+          }
+        }
+        return;
+      }
+      if (STATE.parked.has(h) || STATE.shaded.has(h)) return;
       const loc = findWindowLocation(h);
       if (!loc || loc.type !== "floating_frame") return;
       const ff = loc.frame;
