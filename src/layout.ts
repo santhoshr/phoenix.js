@@ -12,7 +12,9 @@ import {
   getFocusedVirtualMonitor,
   getScreenState,
   getVisibleWorkspaceIndices,
+  getWindowLiveOrLastRect,
   hasVisibleOverlayHeaderForScreen,
+  isRectSignificantlyOccludedBy,
   isVirtualMonitorActiveForCurrentWs,
   recordWindowFocus,
   setEventGuard,
@@ -583,7 +585,7 @@ function pickMostRecentFloatingFrameHash(floatingFrames: FrameNode[]): number | 
 }
 
 function layoutFloatingFramesList(
-  container: { floatingFrames?: FrameNode[]; activeFloatingFrameId?: string | null },
+  container: { root?: LayoutNode; floatingFrames?: FrameNode[]; activeFloatingFrameId?: string | null },
   bounds: Rectangle,
   scr: Screen,
   shouldFocusContainer: boolean,
@@ -676,11 +678,19 @@ function layoutFloatingFramesList(
     const targetRect = getFloatingFrameTabTargetRect(activeHash, ff, bounds);
     const moved = applyWindowFrameIfNeeded(meta, targetRect, Boolean(opts.forceResize), wasParked);
     const isPref = preferredHash !== null && activeHash === preferredHash;
+    const activeTabRank = STATE.focusHistory.indexOf(activeHash);
+    const tiledCoveredNewer = getLeafFrames(container.root).some((tf) => {
+      if (tf.tabs.length === 0) return false;
+      const th = tf.tabs[Math.max(0, Math.min(tf.activeTab, tf.tabs.length - 1))];
+      const tr = th ? STATE.focusHistory.indexOf(th) : -1;
+      if (tr === -1 || (activeTabRank !== -1 && tr >= activeTabRank)) return false;
+      return isRectSignificantlyOccludedBy(ff.floatRect, getWindowLiveOrLastRect(th));
+    });
     if (isPref && shouldFocusContainer) {
       container.activeFloatingFrameId = ff.id;
       recordWindowFocus(activeHash);
       focusWindowReliably(win);
-    } else if (bringLayerToFront || opts.raiseActive || moved || isPref) {
+    } else if (!tiledCoveredNewer && (bringLayerToFront || wasParked || isPref)) {
       try {
         win.raise();
       } catch (e) {}

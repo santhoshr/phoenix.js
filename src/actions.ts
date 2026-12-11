@@ -639,8 +639,12 @@ function focusResolvedFloatingWindow(ctx: TreeContext, targetHash: number): void
   recordWindowFocus(targetHash);
   setEventGuard(220);
   focusWindowReliably(meta.win);
-  renderPersistentHUD(ctx.screen);
-  renderFrameTabBars(ctx.screen);
+  if (STATE.fakeNotionWM && STATE.desktopBg) {
+    applyLayout(ctx.screen, { forceResize: false, raiseActive: false, focusActive: false });
+  } else {
+    renderPersistentHUD(ctx.screen);
+    renderFrameTabBars(ctx.screen);
+  }
 }
 
 function getNodeRecencyRank(node: LayoutNode, activeFrameId: string): number {

@@ -869,8 +869,12 @@ function hlwmFocusFromFloating(dir: CardinalDirection): boolean {
       best.win.focus();
       best.win.raise();
     } catch (e) {}
-    renderPersistentHUD(fl.screen);
-    renderFrameTabBars(fl.screen);
+    if (STATE.fakeNotionWM && STATE.desktopBg) {
+      applyLayout(fl.screen, { forceResize: false, raiseActive: false, focusActive: false });
+    } else {
+      renderPersistentHUD(fl.screen);
+      renderFrameTabBars(fl.screen);
+    }
     return true;
   }
   return false;
@@ -1049,6 +1053,8 @@ export function hlwmFocusDirection(dir: CardinalDirection): void {
     applyLayout(ctx.screen, { forceResize: false, raiseActive: false, focusActive: false });
   } else {
     STATE.armedEmptyFrame = null;
+    const nextTabHash = neighbor.tabs[neighbor.activeTab];
+    if (nextTabHash) recordWindowFocus(nextTabHash);
     applyLayout(ctx.screen, { forceResize: false, raiseActive: true, focusActive: true });
   }
 }
@@ -1966,8 +1972,12 @@ export function hlwmToggleFloatingFocused(): void {
     cancelPendingFocusAssert();
     setEventGuard(220);
     focusWindowReliably(targetMeta.win);
-    renderPersistentHUD(ctx.screen);
-    renderFrameTabBars(ctx.screen);
+    if (STATE.fakeNotionWM && STATE.desktopBg) {
+      applyLayout(ctx.screen, { forceResize: false, raiseActive: false, focusActive: false });
+    } else {
+      renderPersistentHUD(ctx.screen);
+      renderFrameTabBars(ctx.screen);
+    }
     notifyToast(`Tiled layer: ${getWindowShortName(targetHash).slice(0, 20)}`, 1.0);
   } else {
     // Jump from tiled layer -> most recently focused floating window in this workspace
@@ -1987,8 +1997,12 @@ export function hlwmToggleFloatingFocused(): void {
     cancelPendingFocusAssert();
     setEventGuard(220);
     focusWindowReliably(targetMeta.win);
-    renderPersistentHUD(ctx.screen);
-    renderFrameTabBars(ctx.screen);
+    if (STATE.fakeNotionWM && STATE.desktopBg) {
+      applyLayout(ctx.screen, { forceResize: false, raiseActive: false, focusActive: false });
+    } else {
+      renderPersistentHUD(ctx.screen);
+      renderFrameTabBars(ctx.screen);
+    }
     notifyToast(`Floating layer: ${getWindowShortName(targetHash).slice(0, 20)}`, 1.0);
   }
 }

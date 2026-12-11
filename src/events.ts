@@ -13,6 +13,7 @@ import {
   getFocusedVirtualMonitor,
   getScreenState,
   getVisibleWorkspaceIndices,
+  hasVisibleOverlayHeaderForScreen,
   isEventGuarded,
   nowMs,
   recordWindowFocus,
@@ -544,7 +545,10 @@ export function registerEvents(): void {
       syncManagedHotkeysRegistration();
     }
     if (isEventGuarded()) {
-      if (!STATE.isApplyingLayout) renderFrameTabBars();
+      if (!STATE.isApplyingLayout) {
+        renderPersistentHUD();
+        renderFrameTabBars();
+      }
       return;
     }
     const ctx = getActiveTreeContext();
@@ -749,7 +753,10 @@ export function registerEvents(): void {
       syncManagedHotkeysRegistration();
     }
     if (isEventGuarded()) {
-      if (!STATE.isApplyingLayout) renderFrameTabBars();
+      if (!STATE.isApplyingLayout) {
+        renderPersistentHUD();
+        renderFrameTabBars();
+      }
       return;
     }
     if (!isManageableWindow(win, false)) return;
@@ -816,6 +823,10 @@ export function registerEvents(): void {
         }
       }
     } else if (loc.type === 'floating_frame') {
+      const prevOverlay =
+        STATE.fakeNotionWM && STATE.desktopBg && loc.screenState
+          ? hasVisibleOverlayHeaderForScreen(loc.screenState)
+          : false;
       loc.frame.activeTab = loc.tabIndex;
       normalizeFrameTabsAndScroll(loc.frame);
       recordWindowFocus(h);
@@ -838,16 +849,36 @@ export function registerEvents(): void {
           loc.screenState.activeVirtualMonitorId = null;
           loc.workspace.activeFloatingFrameId = loc.frame.id;
         }
-        if ((prevSpFocused || prevVmId !== loc.screenState.activeVirtualMonitorId) && loc.screenState.virtualMonitors.some((v) => v.visible)) {
+        const nextOverlay =
+          STATE.fakeNotionWM && STATE.desktopBg && loc.screenState
+            ? hasVisibleOverlayHeaderForScreen(loc.screenState)
+            : false;
+        if (
+          nextOverlay !== prevOverlay ||
+          ((prevSpFocused || prevVmId !== loc.screenState.activeVirtualMonitorId) &&
+            loc.screenState.virtualMonitors.some((v) => v.visible))
+        ) {
           const targetScr =
             Screen.all().find((s) => s.identifier() === loc.screenState.screenId) || currentScreen();
           applyLayout(targetScr, { forceResize: false, raiseActive: true, focusActive: true });
           return;
         }
       }
+    } else if (loc.type === 'floating') {
+      recordWindowFocus(h);
+      const floatSs = getScreenState(win.screen() || currentScreen());
+      if (floatSs) {
+        floatSs.scratchpad.focused = false;
+        const activeWs = getActiveWorkspace(floatSs);
+        if (activeWs) activeWs.activeFloatingFrameId = null;
+      }
     } else if (loc.type === 'workspace') {
       const prevVmId = loc.screenState.activeVirtualMonitorId;
       const prevSpFocused = loc.screenState.scratchpad.focused;
+      const prevOverlay =
+        STATE.fakeNotionWM && STATE.desktopBg && loc.screenState
+          ? hasVisibleOverlayHeaderForScreen(loc.screenState)
+          : false;
       const matchingVm = loc.screenState.virtualMonitors.find(
         (v) => v.visible && v.wsIndex === loc.workspace.index
       );
@@ -871,6 +902,17 @@ export function registerEvents(): void {
         loc.frame.activeTab = loc.tabIndex;
         normalizeFrameTabsAndScroll(loc.frame);
         recordWindowFocus(h);
+      }
+
+      const nextOverlay =
+        STATE.fakeNotionWM && STATE.desktopBg && loc.screenState
+          ? hasVisibleOverlayHeaderForScreen(loc.screenState)
+          : false;
+      if (nextOverlay !== prevOverlay) {
+        const targetScr =
+          Screen.all().find((s) => s.identifier() === loc.screenState.screenId) || currentScreen();
+        applyLayout(targetScr, { forceResize: false, raiseActive: true, focusActive: true });
+        return;
       }
 
       // When clicking into a different monitor (VM or Physical) that has multiple splits/windows,

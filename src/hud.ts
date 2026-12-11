@@ -7,10 +7,16 @@ import {
   currentScreen,
   getActiveWorkspace,
   getContainerFloatingFrames,
+  getEffectiveFocusedHash,
   getEffectivePhysicalBounds,
   getEffectiveVmBounds,
+  getFloatingFrameDisplayRect,
   getFocusedVirtualMonitor,
   getScreenState,
+  getVisibleTiledOccluders,
+  getVisibleWorkspaceIndices,
+  getWindowLiveOrLastRect,
+  isOverlayFloatOccluded,
   isVirtualMonitorActiveForCurrentWs,
 } from './state';
 import { computeFrameRects, findFrameById, getEffectiveFrameRect, getLeafFrames } from './tree';
@@ -52,12 +58,8 @@ function getVisibleFloatingOverlayInfo(
   const physWs = ss.workspaces[ss.activeWsIndex];
   const focusedVm = getFocusedVirtualMonitor(ss);
   const spFocused = Boolean(sp.visible && sp.focused);
-
-  let focusedHash: number | null = null;
-  try {
-    const fw = Window.focused();
-    if (fw) focusedHash = Number(fw.hash()) || null;
-  } catch (e) {}
+  const focusedHash = getEffectiveFocusedHash();
+  const tiledOccluders = getVisibleTiledOccluders(ss, getVisibleWorkspaceIndices(ss), focusedHash);
 
   const groupedHashes = new Set<number>();
   const visibleFloatingFrames: Array<{
@@ -76,6 +78,11 @@ function getVisibleFloatingOverlayInfo(
     for (const ff of getContainerFloatingFrames(c)) {
       for (const h of ff.tabs) groupedHashes.add(h);
       if (ff.tabs.length > 0) {
+        const containsFocused = focusedHash !== null && ff.tabs.includes(focusedHash);
+        const ah = ff.tabs[Math.max(0, Math.min(ff.activeTab, ff.tabs.length - 1))] ?? null;
+        if (!isScratchpad && !containsFocused && isOverlayFloatOccluded(ah, getFloatingFrameDisplayRect(ff), focusedHash, tiledOccluders)) {
+          continue;
+        }
         visibleFloatingFrames.push({
           ff,
           isContainerFocused,
@@ -117,6 +124,8 @@ function getVisibleFloatingOverlayInfo(
         : lp.wsIndex === ss.activeWsIndex || visibleWsIndices.has(lp.wsIndex)
       : true;
     if (!isVis || STATE.parked.has(h)) continue;
+    const floatRect = meta.floatRect || getWindowLiveOrLastRect(h);
+    if (isOverlayFloatOccluded(h, floatRect, focusedHash, tiledOccluders)) continue;
     const rank = STATE.focusHistory.indexOf(h);
     visibleUngroupedFloats.push({
       hash: h,
@@ -642,11 +651,33 @@ function publishLiveHudSnapshot(scr: Screen, ss: ReturnType<typeof getScreenStat
     }
 
     if (spFocused) {
-      const spFrame = findFrameById(sp.root, sp.activeFrameId) || getLeafFrames(sp.root)[0];
-      const spHash = spFrame ? spFrame.tabs[spFrame.activeTab] : undefined;
+      let spFocusFrame: FrameNode | undefined;
+      if (sp.activeFloatingFrameId) {
+        spFocusFrame = getContainerFloatingFrames(sp).find((f) => f.id === sp.activeFloatingFrameId);
+      }
+      if (!spFocusFrame) {
+        spFocusFrame = findFrameById(sp.root, sp.activeFrameId) || getLeafFrames(sp.root)[0];
+      }
+      const spHash = spFocusFrame ? spFocusFrame.tabs[spFocusFrame.activeTab] : undefined;
       if (spHash) {
         const spTitle = getWindowShortName(spHash);
         if (spTitle) activeTitle = spTitle;
+      }
+    } else {
+      const effFocused = getEffectiveFocusedHash();
+      if (effFocused !== null && STATE.windows[effFocused]?.win && !STATE.parked.has(effFocused)) {
+        const effTitle = getWindowShortName(effFocused);
+        if (effTitle) activeTitle = effTitle;
+      } else if (!STATE.armedEmptyFrame) {
+        const activeWs = focusedVm ? ss.workspaces[focusedVm.wsIndex] : physWs;
+        const activeFf = activeWs?.activeFloatingFrameId
+          ? getContainerFloatingFrames(activeWs).find((f) => f.id === activeWs.activeFloatingFrameId)
+          : undefined;
+        const ffHash = activeFf && activeFf.tabs.length > 0 ? activeFf.tabs[Math.max(0, Math.min(activeFf.activeTab, activeFf.tabs.length - 1))] : undefined;
+        if (ffHash) {
+          const ffTitle = getWindowShortName(ffHash);
+          if (ffTitle) activeTitle = ffTitle;
+        }
       }
     }
 
