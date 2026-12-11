@@ -1374,7 +1374,7 @@ function applyCombinedActionsToWindow(
       width: Math.round(scr.flippedVisibleFrame().width * 0.64),
       height: Math.round(scr.flippedVisibleFrame().height * 0.68),
     };
-    if (destWs) {
+    if (STATE.fakeNotionWM && destWs) {
       const floatFrames = ensureContainerFloatingFrames(destWs);
       const ff = createFloatingFrameNode(finalRect);
       floatFrames.push(ff);

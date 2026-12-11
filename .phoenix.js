@@ -3995,7 +3995,7 @@
     unparkWindow(h);
     if (entry.wasFloating) {
       const targetContainer = entry.isScratchpad ? ss.scratchpad : ss.workspaces[entry.wsIndex] || ss.workspaces[ss.activeWsIndex];
-      if (targetContainer) {
+      if (STATE.fakeNotionWM && targetContainer) {
         const floatFrames = ensureContainerFloatingFrames(targetContainer);
         let ff = floatFrames.find((f) => f.id === entry.frameId) || null;
         if (!ff) {
@@ -5115,7 +5115,7 @@
   }
   function destroyActiveFrame() {
     const ctx = getActiveTreeContext();
-    const focusedFloatFrame = findFocusedFloatingFrameInContext(ctx);
+    const focusedFloatFrame = STATE.fakeNotionWM ? findFocusedFloatingFrameInContext(ctx) : null;
     if (focusedFloatFrame) {
       const container = ctx.isScratchpad ? ctx.screenState.scratchpad : ctx.workspace;
       const recipient = findFrameById(ctx.root, ctx.activeFrameId) || getLeafFrames(ctx.root)[0];
@@ -5382,6 +5382,21 @@
         return STATE.windows[h].win;
       }
     }
+    const isArmedEmpty = Boolean(
+      STATE.armedEmptyFrame && STATE.armedEmptyFrame.frameId === ctx.activeFrameId
+    );
+    if (!isArmedEmpty) {
+      try {
+        const fw = Window.focused();
+        if (fw) {
+          const fh = registerWindow(fw);
+          if (fh && STATE.floating.has(fh) && !STATE.parked.has(fh)) {
+            return fw;
+          }
+        }
+      } catch (e) {
+      }
+    }
     const frame = findFrameById(ctx.root, ctx.activeFrameId);
     if (frame && frame.tabs.length > 0) {
       normalizeFrameTabsAndScroll(frame);
@@ -5389,16 +5404,6 @@
       if (STATE.windows[h] && STATE.windows[h].win) {
         return STATE.windows[h].win;
       }
-    }
-    try {
-      const fw = Window.focused();
-      if (fw) {
-        const fh = registerWindow(fw);
-        if (fh && STATE.floating.has(fh)) {
-          return fw;
-        }
-      }
-    } catch (e) {
     }
     return Window.focused();
   }
@@ -5750,14 +5755,19 @@
       normalizeFrameTabsAndScroll(frame);
       const outHash = frame.tabs[frame.activeTab];
       const outMeta = outHash ? STATE.windows[outHash] : null;
-      if (outMeta && outMeta.win && !frame.maxH && !frame.maxV && !STATE.shaded.has(outHash)) {
+      if (outMeta && outMeta.win && !STATE.shaded.has(outHash)) {
         try {
           const live = outMeta.win.frame();
           if (live && live.width >= 100 && live.height >= 60) {
-            if (!frame.floatRect || !rectAlmostEqual(live, frame.floatRect, 2)) {
+            if (STATE.pseudotiled.has(outHash)) {
+              if (!outMeta.pseudoFloatRect || !rectAlmostEqual(live, outMeta.pseudoFloatRect, 2)) {
+                outMeta.pseudoFloatRect = { ...live };
+                outMeta.lastAppliedRect = { ...live };
+              }
+            } else if (!frame.maxH && !frame.maxV && (!frame.floatRect || !rectAlmostEqual(live, frame.floatRect, 2))) {
               frame.floatRect = { ...live };
               for (const th of frame.tabs) {
-                if (STATE.windows[th]) {
+                if (STATE.windows[th] && !STATE.pseudotiled.has(th)) {
                   STATE.windows[th].floatRect = { ...live };
                   STATE.windows[th].lastAppliedRect = th === outHash ? { ...live } : null;
                 }
@@ -6265,6 +6275,46 @@
       }
       if (!sourceRect) {
         sourceRect = ctx.bounds;
+      }
+      if (!STATE.fakeNotionWM) {
+        detachWindowEverywhere(h);
+        STATE.floating.add(h);
+        const ss = getScreenState(scr);
+        const vm = ss ? getFocusedVirtualMonitor(ss) : null;
+        const isSp = Boolean(ss && ss.scratchpad.visible && ss.scratchpad.focused);
+        const wsIndex = vm ? vm.wsIndex : ss ? ss.activeWsIndex : 0;
+        if (ss && STATE.windows[h]) {
+          STATE.windows[h].lastPlacement = {
+            screenId: ss.screenId,
+            isScratchpad: isSp,
+            wsIndex,
+            frameId: ""
+          };
+        }
+        const svf = scr.flippedVisibleFrame();
+        const defaultFloatRect2 = {
+          x: Math.round(svf.x + svf.width * 0.18),
+          y: Math.round(svf.y + svf.height * 0.15),
+          width: Math.round(svf.width * 0.64),
+          height: Math.round(svf.height * 0.68)
+        };
+        const existingFloat = STATE.windows[h]?.floatRect && STATE.windows[h].floatRect.width >= 100 && STATE.windows[h].floatRect.height >= 60 ? STATE.windows[h].floatRect : defaultFloatRect2;
+        const floatRect2 = resolveRuleFloatRectForHash(h, scr, existingFloat) || existingFloat;
+        if (STATE.windows[h]) {
+          STATE.windows[h].floatRect = floatRect2;
+          STATE.windows[h].pseudoFloatRect = null;
+          STATE.windows[h].returnPlacement = null;
+          STATE.windows[h].lastAppliedRect = { ...floatRect2 };
+        }
+        recordWindowFocus(h);
+        try {
+          win.setFrame(floatRect2);
+          win.raise();
+        } catch (e) {
+        }
+        applyLayout(scr, { forceResize: false, raiseActive: true, focusActive: true });
+        notifyToast(`Floating ${getWindowShortName(h).slice(0, 18)}`, 1.1);
+        return;
       }
       const floatW = Math.max(160, Math.round(sourceRect.width * 0.9));
       const floatH = Math.max(120, Math.round(sourceRect.height * 0.9));
@@ -8779,7 +8829,7 @@
         width: Math.round(scr.flippedVisibleFrame().width * 0.64),
         height: Math.round(scr.flippedVisibleFrame().height * 0.68)
       };
-      if (destWs) {
+      if (STATE.fakeNotionWM && destWs) {
         const floatFrames = ensureContainerFloatingFrames(destWs);
         const ff = createFloatingFrameNode(finalRect);
         floatFrames.push(ff);

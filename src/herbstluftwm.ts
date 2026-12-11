@@ -1622,7 +1622,7 @@ export function unminimizeWindowByHash(h: number): boolean {
     const targetContainer = entry.isScratchpad
       ? ss.scratchpad
       : ss.workspaces[entry.wsIndex] || ss.workspaces[ss.activeWsIndex];
-    if (targetContainer) {
+    if (STATE.fakeNotionWM && targetContainer) {
       const floatFrames = ensureContainerFloatingFrames(targetContainer);
       let ff = floatFrames.find((f) => f.id === entry.frameId) || null;
       if (!ff) {
