@@ -1183,7 +1183,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     name: 'float',
     defaultKeys: 'CTRL+META+F',
     fakeNotionKeys: 'ALTMETA+D, CTRL+META+F',
-    desc: 'Toggle client window between floating and tiled',
+    desc: 'Toggle client window floating ↔ tiled (detaches from floating group first)',
     resolve: () => () => toggleFloatFocusedWindow(),
   },
   {

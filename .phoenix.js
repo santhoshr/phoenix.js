@@ -6447,6 +6447,31 @@
     if (!scr) return;
     if (STATE.floating.has(h)) {
       const ctx = getActiveTreeContext(scr);
+      if (STATE.fakeNotionWM) {
+        const ffLoc = findWindowLocation(h);
+        if (ffLoc && ffLoc.type === "floating_frame" && ffLoc.frame.tabs.length > 1) {
+          const owner = ffLoc.isScratchpad ? ffLoc.screenState.scratchpad : ffLoc.workspace;
+          if (owner) {
+            let newRect = null;
+            try {
+              const live = win.frame();
+              if (live && live.width >= 100 && live.height >= 60) newRect = { ...live };
+            } catch (e) {
+            }
+            if (!newRect && ffLoc.frame.floatRect) newRect = { ...ffLoc.frame.floatRect };
+            if (!newRect) newRect = { ...ctx.bounds };
+            const ffList = ensureContainerFloatingFrames(owner);
+            const ff = createFloatingFrameNode(newRect);
+            ffList.push(ff);
+            attachWindowToFrame(win, ff);
+            owner.activeFloatingFrameId = ff.id;
+            recordWindowFocus(h);
+            applyLayout(scr, { forceResize: true, raiseActive: true, focusActive: true });
+            notifyToast(`Detached ${getWindowShortName(h).slice(0, 18)} → ${ff.id}`, 1.1);
+            return;
+          }
+        }
+      }
       const isFloatingCtx = ctx.isScratchpad ? Boolean(ctx.screenState.scratchpad.floating) : Boolean(ctx.workspace && ctx.workspace.floating);
       if (STATE.fakeNotionWM && isFloatingCtx) {
         notifyToast("No tiling frame (create one with ALTMETA+X / ALTMETA+B)", 1.3);
@@ -14382,7 +14407,7 @@
       name: "float",
       defaultKeys: "CTRL+META+F",
       fakeNotionKeys: "ALTMETA+D, CTRL+META+F",
-      desc: "Toggle client window between floating and tiled",
+      desc: "Toggle client window floating ↔ tiled (detaches from floating group first)",
       resolve: () => () => toggleFloatFocusedWindow()
     },
     {

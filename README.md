@@ -139,7 +139,7 @@ Default bindings in `herbstluftwm` mode. Press `META + /` for a live, searchable
 | `META + \`` / `ALTMETA + \`` | Cycle next / previous non-empty workspace and fullscreen Spaces |
 | `META + S` | Toggle Scratchpad overlay |
 | `ALTMETA + Space` | Move focused window to / from Scratchpad |
-| `CTRL + META + F` | Toggle focused window floating ↔ tiled |
+| `CTRL + META + F` (`ALTMETA + D` in fakeNotionWM) | Toggle focused window floating ↔ tiled (first detaches tab from its floating group) |
 | `ALTMETA + S` | Toggle active workspace or Scratchpad floating (`FLOAT-WS` / `FLOAT-SP`) |
 | `ALTMETA + M` / `CTRL + META + M` | LIFO Minimize focused window / Unminimize last window |
 | `META + T` / `ALTMETA + T` / `META + N` | Tag window / clear tags / attach tagged windows to active frame |
