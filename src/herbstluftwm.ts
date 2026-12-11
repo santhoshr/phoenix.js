@@ -1283,6 +1283,10 @@ export function hlwmTogglePseudotile(): void {
   if (!h) return;
 
   const loc = findWindowLocation(h);
+  if (!STATE.fakeNotionWM && (STATE.floating.has(h) || (loc && loc.type === 'floating_frame'))) {
+    notifyToast('Window is floating (tile it first to pseudotile)', 1.3);
+    return;
+  }
   if (loc && loc.type === 'floating_frame') {
     if (loc.isScratchpad) {
       loc.screenState.scratchpad.focused = true;
@@ -1413,6 +1417,10 @@ export function hlwmCycleFramePseudotile(): void {
   const frame = resolved ? resolved.frame : null;
   if (!frame || frame.tabs.length === 0) {
     notifyToast('Frame is empty', 1.1);
+    return;
+  }
+  if (!STATE.fakeNotionWM && resolved?.isFloating) {
+    notifyToast('Window is floating (tile it first to pseudotile)', 1.3);
     return;
   }
 

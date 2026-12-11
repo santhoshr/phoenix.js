@@ -1540,7 +1540,7 @@ export function toggleFloatFocusedWindow(): void {
       STATE.windows[h].pseudoFloatRect = null;
     }
     const ctx = getActiveTreeContext(scr);
-    const ret = STATE.windows[h]?.returnPlacement;
+    const ret = STATE.fakeNotionWM ? STATE.windows[h]?.returnPlacement : null;
     let returnFrame: FrameNode | null = null;
     if (
       ret &&
@@ -1624,8 +1624,8 @@ export function toggleFloatFocusedWindow(): void {
     recordWindowFocus(h);
     if (STATE.windows[h]) {
       STATE.windows[h].floatRect = floatRect;
-      STATE.windows[h].pseudoFloatRect = { ...floatRect };
-      STATE.windows[h].returnPlacement = returnPlacement;
+      STATE.windows[h].pseudoFloatRect = STATE.fakeNotionWM ? { ...floatRect } : null;
+      STATE.windows[h].returnPlacement = STATE.fakeNotionWM ? returnPlacement : null;
     }
     applyLayout(scr, { forceResize: true, raiseActive: true, focusActive: true });
     notifyToast(`Floating ${getWindowShortName(h).slice(0, 18)} (${ff.id})`, 1.1);

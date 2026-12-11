@@ -1414,6 +1414,7 @@
     }
   }
   function ensureFloatingClientPseudotileDefault(win, h, frame, initRect) {
+    if (!STATE.fakeNotionWM) return;
     STATE.pseudotiled.add(h);
     const meta = STATE.windows[h];
     if (!meta) return;
@@ -3724,6 +3725,10 @@
     const h = registerWindow(win);
     if (!h) return;
     const loc = findWindowLocation(h);
+    if (!STATE.fakeNotionWM && (STATE.floating.has(h) || loc && loc.type === "floating_frame")) {
+      notifyToast("Window is floating (tile it first to pseudotile)", 1.3);
+      return;
+    }
     if (loc && loc.type === "floating_frame") {
       if (loc.isScratchpad) {
         loc.screenState.scratchpad.focused = true;
@@ -3835,6 +3840,10 @@
     const frame = resolved ? resolved.frame : null;
     if (!frame || frame.tabs.length === 0) {
       notifyToast("Frame is empty", 1.1);
+      return;
+    }
+    if (!STATE.fakeNotionWM && resolved?.isFloating) {
+      notifyToast("Window is floating (tile it first to pseudotile)", 1.3);
       return;
     }
     const isFloatingFrame = Boolean(frame.isFloating);
@@ -6209,7 +6218,7 @@
         STATE.windows[h].pseudoFloatRect = null;
       }
       const ctx = getActiveTreeContext(scr);
-      const ret = STATE.windows[h]?.returnPlacement;
+      const ret = STATE.fakeNotionWM ? STATE.windows[h]?.returnPlacement : null;
       let returnFrame = null;
       if (ret && ret.frameId && (!ret.screenId || ret.screenId === ctx.screenState.screenId) && (ctx.isScratchpad ? ret.isScratchpad : !ret.isScratchpad && Boolean(ctx.workspace && ret.wsIndex === ctx.workspace.index))) {
         returnFrame = findFrameById(ctx.root, ret.frameId);
@@ -6279,8 +6288,8 @@
       recordWindowFocus(h);
       if (STATE.windows[h]) {
         STATE.windows[h].floatRect = floatRect;
-        STATE.windows[h].pseudoFloatRect = { ...floatRect };
-        STATE.windows[h].returnPlacement = returnPlacement;
+        STATE.windows[h].pseudoFloatRect = STATE.fakeNotionWM ? { ...floatRect } : null;
+        STATE.windows[h].returnPlacement = STATE.fakeNotionWM ? returnPlacement : null;
       }
       applyLayout(scr, { forceResize: true, raiseActive: true, focusActive: true });
       notifyToast(`Floating ${getWindowShortName(h).slice(0, 18)} (${ff.id})`, 1.1);

@@ -616,6 +616,7 @@ export function ensureFloatingClientPseudotileDefault(
   frame: FrameNode,
   initRect?: Rectangle | null
 ): void {
+  if (!STATE.fakeNotionWM) return;
   STATE.pseudotiled.add(h);
   const meta = STATE.windows[h];
   if (!meta) return;
