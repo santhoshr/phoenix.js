@@ -84,6 +84,8 @@ export const STATE: WMState = {
   masterKeys: [],
   hudVisible: true,
   desktopBg: isLinux(),
+  headerType: isLinux() ? 'top_bar' : 'hud_bar',
+  headerTypeExplicit: false,
   savedPhysicalPads: {},
   hudModal: null,
   hudShown: false,
@@ -380,6 +382,56 @@ export function getVisibleWorkspaceIndices(screenState: ScreenState): Set<number
     if (isVirtualMonitorActiveForCurrentWs(vm, screenState)) set.add(vm.wsIndex);
   }
   return set;
+}
+
+/**
+ * True whenever Scratchpad or any floating window / floating frame (overlay header)
+ * is visible on this screen, in which case tiling headers are hidden cleanly.
+ */
+export function hasVisibleOverlayHeaderForScreen(
+  screenState: ScreenState | null | undefined,
+  visibleWsIndices?: Set<number>
+): boolean {
+  if (!screenState) return false;
+  if (screenState.scratchpad.visible) return true;
+
+  const visWs = visibleWsIndices || getVisibleWorkspaceIndices(screenState);
+  const groupedHashes = new Set<number>();
+
+  const hasNonEmptyFloat = (ws: WorkspaceState | undefined): boolean => {
+    if (!ws) return false;
+    for (const ff of getContainerFloatingFrames(ws)) {
+      for (const h of ff.tabs) groupedHashes.add(h);
+      if (ff.tabs.length > 0) return true;
+    }
+    return false;
+  };
+
+  if (hasNonEmptyFloat(screenState.workspaces[screenState.activeWsIndex])) return true;
+  for (const wsIdx of visWs) {
+    if (wsIdx === screenState.activeWsIndex) continue;
+    if (hasNonEmptyFloat(screenState.workspaces[wsIdx])) return true;
+  }
+
+  if (STATE.floating.size > 0) {
+    for (const h of STATE.floating) {
+      if (groupedHashes.has(h)) continue;
+      const meta = STATE.windows[h];
+      if (!meta || !meta.win) continue;
+      const lp = meta.lastPlacement;
+      if (lp && lp.screenId && lp.screenId !== screenState.screenId) continue;
+      const isPinned = STATE.pinnedWindows.has(h);
+      const isVis = isPinned
+        ? true
+        : lp
+        ? lp.isScratchpad
+          ? screenState.scratchpad.visible
+          : visWs.has(lp.wsIndex)
+        : true;
+      if (isVis) return true;
+    }
+  }
+  return false;
 }
 
 export function ensureContainerFloatingFrames(

@@ -3,6 +3,7 @@ export type FrameLayoutAlgorithm = 'max' | 'vertical' | 'horizontal' | 'grid';
 export type CardinalDirection = 'left' | 'right' | 'up' | 'down';
 export type HudCorner = 'top-right' | 'bottom-right' | 'top-left' | 'bottom-left';
 export type HideStrategy = 'park' | 'minimize';
+export type HeaderType = 'top_bar' | 'hud_bar';
 
 export interface FrameNode {
   id: string;
@@ -506,6 +507,8 @@ export interface WMState {
   masterKeys: Key[];
   hudVisible: boolean;
   desktopBg: boolean;
+  headerType: HeaderType;
+  headerTypeExplicit: boolean;
   savedPhysicalPads: Record<string, MonitorPadding>;
   hudModal: Modal | null;
   hudShown: boolean;

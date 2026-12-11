@@ -1778,6 +1778,9 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
       if (a !== 'toggle' && a !== 'on' && a !== 'off' && a !== '') return null;
       return () => {
         STATE.desktopBg = a === 'on' ? true : a === 'off' ? false : !STATE.desktopBg;
+        if (!STATE.headerTypeExplicit) {
+          STATE.headerType = STATE.desktopBg ? 'top_bar' : 'hud_bar';
+        }
         if (STATE.fakeNotionWM) {
           CONFIG.SHOW_FRAME_TAB_BARS = !STATE.desktopBg;
         }
@@ -1790,7 +1793,43 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
           renderPersistentHUD(scr);
           renderFrameTabBars(scr);
         }
-        notifyToast(`Desktop BG: ${STATE.desktopBg ? 'ON' : 'OFF'}`, 1.0);
+        notifyToast(`Desktop BG: ${STATE.desktopBg ? 'ON' : 'OFF'} (header: ${STATE.headerType})`, 1.1);
+      };
+    },
+  },
+  {
+    name: 'header_type',
+    options: '<top_bar|hud_bar|toggle|auto>',
+    defaultKeys: 'none',
+    desc: 'Tab header placement when desktop_bg is visible (top_bar default vs hud_bar)',
+    resolve: (arg) => {
+      const a = (arg || 'toggle').trim().toLowerCase();
+      if (a !== 'top_bar' && a !== 'hud_bar' && a !== 'toggle' && a !== 'auto' && a !== '') return null;
+      return () => {
+        if (a === 'auto') {
+          STATE.headerTypeExplicit = false;
+          STATE.headerType = STATE.desktopBg ? 'top_bar' : 'hud_bar';
+        } else if (a === 'top_bar' || a === 'hud_bar') {
+          STATE.headerTypeExplicit = true;
+          STATE.headerType = a;
+        } else {
+          STATE.headerTypeExplicit = true;
+          STATE.headerType = STATE.headerType === 'top_bar' ? 'hud_bar' : 'top_bar';
+        }
+        saveUserPrefs();
+        const scr = currentScreen();
+        if (scr) {
+          applyLayout(scr, { forceResize: false, raiseAll: false, raiseActive: false, focusActive: false });
+          renderPersistentHUD(scr);
+          renderFrameTabBars(scr);
+        } else {
+          renderPersistentHUD();
+          renderFrameTabBars();
+        }
+        notifyToast(
+          `Header type: ${STATE.headerType}${STATE.headerTypeExplicit ? '' : ' (auto)'}`,
+          1.1
+        );
       };
     },
   },

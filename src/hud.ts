@@ -15,7 +15,250 @@ import {
 } from './state';
 import { computeFrameRects, findFrameById, getEffectiveFrameRect, getLeafFrames } from './tree';
 import { formatFixedWidthTabs, getWindowShortName } from './windows';
-import type { FrameNode, LayoutNode } from './types/wm';
+import type { FrameNode, LayoutNode, ScreenState } from './types/wm';
+
+interface LiveHeaderTabsPayload {
+  label: string;
+  active: boolean;
+  activeTab: number;
+  tabs: string[];
+  taggedTabs: boolean[];
+  urgentTabs: boolean[];
+  pseudoTabs: boolean[];
+}
+
+function buildFrameHeaderTabsPayload(
+  f: FrameNode,
+  label: string,
+  active: boolean
+): LiveHeaderTabsPayload {
+  const safeActive = f.tabs.length > 0 ? Math.max(0, Math.min(f.activeTab, f.tabs.length - 1)) : 0;
+  return {
+    label,
+    active,
+    activeTab: safeActive,
+    tabs: f.tabs.map((h) => getWindowShortName(h) || 'Window'),
+    taggedTabs: f.tabs.map((h) => STATE.tagged.has(h)),
+    urgentTabs: f.tabs.map((h) => STATE.urgent.has(h)),
+    pseudoTabs: f.tabs.map((h) => STATE.pseudotiled.has(h)),
+  };
+}
+
+function getVisibleFloatingOverlayInfo(
+  ss: ScreenState,
+  visibleWsIndices: Set<number>
+): { hasVisibleOverlayHeader: boolean; headerTabs: LiveHeaderTabsPayload | null } {
+  const sp = ss.scratchpad;
+  const physWs = ss.workspaces[ss.activeWsIndex];
+  const focusedVm = getFocusedVirtualMonitor(ss);
+  const spFocused = Boolean(sp.visible && sp.focused);
+
+  let focusedHash: number | null = null;
+  try {
+    const fw = Window.focused();
+    if (fw) focusedHash = Number(fw.hash()) || null;
+  } catch (e) {}
+
+  const groupedHashes = new Set<number>();
+  const visibleFloatingFrames: Array<{
+    ff: FrameNode;
+    isContainerFocused: boolean;
+    activeFloatId: string | null | undefined;
+    isScratchpad: boolean;
+  }> = [];
+
+  const collectContainerFloats = (
+    c: { floatingFrames?: FrameNode[]; activeFloatingFrameId?: string | null } | undefined,
+    isContainerFocused: boolean,
+    isScratchpad: boolean
+  ) => {
+    if (!c) return;
+    for (const ff of getContainerFloatingFrames(c)) {
+      for (const h of ff.tabs) groupedHashes.add(h);
+      if (ff.tabs.length > 0) {
+        visibleFloatingFrames.push({
+          ff,
+          isContainerFocused,
+          activeFloatId: c.activeFloatingFrameId,
+          isScratchpad,
+        });
+      }
+    }
+  };
+
+  if (physWs) {
+    collectContainerFloats(physWs, !focusedVm && !spFocused, false);
+  }
+  for (const vm of ss.virtualMonitors) {
+    if (!isVirtualMonitorActiveForCurrentWs(vm, ss)) continue;
+    const vmWs = ss.workspaces[vm.wsIndex];
+    if (vmWs) {
+      collectContainerFloats(vmWs, Boolean(focusedVm && focusedVm.id === vm.id && !spFocused), false);
+    }
+  }
+  if (sp.visible) {
+    collectContainerFloats(sp, spFocused, true);
+  }
+
+  // Visible ungrouped STATE.floating windows on this screen
+  const visibleUngroupedFloats: Array<{ hash: number; isScratchpad: boolean; rank: number }> = [];
+  for (const h of STATE.floating) {
+    if (groupedHashes.has(h)) continue;
+    const meta = STATE.windows[h];
+    if (!meta || !meta.win) continue;
+    const lp = meta.lastPlacement;
+    if (lp && lp.screenId && lp.screenId !== ss.screenId) continue;
+    const isPinned = STATE.pinnedWindows.has(h);
+    const isVis = isPinned
+      ? true
+      : lp
+      ? lp.isScratchpad
+        ? sp.visible
+        : lp.wsIndex === ss.activeWsIndex || visibleWsIndices.has(lp.wsIndex)
+      : true;
+    if (!isVis || STATE.parked.has(h)) continue;
+    const rank = STATE.focusHistory.indexOf(h);
+    visibleUngroupedFloats.push({
+      hash: h,
+      isScratchpad: Boolean(lp && lp.isScratchpad),
+      rank: rank === -1 ? 999999 : rank,
+    });
+  }
+  visibleUngroupedFloats.sort((a, b) => a.rank - b.rank);
+
+  const hasVisibleOverlayHeader =
+    Boolean(sp.visible) || visibleFloatingFrames.length > 0 || visibleUngroupedFloats.length > 0;
+
+  if (!hasVisibleOverlayHeader) {
+    return { hasVisibleOverlayHeader: false, headerTabs: null };
+  }
+
+  const formatFfLabel = (ff: FrameNode): string => {
+    const ah = ff.tabs[Math.min(ff.activeTab, Math.max(0, ff.tabs.length - 1))];
+    const pseudoBadge = ah && STATE.pseudotiled.has(ah) ? '◰' : '';
+    return `⧉${ff.id}${pseudoBadge}`;
+  };
+
+  // 1. Currently OS-focused overlay client wins
+  if (focusedHash !== null) {
+    for (const item of visibleFloatingFrames) {
+      if (item.ff.tabs.includes(focusedHash)) {
+        return {
+          hasVisibleOverlayHeader: true,
+          headerTabs: buildFrameHeaderTabsPayload(item.ff, formatFfLabel(item.ff), true),
+        };
+      }
+    }
+    if (sp.visible && !sp.floating) {
+      for (const sf of getLeafFrames(sp.root)) {
+        if (sf.tabs.includes(focusedHash)) {
+          return {
+            hasVisibleOverlayHeader: true,
+            headerTabs: buildFrameHeaderTabsPayload(sf, sf.id, true),
+          };
+        }
+      }
+    }
+    const focusedUngrouped = visibleUngroupedFloats.find((u) => u.hash === focusedHash);
+    if (focusedUngrouped) {
+      const h = focusedUngrouped.hash;
+      return {
+        hasVisibleOverlayHeader: true,
+        headerTabs: {
+          label: focusedUngrouped.isScratchpad ? 'SP☁' : '⧉Float',
+          active: true,
+          activeTab: 0,
+          tabs: [getWindowShortName(h) || 'Window'],
+          taggedTabs: [STATE.tagged.has(h)],
+          urgentTabs: [STATE.urgent.has(h)],
+          pseudoTabs: [STATE.pseudotiled.has(h)],
+        },
+      };
+    }
+  }
+
+  // 2. Active/visible Scratchpad frame
+  if (sp.visible) {
+    if (sp.activeFloatingFrameId) {
+      const spFf = visibleFloatingFrames.find((x) => x.isScratchpad && x.ff.id === sp.activeFloatingFrameId);
+      if (spFf) {
+        return {
+          hasVisibleOverlayHeader: true,
+          headerTabs: buildFrameHeaderTabsPayload(spFf.ff, formatFfLabel(spFf.ff), spFocused),
+        };
+      }
+    }
+    if (!sp.floating) {
+      const spFrame = findFrameById(sp.root, sp.activeFrameId) || getLeafFrames(sp.root)[0];
+      if (spFrame) {
+        const spHasNonEmptyFloat = visibleFloatingFrames.some((x) => x.isScratchpad);
+        if (spFrame.tabs.length > 0 || !spHasNonEmptyFloat) {
+          return {
+            hasVisibleOverlayHeader: true,
+            headerTabs: buildFrameHeaderTabsPayload(
+              spFrame,
+              sp.zoomed ? `⤢ ${spFrame.id}` : spFrame.id,
+              spFocused && !sp.activeFloatingFrameId
+            ),
+          };
+        }
+      }
+    }
+    const firstSpFf = visibleFloatingFrames.find((x) => x.isScratchpad);
+    if (firstSpFf) {
+      return {
+        hasVisibleOverlayHeader: true,
+        headerTabs: buildFrameHeaderTabsPayload(firstSpFf.ff, formatFfLabel(firstSpFf.ff), spFocused),
+      };
+    }
+  }
+
+  // 3. Most recently focused / active floating frame (FF#)
+  if (visibleFloatingFrames.length > 0) {
+    let best = visibleFloatingFrames[0];
+    let bestScore = Infinity;
+    for (const item of visibleFloatingFrames) {
+      const isActiveInContainer =
+        item.isContainerFocused && item.activeFloatId === item.ff.id && !STATE.armedEmptyFrame;
+      const ah = item.ff.tabs[Math.min(item.ff.activeTab, item.ff.tabs.length - 1)];
+      const r = ah ? STATE.focusHistory.indexOf(ah) : -1;
+      const score = isActiveInContainer ? -1 : r === -1 ? 999999 : r;
+      if (score < bestScore) {
+        bestScore = score;
+        best = item;
+      }
+    }
+    const isFocusedFf =
+      best.isContainerFocused &&
+      best.activeFloatId === best.ff.id &&
+      !STATE.armedEmptyFrame &&
+      (focusedHash === null || best.ff.tabs.includes(focusedHash));
+    return {
+      hasVisibleOverlayHeader: true,
+      headerTabs: buildFrameHeaderTabsPayload(best.ff, formatFfLabel(best.ff), isFocusedFf),
+    };
+  }
+
+  // 4. Ungrouped visible floating window (STATE.floating)
+  if (visibleUngroupedFloats.length > 0) {
+    const u = visibleUngroupedFloats[0];
+    const h = u.hash;
+    return {
+      hasVisibleOverlayHeader: true,
+      headerTabs: {
+        label: u.isScratchpad ? 'SP☁' : '⧉Float',
+        active: focusedHash === h,
+        activeTab: 0,
+        tabs: [getWindowShortName(h) || 'Window'],
+        taggedTabs: [STATE.tagged.has(h)],
+        urgentTabs: [STATE.urgent.has(h)],
+        pseudoTabs: [STATE.pseudotiled.has(h)],
+      },
+    };
+  }
+
+  return { hasVisibleOverlayHeader: true, headerTabs: null };
+}
 
 export function formatTreeDiagram(
   node: LayoutNode | null | undefined,
@@ -452,10 +695,15 @@ function publishLiveHudSnapshot(scr: Screen, ss: ReturnType<typeof getScreenStat
     if (STATE.lastNavLabel) statusParts.push(STATE.lastNavLabel);
     if (STATE.lastActionLabel) statusParts.push(STATE.lastActionLabel);
 
+    const overlayState = getVisibleFloatingOverlayInfo(ss, visibleWsIndices);
+
     const payload = {
       screen: scr.identifier(),
       mode: isNotion ? 'notion' : 'hlwm',
       tabBarHeight: isNotion ? NOTION_TAB_STRIP_HEIGHT : 0,
+      headerType: STATE.headerType,
+      hideTilingHeaders: overlayState.hasVisibleOverlayHeader,
+      headerTabs: STATE.headerType === 'top_bar' ? overlayState.headerTabs : null,
       activeWsIndex: ss.activeWsIndex,
       activeWsName: ws.name,
       activeTitle,
@@ -710,6 +958,21 @@ export function renderFrameTabBars(screen?: Screen): void {
   const spFocused = Boolean(sp.visible && sp.focused);
   const physWs = ss.workspaces[ss.activeWsIndex];
 
+  // When live desktop_bg is visible and headerType is 'top_bar', momentary overlay
+  // tab buttons render in top_bar instead of floating Phoenix Modal headers.
+  if (STATE.desktopBg && STATE.headerType === 'top_bar') {
+    hideAllPooledFrameBars(0);
+    return;
+  }
+
+  const visibleWsIndices = new Set<number>();
+  for (const vm of ss.virtualMonitors) {
+    if (isVirtualMonitorActiveForCurrentWs(vm, ss)) {
+      visibleWsIndices.add(vm.wsIndex);
+    }
+  }
+  const overlayState = getVisibleFloatingOverlayInfo(ss, visibleWsIndices);
+
   const hasMultiTabFloat =
     getContainerFloatingFrames(physWs).some((f) => f.tabs.length > 1) ||
     ss.virtualMonitors.some(
@@ -719,7 +982,9 @@ export function renderFrameTabBars(screen?: Screen): void {
     ) ||
     (sp.visible && getContainerFloatingFrames(sp).some((f) => f.tabs.length > 1));
 
-  const floatOrScratchOnly = !CONFIG.SHOW_FRAME_TAB_BARS && (STATE.fakeNotionWM || hasMultiTabFloat);
+  const hudBarExplicitOverlay = STATE.desktopBg && STATE.headerType === 'hud_bar' && overlayState.hasVisibleOverlayHeader;
+  const floatOrScratchOnly =
+    !CONFIG.SHOW_FRAME_TAB_BARS && (STATE.fakeNotionWM || hasMultiTabFloat || hudBarExplicitOverlay);
   if (!CONFIG.SHOW_FRAME_TAB_BARS && !floatOrScratchOnly) {
     hideAllPooledFrameBars(0);
     return;
@@ -768,8 +1033,14 @@ export function renderFrameTabBars(screen?: Screen): void {
     const barTop = aboveRect
       ? Math.max(svf.y, Math.round(rect.y - bf.height - 2))
       : Math.round(rect.y + 2);
+    const rawX = STATE.desktopBg
+      ? Math.round(rect.x + (rect.width - bf.width) / 2)
+      : Math.round(rect.x + 4);
+    const barX = STATE.desktopBg
+      ? Math.max(Math.round(svf.x + 2), Math.min(Math.round(svf.x + svf.width - bf.width - 2), rawX))
+      : rawX;
     const barRect: Rectangle = {
-      x: Math.round(rect.x + 4),
+      x: barX,
       y: barTop,
       width: bf.width,
       height: bf.height,
@@ -968,8 +1239,8 @@ export function renderFrameTabBars(screen?: Screen): void {
     renderFloatingGroupBars(spFloatingFrames, sp.activeFloatingFrameId, spBounds, spFocused);
   }
 
-  // 1. Physical monitor (skip tiled bars if in workspace floating mode or floatOrScratchOnly mode)
-  if (!floatOrScratchOnly) {
+  // 1. Physical monitor (skip tiled bars when in floating ws, floatOrScratchOnly, or any overlay header is visible)
+  if (!floatOrScratchOnly && !overlayState.hasVisibleOverlayHeader) {
     if (physWs && !physWs.floating) {
       renderTreeBars(
         physWs.root,

@@ -45,11 +45,25 @@ public sealed class LiveHudWorkspace
     [JsonPropertyName("urgent")] public bool Urgent { get; set; }
 }
 
+public sealed class LiveHudHeaderTabs
+{
+    [JsonPropertyName("label")] public string Label { get; set; } = string.Empty;
+    [JsonPropertyName("active")] public bool Active { get; set; }
+    [JsonPropertyName("activeTab")] public int ActiveTab { get; set; }
+    [JsonPropertyName("tabs")] public List<string>? Tabs { get; set; }
+    [JsonPropertyName("taggedTabs")] public List<bool>? TaggedTabs { get; set; }
+    [JsonPropertyName("urgentTabs")] public List<bool>? UrgentTabs { get; set; }
+    [JsonPropertyName("pseudoTabs")] public List<bool>? PseudoTabs { get; set; }
+}
+
 public sealed class LiveHudSnapshot
 {
     [JsonPropertyName("screen")] public string Screen { get; set; } = string.Empty;
     [JsonPropertyName("mode")] public string Mode { get; set; } = string.Empty;
     [JsonPropertyName("tabBarHeight")] public double TabBarHeight { get; set; }
+    [JsonPropertyName("headerType")] public string HeaderType { get; set; } = string.Empty;
+    [JsonPropertyName("hideTilingHeaders")] public bool HideTilingHeaders { get; set; }
+    [JsonPropertyName("headerTabs")] public LiveHudHeaderTabs? HeaderTabs { get; set; }
     [JsonPropertyName("activeWsIndex")] public int ActiveWsIndex { get; set; }
     [JsonPropertyName("activeWsName")] public string ActiveWsName { get; set; } = string.Empty;
     [JsonPropertyName("activeTitle")] public string ActiveTitle { get; set; } = string.Empty;
@@ -76,20 +90,21 @@ public sealed class LiveHudSnapshot
     public string ComputeFramesRenderKey()
     {
         bool notion = IsNotionMode;
+        int hideHdr = HideTilingHeaders ? 1 : 0;
         var sb = new StringBuilder(160);
         if (notion)
         {
-            sb.Append(CultureInfo.InvariantCulture, $"m:notion|tbh:{EffectiveTabBarHeight:F0}|g:{Gap:F1}|");
+            sb.Append(CultureInfo.InvariantCulture, $"m:notion|tbh:{EffectiveTabBarHeight:F0}|ht:{hideHdr}|g:{Gap:F1}|");
         }
         else
         {
-            sb.Append(CultureInfo.InvariantCulture, $"g:{Gap:F1}|");
+            sb.Append(CultureInfo.InvariantCulture, $"ht:{hideHdr}|g:{Gap:F1}|");
         }
         foreach (var f in Frames)
         {
             sb.Append(CultureInfo.InvariantCulture,
                 $"{f.Id}:{f.X:F4},{f.Y:F4},{f.W:F4},{f.H:F4},{(f.Active ? 1 : 0)},{f.Count},{(f.Urgent ? 1 : 0)};");
-            if (notion)
+            if (notion && !HideTilingHeaders)
             {
                 sb.Append(CultureInfo.InvariantCulture, $"at:{f.ActiveTab}|tabs:");
                 if (f.Tabs is not null)
@@ -126,21 +141,60 @@ public sealed class LiveHudSnapshot
     /// Key capturing ONLY top-bar content (tags + active title + flags + minute bucket).
     /// Drives 18px TopBarForm invalidation.
     /// </summary>
+    public string AppendHeaderTabsKey(StringBuilder sb)
+    {
+        if (string.Equals(HeaderType, "hud_bar", StringComparison.OrdinalIgnoreCase) || HeaderTabs is not { } ht)
+        {
+            return string.Empty;
+        }
+        sb.Append(CultureInfo.InvariantCulture, $"ht:{ht.Label}:{(ht.Active ? 1 : 0)}:{ht.ActiveTab}:");
+        if (ht.Tabs is not null)
+        {
+            for (int i = 0; i < ht.Tabs.Count; i++)
+            {
+                if (i > 0) sb.Append('\u001f');
+                sb.Append(ht.Tabs[i]);
+            }
+        }
+        sb.Append(':');
+        if (ht.TaggedTabs is not null) foreach (bool v in ht.TaggedTabs) sb.Append(v ? '1' : '0');
+        sb.Append(':');
+        if (ht.UrgentTabs is not null) foreach (bool v in ht.UrgentTabs) sb.Append(v ? '1' : '0');
+        sb.Append(':');
+        if (ht.PseudoTabs is not null) foreach (bool v in ht.PseudoTabs) sb.Append(v ? '1' : '0');
+        return sb.ToString();
+    }
+
     public string ComputeBarRenderKey(long minuteBucket)
     {
-        var sb = new StringBuilder(128);
+        var sb = new StringBuilder(192);
         if (IsNotionMode)
         {
             sb.Append("mode:notion|");
         }
+        string hType = string.IsNullOrEmpty(HeaderType) ? "top_bar" : HeaderType;
         sb.Append(CultureInfo.InvariantCulture,
-            $"m:{minuteBucket}|t:{EffectiveTitle}|f:{(Floating ? 1 : 0)}|p:{(Paused ? 1 : 0)}|");
+            $"htype:{hType}|m:{minuteBucket}|t:{EffectiveTitle}|f:{(Floating ? 1 : 0)}|p:{(Paused ? 1 : 0)}|");
+        if (!IsNotionMode)
+        {
+            AppendHeaderTabsKey(sb);
+            sb.Append('|');
+        }
         foreach (var w in Workspaces)
         {
             sb.Append(CultureInfo.InvariantCulture,
                 $"{w.Index}:{(w.Active ? 1 : 0)}:{(w.Visible ? 1 : 0)}:{(w.Urgent ? 1 : 0)}:{w.Count};");
         }
         return sb.ToString();
+    }
+
+    public string ComputeHeaderBarRenderKey()
+    {
+        if (!IsNotionMode || string.Equals(HeaderType, "hud_bar", StringComparison.OrdinalIgnoreCase) || HeaderTabs is null)
+        {
+            return string.Empty;
+        }
+        return AppendHeaderTabsKey(new StringBuilder(128));
     }
 }
 
@@ -159,8 +213,10 @@ public sealed class DesktopBgService : IDisposable
     {
         public DesktopBgForm Bg { get; } = new();
         public TopBarForm Bar { get; } = new();
+        public TopBarForm HeaderBar { get; } = new() { HeaderOnly = true };
         public string LastFramesKey { get; set; } = string.Empty;
         public string LastBarKey { get; set; } = string.Empty;
+        public string LastHeaderBarKey { get; set; } = string.Empty;
         public Rectangle LastWorkArea { get; set; }
         public uint LastDpi { get; set; }
         public bool HiddenByFullscreen { get; set; }
@@ -170,8 +226,10 @@ public sealed class DesktopBgService : IDisposable
         {
             if (Bg.Visible) Bg.Hide();
             if (Bar.Visible) Bar.Hide();
+            if (HeaderBar.Visible) HeaderBar.Hide();
             LastFramesKey = string.Empty;
             LastBarKey = string.Empty;
+            LastHeaderBarKey = string.Empty;
             HiddenByFullscreen = false;
         }
 
@@ -179,6 +237,7 @@ public sealed class DesktopBgService : IDisposable
         {
             Bg.Dispose();
             Bar.Dispose();
+            HeaderBar.Dispose();
         }
     }
 
@@ -268,6 +327,19 @@ public sealed class DesktopBgService : IDisposable
             surf.Bar.UpdateSnapshot(snap, target.WorkArea, target.Dpi, hiddenByFullscreen: isFullscreen);
         }
 
+        string headerKey = snap.ComputeHeaderBarRenderKey();
+        bool showHeaderBar = !isFullscreen && headerKey.Length > 0;
+        if (!showHeaderBar)
+        {
+            surf.LastHeaderBarKey = string.Empty;
+            surf.HeaderBar.HideIfVisible();
+        }
+        else if (!surf.HeaderBar.Visible || fullscreenChanged || geometryChanged || !string.Equals(headerKey, surf.LastHeaderBarKey, StringComparison.Ordinal))
+        {
+            surf.LastHeaderBarKey = headerKey;
+            surf.HeaderBar.UpdateSnapshot(snap, target.WorkArea, target.Dpi, hiddenByFullscreen: false);
+        }
+
         if (framesChanged || barChanged)
         {
             DiagnosticLog?.Invoke(
@@ -300,6 +372,14 @@ public sealed class DesktopBgService : IDisposable
             surf.HiddenByFullscreen = isFs;
             surf.Bg.UpdateSnapshot(surf.LastSnapshot, disp.WorkArea, forceRepaint: true);
             surf.Bar.UpdateSnapshot(surf.LastSnapshot, disp.WorkArea, disp.Dpi, hiddenByFullscreen: isFs, forceRepaint: true);
+            if (!isFs && surf.LastSnapshot.ComputeHeaderBarRenderKey().Length > 0)
+            {
+                surf.HeaderBar.UpdateSnapshot(surf.LastSnapshot, disp.WorkArea, disp.Dpi, hiddenByFullscreen: false, forceRepaint: true);
+            }
+            else
+            {
+                surf.HeaderBar.HideIfVisible();
+            }
         }
     }
 
@@ -323,11 +403,18 @@ public sealed class DesktopBgService : IDisposable
             if (isFs)
             {
                 surf.Bar.HideIfVisible();
+                surf.HeaderBar.HideIfVisible();
             }
             else
             {
                 surf.LastBarKey = surf.LastSnapshot.ComputeBarRenderKey(minute);
                 surf.Bar.UpdateSnapshot(surf.LastSnapshot, disp.WorkArea, disp.Dpi, hiddenByFullscreen: false, forceRepaint: true);
+                string hk = surf.LastSnapshot.ComputeHeaderBarRenderKey();
+                if (hk.Length > 0)
+                {
+                    surf.LastHeaderBarKey = hk;
+                    surf.HeaderBar.UpdateSnapshot(surf.LastSnapshot, disp.WorkArea, disp.Dpi, hiddenByFullscreen: false, forceRepaint: true);
+                }
             }
         }
     }
@@ -346,6 +433,10 @@ public sealed class DesktopBgService : IDisposable
             if (!surf.HiddenByFullscreen)
             {
                 surf.Bar.ReassertVisible();
+                if (surf.LastHeaderBarKey.Length > 0)
+                {
+                    surf.HeaderBar.ReassertVisible();
+                }
             }
         }
     }

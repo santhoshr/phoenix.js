@@ -54,6 +54,24 @@ pub struct LiveHudWorkspace {
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct LiveHudHeaderTabs {
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub active: bool,
+    #[serde(rename = "activeTab", default)]
+    pub active_tab: usize,
+    #[serde(default)]
+    pub tabs: Vec<String>,
+    #[serde(rename = "taggedTabs", default)]
+    pub tagged_tabs: Vec<bool>,
+    #[serde(rename = "urgentTabs", default)]
+    pub urgent_tabs: Vec<bool>,
+    #[serde(rename = "pseudoTabs", default)]
+    pub pseudo_tabs: Vec<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct LiveHudSnapshot {
     #[serde(default)]
     pub screen: String,
@@ -61,6 +79,12 @@ pub struct LiveHudSnapshot {
     pub mode: String,
     #[serde(rename = "tabBarHeight", default)]
     pub tab_bar_height: f64,
+    #[serde(rename = "headerType", default)]
+    pub header_type: String,
+    #[serde(rename = "hideTilingHeaders", default)]
+    pub hide_tiling_headers: bool,
+    #[serde(rename = "headerTabs", default)]
+    pub header_tabs: Option<LiveHudHeaderTabs>,
     #[serde(default)]
     pub active_title: String,
     #[serde(rename = "activeTitle", default)]
@@ -103,14 +127,16 @@ impl LiveHudSnapshot {
     /// Key capturing ONLY frame layout + gap + active frame (plus tabs in Notion mode).
     pub fn frames_render_key(&self) -> String {
         let notion = self.is_notion();
+        let hide_hdr = u8::from(self.hide_tiling_headers);
         let mut s = if notion {
             format!(
-                "m:notion|tbh:{:.0}|g:{:.1}|",
+                "m:notion|tbh:{:.0}|ht:{}|g:{:.1}|",
                 self.effective_tab_bar_height(),
+                hide_hdr,
                 self.gap
             )
         } else {
-            format!("g:{:.1}|", self.gap)
+            format!("ht:{}|g:{:.1}|", hide_hdr, self.gap)
         };
         for f in &self.frames {
             s.push_str(&format!(
@@ -124,7 +150,7 @@ impl LiveHudSnapshot {
                 f.count,
                 u8::from(f.urgent)
             ));
-            if notion {
+            if notion && !self.hide_tiling_headers {
                 s.push_str(&format!("at:{}|tabs:", f.active_tab));
                 for (idx, t) in f.tabs.iter().enumerate() {
                     if idx > 0 {
@@ -146,16 +172,58 @@ impl LiveHudSnapshot {
         s
     }
 
-    /// Key capturing ONLY top-bar content (tags + title + flags).
+    pub fn header_tabs_key(&self) -> String {
+        if self.header_type.eq_ignore_ascii_case("hud_bar") {
+            return String::new();
+        }
+        let Some(ref ht) = self.header_tabs else {
+            return String::new();
+        };
+        let mut s = format!("ht:{}:{}:{}:", ht.label, u8::from(ht.active), ht.active_tab);
+        for (idx, t) in ht.tabs.iter().enumerate() {
+            if idx > 0 {
+                s.push('\x1f');
+            }
+            s.push_str(t);
+        }
+        s.push(':');
+        for &v in &ht.tagged_tabs {
+            s.push(if v { '1' } else { '0' });
+        }
+        s.push(':');
+        for &v in &ht.urgent_tabs {
+            s.push(if v { '1' } else { '0' });
+        }
+        s.push(':');
+        for &v in &ht.pseudo_tabs {
+            s.push(if v { '1' } else { '0' });
+        }
+        s
+    }
+
+    /// Key capturing ONLY main status/top-bar content (Notion bottom bar excludes headerTabs; hlwm top bar includes headerTabs).
     pub fn bar_render_key(&self) -> String {
         let prefix = if self.is_notion() { "mode:notion|" } else { "" };
+        let htype = if self.header_type.is_empty() {
+            "top_bar"
+        } else {
+            self.header_type.as_str()
+        };
         let mut s = format!(
-            "{}t:{}|f:{}|p:{}|",
+            "{}htype:{}|t:{}|f:{}|p:{}|",
             prefix,
+            htype,
             self.title(),
             u8::from(self.floating),
             u8::from(self.paused)
         );
+        if !self.is_notion() {
+            let hk = self.header_tabs_key();
+            if !hk.is_empty() {
+                s.push_str(&hk);
+                s.push('|');
+            }
+        }
         for w in &self.workspaces {
             s.push_str(&format!(
                 "{}:{}:{}:{}:{};",
@@ -167,6 +235,14 @@ impl LiveHudSnapshot {
             ));
         }
         s
+    }
+
+    /// Key capturing ONLY momentary Notion top-bar headerTabs content.
+    pub fn header_bar_render_key(&self) -> String {
+        if !self.is_notion() {
+            return String::new();
+        }
+        self.header_tabs_key()
     }
 }
 
@@ -473,6 +549,10 @@ impl TopBarRenderer {
                 ((0x55, 0x55, 0x66, 0xff), (0x1e, 0x1e, 0x26, 0xff))
             };
             draw_beveled_box_argb(&mut buf, bw, bh, x0, y0, x1, y1, None, f_hi, f_lo, bevel);
+
+            if s.hide_tiling_headers {
+                continue;
+            }
 
             let strip_h = tab_bar_h.min(fh);
             let sy1 = y0 + strip_h;
@@ -817,7 +897,7 @@ impl TopBarRenderer {
                 cursor_x += pill_w;
             }
 
-            // Separator after tags + active window title
+            // Separator after tags
             let sep = "| ";
             let sep_w = self.measure_text_width(sep, font_size, line_h);
             self.draw_text(
@@ -831,32 +911,37 @@ impl TopBarRenderer {
             );
             cursor_x += sep_w;
 
-            let title = s.title().trim();
-            if !title.is_empty() {
-                let max_title_w = ((px_w as f32) - cursor_x - (180.0 * scale)).max(0.0);
-                if max_title_w > 24.0 {
-                    let clipped = if title.chars().count() > 64 {
-                        let mut c: String = title.chars().take(63).collect();
-                        c.push('~');
-                        c
-                    } else {
-                        title.to_string()
-                    };
-                    self.draw_text(
-                        &mut pixmap,
-                        &clipped,
-                        cursor_x.round() as i32,
-                        text_y,
-                        font_size,
-                        line_h,
-                        title_fg,
-                    );
+            let show_inline_header_tabs =
+                !is_notion && !s.header_type.eq_ignore_ascii_case("hud_bar") && s.header_tabs.is_some();
+            if !show_inline_header_tabs {
+                let title = s.title().trim();
+                if !title.is_empty() {
+                    let max_title_w = ((px_w as f32) - cursor_x - (180.0 * scale)).max(0.0);
+                    if max_title_w > 24.0 {
+                        let clipped = if title.chars().count() > 64 {
+                            let mut c: String = title.chars().take(63).collect();
+                            c.push('~');
+                            c
+                        } else {
+                            title.to_string()
+                        };
+                        self.draw_text(
+                            &mut pixmap,
+                            &clipped,
+                            cursor_x.round() as i32,
+                            text_y,
+                            font_size,
+                            line_h,
+                            title_fg,
+                        );
+                    }
                 }
             }
         }
 
-        // Right-aligned clock
+        // Compute right-aligned clock bounds first so centered header_tabs stay clear
         let (hhmm, mid_date, dd) = format_local_clock_parts();
+        let mut clock_x = (px_w as f32) - (6.0 * scale);
         if !hhmm.is_empty() {
             let sep_l = "| ";
             let sep_r = " |";
@@ -866,7 +951,8 @@ impl TopBarRenderer {
             let w_dd = self.measure_text_width(&dd, font_size, line_h);
             let w_sep_r = self.measure_text_width(sep_r, font_size, line_h);
             let total_w = w_sep_l + w_hm + w_mid + w_dd + w_sep_r;
-            let mut rx = ((px_w as f32) - total_w - (6.0 * scale)).max(cursor_x + 8.0);
+            clock_x = ((px_w as f32) - total_w - (6.0 * scale)).max(cursor_x + 8.0);
+            let mut rx = clock_x;
 
             self.draw_text(&mut pixmap, sep_l, rx.round() as i32, text_y, font_size, line_h, sep_color);
             rx += w_sep_l;
@@ -879,6 +965,43 @@ impl TopBarRenderer {
             self.draw_text(&mut pixmap, sep_r, rx.round() as i32, text_y, font_size, line_h, sep_color);
         }
 
+        // Momentary center-aligned beveled tab strip (hlwm top bar only; Notion bottom bar excludes header_tabs)
+        if let Some(s) = snap {
+            if !is_notion && !s.header_type.eq_ignore_ascii_case("hud_bar") {
+                if let Some(ref ht) = s.header_tabs {
+                    let drawn_left_x = self.draw_centered_header_tabs(
+                        &mut pixmap,
+                        ht,
+                        false,
+                        scale,
+                        px_w as f32,
+                        bar_h,
+                        cursor_x + (8.0 * scale),
+                        clock_x - (8.0 * scale),
+                        text_y,
+                        font_size,
+                        line_h,
+                    );
+                    let title = s.title().trim();
+                    let title_limit_x = drawn_left_x.unwrap_or(clock_x - (8.0 * scale));
+                    let max_title_w = (title_limit_x - cursor_x - (8.0 * scale)).max(0.0);
+                    if !title.is_empty() && max_title_w > 32.0 {
+                        let clip_r = (cursor_x + max_title_w).round() as i32;
+                        self.draw_text_in_bounds(
+                            &mut pixmap,
+                            title,
+                            cursor_x.round() as i32,
+                            text_y,
+                            Some(clip_r),
+                            font_size,
+                            line_h,
+                            title_fg,
+                        );
+                    }
+                }
+            }
+        }
+
         let src = pixmap.data();
         let mut dst = Vec::with_capacity(src.len());
         for px in src.chunks_exact(4) {
@@ -888,6 +1011,296 @@ impl TopBarRenderer {
             dst.push(px[3]);
         }
         Some((px_w, px_h, dst))
+    }
+
+    /// Render the momentary top bar in Notion mode showing centered `headerTabs` only.
+    pub fn render_header_bar_argb8888(
+        &mut self,
+        logical_w: u32,
+        scale: f32,
+        snap: &LiveHudSnapshot,
+    ) -> Option<(u32, u32, Vec<u8>)> {
+        let ht = snap.header_tabs.as_ref()?;
+        let scale = scale.max(1.0);
+        let px_w = ((logical_w as f32) * scale).ceil().max(1.0) as u32;
+        let px_h = ((TOP_BAR_LOGICAL_HEIGHT as f32) * scale).ceil().max(16.0) as u32;
+        let mut pixmap = Pixmap::new(px_w, px_h)?;
+        pixmap.fill(Color::from_rgba8(0x1c, 0x1c, 0x22, 0xff));
+
+        let bar_h = px_h as f32;
+        let font_size = (11.0 * scale).clamp(9.0, 44.0);
+        let line_h = (font_size * 1.2).ceil();
+        let text_y = ((bar_h - line_h) * 0.5).round().max(0.0) as i32;
+
+        self.draw_centered_header_tabs(
+            &mut pixmap,
+            ht,
+            true,
+            scale,
+            px_w as f32,
+            bar_h,
+            8.0 * scale,
+            (px_w as f32) - (8.0 * scale),
+            text_y,
+            font_size,
+            line_h,
+        );
+
+        let src = pixmap.data();
+        let mut dst = Vec::with_capacity(src.len());
+        for px in src.chunks_exact(4) {
+            dst.push(px[2]);
+            dst.push(px[1]);
+            dst.push(px[0]);
+            dst.push(px[3]);
+        }
+        Some((px_w, px_h, dst))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_centered_header_tabs(
+        &mut self,
+        pixmap: &mut Pixmap,
+        ht: &LiveHudHeaderTabs,
+        is_notion: bool,
+        scale: f32,
+        px_w: f32,
+        bar_h: f32,
+        min_x: f32,
+        max_right_x: f32,
+        text_y: i32,
+        font_size: f32,
+        line_h: f32,
+    ) -> Option<f32> {
+        let avail_w = max_right_x - min_x;
+        if avail_w <= 40.0 {
+            return None;
+        }
+        let bevel = (1.0 * scale).round().max(1.0);
+        let text_pad = (6.0 * scale).round().max(4.0);
+        let tab_font_size = (11.0 * scale).clamp(9.0, 44.0);
+        let tab_line_h = (tab_font_size * 1.2).ceil();
+        let tab_text_y = ((bar_h - tab_line_h) * 0.5).round().max(0.0) as i32;
+        let _ = (text_y, font_size, line_h);
+
+        let tabs = &ht.tabs;
+        let active_idx = if tabs.is_empty() { 0 } else { ht.active_tab.min(tabs.len() - 1) };
+        let seg_gap = if tabs.len() > 1 { bevel } else { 0.0 };
+
+        struct TabSeg {
+            text: String,
+            width: f32,
+            bg: Color,
+            hi: Color,
+            lo: Color,
+            fg: TextColor,
+            is_tagged: bool,
+            bright_mark: bool,
+        }
+        let mut items: Vec<TabSeg> = Vec::new();
+
+        if tabs.is_empty() {
+            let empty_text = "<empty>";
+            let tw = (self.measure_text_width(empty_text, tab_font_size, tab_line_h) + 24.0 * scale)
+                .clamp(110.0 * scale, 220.0 * scale);
+            let (bg, hi, lo, fg) = if is_notion {
+                if ht.active {
+                    (
+                        Color::from_rgba8(0x48, 0x48, 0x6c, 0xff),
+                        Color::from_rgba8(0x99, 0x99, 0xcc, 0xff),
+                        Color::from_rgba8(0x33, 0x33, 0x66, 0xff),
+                        TextColor::rgb(0xd8, 0xd8, 0xf0),
+                    )
+                } else {
+                    (
+                        Color::from_rgba8(0x28, 0x28, 0x32, 0xff),
+                        Color::from_rgba8(0x3e, 0x3e, 0x4e, 0xff),
+                        Color::from_rgba8(0x18, 0x18, 0x20, 0xff),
+                        TextColor::rgb(0x78, 0x78, 0x8c),
+                    )
+                }
+            } else {
+                (
+                    Color::from_rgba8(0x26, 0x26, 0x26, 0xff),
+                    Color::from_rgba8(0x4c, 0x4c, 0x4c, 0xff),
+                    Color::from_rgba8(0x10, 0x10, 0x10, 0xff),
+                    TextColor::rgb(0xab, 0xab, 0xab),
+                )
+            };
+            items.push(TabSeg {
+                text: empty_text.to_string(),
+                width: tw,
+                bg,
+                hi,
+                lo,
+                fg,
+                is_tagged: false,
+                bright_mark: false,
+            });
+        } else {
+            for (i, raw_t) in tabs.iter().enumerate() {
+                let is_sel = i == active_idx;
+                let is_tag = ht.tagged_tabs.get(i).copied().unwrap_or(false);
+                let is_urg = ht.urgent_tabs.get(i).copied().unwrap_or(false);
+                let is_psu = ht.pseudo_tabs.get(i).copied().unwrap_or(false);
+                let txt = if is_psu { format!("{} ◰", raw_t) } else { raw_t.clone() };
+                let tw = (self.measure_text_width(&txt, tab_font_size, tab_line_h) + 24.0 * scale)
+                    .clamp(96.0 * scale, 220.0 * scale);
+                let (bg, hi, lo, fg) = if is_notion {
+                    if is_urg {
+                        (
+                            Color::from_rgba8(if is_sel { 0xb0 } else { 0x90 }, if is_sel { 0x30 } else { 0x10 }, if is_sel { 0x30 } else { 0x10 }, 0xff),
+                            Color::from_rgba8(0xc0, 0x40, 0x40, 0xff),
+                            Color::from_rgba8(0xc0, 0x40, 0x40, 0xff),
+                            TextColor::rgb(0xff, 0xff, 0xff),
+                        )
+                    } else if ht.active && is_sel {
+                        (
+                            Color::from_rgba8(0x66, 0x66, 0x99, 0xff),
+                            Color::from_rgba8(0x99, 0x99, 0xcc, 0xff),
+                            Color::from_rgba8(0x33, 0x33, 0x66, 0xff),
+                            TextColor::rgb(0xff, 0xff, 0xff),
+                        )
+                    } else if ht.active {
+                        (
+                            Color::from_rgba8(0x3f, 0x3f, 0x52, 0xff),
+                            Color::from_rgba8(0x5c, 0x5c, 0x78, 0xff),
+                            Color::from_rgba8(0x26, 0x26, 0x33, 0xff),
+                            TextColor::rgb(0xc8, 0xc8, 0xdc),
+                        )
+                    } else if is_sel {
+                        (
+                            Color::from_rgba8(0x46, 0x46, 0x5c, 0xff),
+                            Color::from_rgba8(0x66, 0x66, 0x80, 0xff),
+                            Color::from_rgba8(0x2a, 0x2a, 0x38, 0xff),
+                            TextColor::rgb(0xe0, 0xe0, 0xf0),
+                        )
+                    } else {
+                        (
+                            Color::from_rgba8(0x28, 0x28, 0x32, 0xff),
+                            Color::from_rgba8(0x3e, 0x3e, 0x4e, 0xff),
+                            Color::from_rgba8(0x18, 0x18, 0x20, 0xff),
+                            TextColor::rgb(0x8a, 0x8a, 0x9e),
+                        )
+                    }
+                } else if is_urg {
+                    (
+                        Color::from_rgba8(0xd6, 0x15, 0x6c, 0xff),
+                        Color::from_rgba8(0xf0, 0x55, 0x96, 0xff),
+                        Color::from_rgba8(0x70, 0x0a, 0x36, 0xff),
+                        TextColor::rgb(0xff, 0xff, 0xff),
+                    )
+                } else if ht.active && is_sel {
+                    (
+                        Color::from_rgba8(0x34, 0x5f, 0x0c, 0xff),
+                        Color::from_rgba8(0x5d, 0x9e, 0x1c, 0xff),
+                        Color::from_rgba8(0x1a, 0x32, 0x05, 0xff),
+                        TextColor::rgb(0xff, 0xff, 0xff),
+                    )
+                } else if ht.active {
+                    (
+                        Color::from_rgba8(0x26, 0x26, 0x26, 0xff),
+                        Color::from_rgba8(0x42, 0x42, 0x42, 0xff),
+                        Color::from_rgba8(0x12, 0x12, 0x12, 0xff),
+                        TextColor::rgb(0xd8, 0xd8, 0xd8),
+                    )
+                } else if is_sel {
+                    (
+                        Color::from_rgba8(0x9c, 0xa6, 0x68, 0xff),
+                        Color::from_rgba8(0xc0, 0xca, 0x90, 0xff),
+                        Color::from_rgba8(0x52, 0x59, 0x30, 0xff),
+                        TextColor::rgb(0x14, 0x14, 0x14),
+                    )
+                } else {
+                    (
+                        Color::from_rgba8(0x1c, 0x1c, 0x1c, 0xff),
+                        Color::from_rgba8(0x32, 0x32, 0x32, 0xff),
+                        Color::from_rgba8(0x0d, 0x0d, 0x0d, 0xff),
+                        TextColor::rgb(0xab, 0xab, 0xab),
+                    )
+                };
+                items.push(TabSeg {
+                    text: txt,
+                    width: tw,
+                    bg,
+                    hi,
+                    lo,
+                    fg,
+                    is_tagged: is_tag,
+                    bright_mark: is_sel || ht.active,
+                });
+            }
+        }
+
+        let total_gap = seg_gap * ((items.len().saturating_sub(1)) as f32);
+        let raw_tab_sum: f32 = items.iter().map(|it| it.width).sum();
+        let raw_group_w = raw_tab_sum + total_gap;
+        let scale_down = if raw_group_w > avail_w {
+            ((avail_w - total_gap) / raw_tab_sum.max(1.0)).max(0.1)
+        } else {
+            1.0
+        };
+        let drawn_group_w = raw_group_w.min(avail_w);
+        let max_x = (max_right_x - drawn_group_w).max(min_x);
+        let ideal_x = (px_w - drawn_group_w) * 0.5;
+        let start_x = ideal_x.clamp(min_x, max_x).round();
+        let mut gx = start_x;
+
+        for (idx, it) in items.iter().enumerate() {
+            let w = (it.width * scale_down).round();
+            if w < 8.0 {
+                continue;
+            }
+            fill_rect(pixmap, gx, 0.0, w, bar_h, it.bg);
+            fill_rect(pixmap, gx, 0.0, w, bevel.min(bar_h), it.hi);
+            fill_rect(pixmap, gx, 0.0, bevel.min(w), bar_h, it.hi);
+            fill_rect(pixmap, gx, (bar_h - bevel).max(0.0), w, bevel.min(bar_h), it.lo);
+            fill_rect(pixmap, (gx + w - bevel).max(gx), 0.0, bevel.min(w), bar_h, it.lo);
+
+            if it.is_tagged {
+                let inset = bevel + (1.5 * scale).round().max(1.0);
+                let arm = (6.0 * scale).round().max(4.0);
+                let stroke = (2.0 * scale).round().max(1.0);
+                if w > inset * 2.0 + arm && bar_h > inset + arm {
+                    let mc = if it.bright_mark {
+                        Color::from_rgba8(0xff, 0xff, 0xff, 0xff)
+                    } else {
+                        Color::from_rgba8(0xd8, 0xd8, 0xf0, 0xff)
+                    };
+                    fill_rect(pixmap, gx + w - inset - arm, inset, arm, stroke, mc);
+                    fill_rect(pixmap, gx + w - inset - stroke, inset, stroke, arm, mc);
+                }
+            }
+
+            let inner_w = (w - text_pad * 2.0).max(0.0);
+            if inner_w > 6.0 {
+                let mut label = it.text.trim().to_string();
+                let mut tw = self.measure_text_width(&label, tab_font_size, tab_line_h);
+                if tw > inner_w {
+                    let max_chars = (inner_w / (tab_font_size * 0.62)).floor().max(1.0) as usize;
+                    if label.chars().count() > max_chars {
+                        let mut c: String = label.chars().take(max_chars.saturating_sub(1)).collect();
+                        c.push('~');
+                        label = c;
+                        tw = self.measure_text_width(&label, tab_font_size, tab_line_h);
+                    }
+                }
+                let tx = (gx + text_pad + ((inner_w - tw).max(0.0) * 0.5)).round() as i32;
+                let clip_r = (gx + w - text_pad).round() as i32;
+                self.draw_text_in_bounds(
+                    pixmap,
+                    &label,
+                    tx,
+                    tab_text_y,
+                    Some(clip_r),
+                    tab_font_size,
+                    tab_line_h,
+                    it.fg,
+                );
+            }
+            gx += w + if idx + 1 < items.len() { seg_gap } else { 0.0 };
+        }
+        Some(start_x)
     }
 
     fn measure_text_width(&mut self, text: &str, font_size: f32, line_h: f32) -> f32 {
@@ -927,8 +1340,24 @@ impl TopBarRenderer {
         line_h: f32,
         color: TextColor,
     ) {
+        self.draw_text_in_bounds(pixmap, text, origin_x, origin_y, None, font_size, line_h, color);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_text_in_bounds(
+        &mut self,
+        pixmap: &mut Pixmap,
+        text: &str,
+        origin_x: i32,
+        origin_y: i32,
+        max_x: Option<i32>,
+        font_size: f32,
+        line_h: f32,
+        color: TextColor,
+    ) {
         let px_w = pixmap.width() as i32;
         let px_h = pixmap.height() as i32;
+        let clip_x1 = max_x.map_or(px_w, |m| m.min(px_w));
         let mut buf = Buffer::new(&mut self.font_system, Metrics::new(font_size, line_h));
         buf.set_wrap(&mut self.font_system, Wrap::None);
         buf.set_size(&mut self.font_system, None, None);
@@ -953,7 +1382,7 @@ impl TopBarRenderer {
             |x, y, _w, _h, c| {
                 let gx = origin_x + x;
                 let gy = origin_y + y;
-                if gx < 0 || gy < 0 || gx >= px_w || gy >= px_h {
+                if gx < 0 || gy < 0 || gx >= clip_x1 || gy >= px_h {
                     return;
                 }
                 let a = c.a() as u32;

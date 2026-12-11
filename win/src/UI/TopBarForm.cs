@@ -42,15 +42,51 @@ public sealed class TopBarForm : Form
     private static readonly Color NotionTitleFg = Color.FromArgb(0xFF, 0xE8, 0xE8, 0xF4);
     private static readonly Color NotionDateMidFg = Color.FromArgb(0xFF, 0x88, 0x88, 0xA0);
 
+    private static readonly SolidBrush NotionTabActInactBrush = new(Color.FromArgb(0xFF, 0x3F, 0x3F, 0x52));
+    private static readonly SolidBrush NotionTabActInactHiBrush = new(Color.FromArgb(0xFF, 0x5C, 0x5C, 0x78));
+    private static readonly SolidBrush NotionTabActInactLoBrush = new(Color.FromArgb(0xFF, 0x26, 0x26, 0x33));
+    private static readonly SolidBrush NotionTabUnfActBrush = new(Color.FromArgb(0xFF, 0x46, 0x46, 0x5C));
+    private static readonly SolidBrush NotionTabUnfActHiBrush = new(Color.FromArgb(0xFF, 0x66, 0x66, 0x80));
+    private static readonly SolidBrush NotionTabUnfActLoBrush = new(Color.FromArgb(0xFF, 0x2A, 0x2A, 0x38));
+    private static readonly SolidBrush NotionTabUnfInactBrush = new(Color.FromArgb(0xFF, 0x28, 0x28, 0x32));
+    private static readonly SolidBrush NotionTabUnfInactHiBrush = new(Color.FromArgb(0xFF, 0x3E, 0x3E, 0x4E));
+    private static readonly SolidBrush NotionTabUnfInactLoBrush = new(Color.FromArgb(0xFF, 0x18, 0x18, 0x20));
+    private static readonly SolidBrush NotionTabEmptyActBrush = new(Color.FromArgb(0xFF, 0x48, 0x48, 0x6C));
+    private static readonly SolidBrush NotionActiveHiBrush = new(Color.FromArgb(0xFF, 0x99, 0x99, 0xCC));
+    private static readonly SolidBrush NotionActiveLoBrush = new(Color.FromArgb(0xFF, 0x33, 0x33, 0x66));
+    private static readonly SolidBrush NotionUrgentSelBrush = new(Color.FromArgb(0xFF, 0xB0, 0x30, 0x30));
+    private static readonly SolidBrush NotionUrgentBorderBrush = new(Color.FromArgb(0xFF, 0xC0, 0x40, 0x40));
+    private static readonly SolidBrush NotionMarkDimBrush = new(Color.FromArgb(0xFF, 0xD8, 0xD8, 0xF0));
+    private static readonly SolidBrush HlwmActiveHiBrush = new(Color.FromArgb(0xFF, 0x5D, 0x9E, 0x1C));
+    private static readonly SolidBrush HlwmActiveLoBrush = new(Color.FromArgb(0xFF, 0x1A, 0x32, 0x05));
+    private static readonly SolidBrush HlwmVisibleHiBrush = new(Color.FromArgb(0xFF, 0xC0, 0xCA, 0x90));
+    private static readonly SolidBrush HlwmVisibleLoBrush = new(Color.FromArgb(0xFF, 0x52, 0x59, 0x30));
+    private static readonly SolidBrush HlwmUrgentHiBrush = new(Color.FromArgb(0xFF, 0xF0, 0x55, 0x96));
+    private static readonly SolidBrush HlwmUrgentLoBrush = new(Color.FromArgb(0xFF, 0x70, 0x0A, 0x36));
+    private static readonly SolidBrush HlwmTabActInactBrush = new(Color.FromArgb(0xFF, 0x26, 0x26, 0x26));
+    private static readonly SolidBrush HlwmTabActInactHiBrush = new(Color.FromArgb(0xFF, 0x42, 0x42, 0x42));
+    private static readonly SolidBrush HlwmTabActInactLoBrush = new(Color.FromArgb(0xFF, 0x12, 0x12, 0x12));
+    private static readonly SolidBrush HlwmTabUnfInactBrush = new(Color.FromArgb(0xFF, 0x1C, 0x1C, 0x1C));
+    private static readonly SolidBrush HlwmTabUnfInactHiBrush = new(Color.FromArgb(0xFF, 0x32, 0x32, 0x32));
+    private static readonly SolidBrush HlwmTabUnfInactLoBrush = new(Color.FromArgb(0xFF, 0x0D, 0x0D, 0x0D));
+    private static readonly Color NotionTabActInactFg = Color.FromArgb(0xFF, 0xC8, 0xC8, 0xDC);
+    private static readonly Color NotionTabUnfInactFg = Color.FromArgb(0xFF, 0x8A, 0x8A, 0x9E);
+
     private const TextFormatFlags DrawFlags =
         TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter;
     private const TextFormatFlags TitleDrawFlags =
         DrawFlags | TextFormatFlags.EndEllipsis;
+    private const TextFormatFlags CenteredTabFlags =
+        TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter | TextFormatFlags.EndEllipsis;
 
     private LiveHudSnapshot? _snapshot;
     private Rectangle _targetBounds;
     private Font _font;
+    private Font _tabFont;
+    private Font _tabBoldFont;
     private float _fontPixelSize;
+
+    public bool HeaderOnly { get; set; }
 
     public TopBarForm()
     {
@@ -61,7 +97,9 @@ public sealed class TopBarForm : Form
         BackColor = BarBg;
 
         _fontPixelSize = 11.5f;
-        _font = CreateMonoFont(_fontPixelSize);
+        _font = CreateMonoFont(_fontPixelSize, FontStyle.Regular);
+        _tabFont = CreateMonoFont(11.0f, FontStyle.Regular);
+        _tabBoldFont = CreateMonoFont(11.0f, FontStyle.Bold);
 
         SetStyle(
             ControlStyles.AllPaintingInWmPaint
@@ -133,7 +171,7 @@ public sealed class TopBarForm : Form
     {
         _snapshot = snapshot;
         int barH = ComputeBarHeight(dpi);
-        int barTop = snapshot.IsNotionMode ? (monitorWorkArea.Bottom - barH) : monitorWorkArea.Top;
+        int barTop = (!HeaderOnly && snapshot.IsNotionMode) ? (monitorWorkArea.Bottom - barH) : monitorWorkArea.Top;
         var bounds = new Rectangle(monitorWorkArea.Left, barTop, monitorWorkArea.Width, barH);
         bool boundsChanged = _targetBounds != bounds;
         _targetBounds = bounds;
@@ -144,8 +182,15 @@ public sealed class TopBarForm : Form
         {
             _fontPixelSize = nextFontPx;
             var old = _font;
-            _font = CreateMonoFont(_fontPixelSize);
+            var oldT = _tabFont;
+            var oldTB = _tabBoldFont;
+            float tabPx = Math.Clamp(11.0f * scale, 9.0f, 44.0f);
+            _font = CreateMonoFont(_fontPixelSize, FontStyle.Regular);
+            _tabFont = CreateMonoFont(tabPx, FontStyle.Regular);
+            _tabBoldFont = CreateMonoFont(tabPx, FontStyle.Bold);
             old.Dispose();
+            oldT.Dispose();
+            oldTB.Dispose();
         }
 
         if (hiddenByFullscreen)
@@ -223,6 +268,22 @@ public sealed class TopBarForm : Form
         int padX = (int)Math.Round(5.0f * scale);
         int cursorX = (int)Math.Round(2.0f * scale);
 
+        if (HeaderOnly)
+        {
+            if (snap is not null &&
+                snap.IsNotionMode &&
+                !string.Equals(snap.HeaderType, "hud_bar", StringComparison.OrdinalIgnoreCase) &&
+                snap.HeaderTabs is { } topHt)
+            {
+                DrawCenteredHeaderTabs(
+                    g, topHt, isNotion: true, scale,
+                    cursorX + (int)Math.Round(6.0f * scale),
+                    Width - (int)Math.Round(8.0f * scale),
+                    titleFg, visibleTagFg, emptyTagFg);
+            }
+            return;
+        }
+
         if (snap is not null)
         {
             int maxTagsRight = (int)(Width * 0.65f);
@@ -262,21 +323,28 @@ public sealed class TopBarForm : Form
             DrawSegment(g, sep, cursorX, sepW, sepColor);
             cursorX += sepW;
 
-            // Active window title
-            string title = (snap.EffectiveTitle ?? string.Empty).Trim();
-            if (title.Length > 0)
+            bool showInlineHeaderTabs =
+                !isNotion &&
+                !string.Equals(snap.HeaderType, "hud_bar", StringComparison.OrdinalIgnoreCase) &&
+                snap.HeaderTabs is not null;
+            if (!showInlineHeaderTabs)
             {
-                int maxTitleW = Width - cursorX - (int)Math.Round(180.0f * scale);
-                if (maxTitleW > 24)
+                // Active window title
+                string title = (snap.EffectiveTitle ?? string.Empty).Trim();
+                if (title.Length > 0)
                 {
-                    string clipped = title.Length > 64 ? string.Concat(title.AsSpan(0, 63), "~") : title;
-                    var titleRect = new Rectangle(cursorX, 0, maxTitleW, Height);
-                    TextRenderer.DrawText(g, clipped, _font, titleRect, titleFg, TitleDrawFlags);
+                    int maxTitleW = Width - cursorX - (int)Math.Round(180.0f * scale);
+                    if (maxTitleW > 24)
+                    {
+                        string clipped = title.Length > 64 ? string.Concat(title.AsSpan(0, 63), "~") : title;
+                        var titleRect = new Rectangle(cursorX, 0, maxTitleW, Height);
+                        TextRenderer.DrawText(g, clipped, _font, titleRect, titleFg, TitleDrawFlags);
+                    }
                 }
             }
         }
 
-        // Right-aligned clock
+        // Compute right-aligned clock bounds first so center-aligned headerTabs stay clear
         var now = DateTime.Now;
         string hhmm = now.ToString("HH:mm", CultureInfo.InvariantCulture);
         string midDate = now.ToString(", yyyy-MM-", CultureInfo.InvariantCulture);
@@ -291,20 +359,243 @@ public sealed class TopBarForm : Form
         int wSepR = MeasureWidth(g, sepR);
         int totalW = wSepL + wHm + wMid + wDd + wSepR;
 
-        int rx = Math.Max(cursorX + 8, Width - totalW - (int)Math.Round(6.0f * scale));
+        int clockX = Math.Max(cursorX + 8, Width - totalW - (int)Math.Round(6.0f * scale));
+        int rx = clockX;
         DrawSegment(g, sepL, rx, wSepL, sepColor); rx += wSepL;
         DrawSegment(g, hhmm, rx, wHm, titleFg); rx += wHm;
         DrawSegment(g, midDate, rx, wMid, dateMidFg); rx += wMid;
         DrawSegment(g, dd, rx, wDd, titleFg); rx += wDd;
         DrawSegment(g, sepR, rx, wSepR, sepColor);
+
+        // Momentary center-aligned beveled tab strip (hlwm top bar)
+        if (snap is not null &&
+            !isNotion &&
+            !string.Equals(snap.HeaderType, "hud_bar", StringComparison.OrdinalIgnoreCase) &&
+            snap.HeaderTabs is { } ht)
+        {
+            int? drawnLeftX = DrawCenteredHeaderTabs(
+                g, ht, isNotion: false, scale,
+                cursorX + (int)Math.Round(8.0f * scale),
+                clockX - (int)Math.Round(8.0f * scale),
+                emptyTagFg);
+            string title = (snap.EffectiveTitle ?? string.Empty).Trim();
+            int titleLimitX = drawnLeftX ?? (clockX - (int)Math.Round(8.0f * scale));
+            int maxTitleW = titleLimitX - cursorX - (int)Math.Round(8.0f * scale);
+            if (title.Length > 0 && maxTitleW > 32)
+            {
+                var titleRect = new Rectangle(cursorX, 0, maxTitleW, Height);
+                TextRenderer.DrawText(g, title, _font, titleRect, titleFg, TitleDrawFlags);
+            }
+        }
     }
 
-    private int MeasureWidth(Graphics g, string text)
+    private int? DrawCenteredHeaderTabs(
+        Graphics g,
+        LiveHudHeaderTabs ht,
+        bool isNotion,
+        float scale,
+        int minX,
+        int maxRightX,
+        Color titleFg,
+        Color visibleTagFg,
+        Color emptyTagFg)
+        => DrawCenteredHeaderTabs(g, ht, isNotion, scale, minX, maxRightX, emptyTagFg);
+
+    private int? DrawCenteredHeaderTabs(
+        Graphics g,
+        LiveHudHeaderTabs ht,
+        bool isNotion,
+        float scale,
+        int minX,
+        int maxRightX,
+        Color emptyTagFg)
+    {
+        int availW = maxRightX - minX;
+        if (availW <= 40) return null;
+
+        int bevel = Math.Max(1, (int)Math.Round(1.0f * scale));
+        int textPad = Math.Max(4, (int)Math.Round(6.0f * scale));
+        int markInset = bevel + Math.Max(1, (int)Math.Round(1.5f * scale));
+        int markArm = Math.Max(4, (int)Math.Round(6.0f * scale));
+        int markStroke = Math.Max(1, (int)Math.Round(2.0f * scale));
+
+        bool isGroupActive = ht.Active;
+        var tabs = ht.Tabs ?? [];
+        int activeIdx = tabs.Count == 0 ? 0 : Math.Clamp(ht.ActiveTab, 0, tabs.Count - 1);
+        int segGap = tabs.Count > 1 ? bevel : 0;
+
+        var items = new List<(string Text, int Width, Brush Bg, Brush Hi, Brush Lo, Color Fg, Font Font, bool IsTagged, bool BrightMark)>();
+        if (tabs.Count == 0)
+        {
+            const string emptyText = "<empty>";
+            var bg = isNotion ? (isGroupActive ? NotionTabEmptyActBrush : NotionTabUnfInactBrush) : HlwmTabActInactBrush;
+            var hi = isNotion ? (isGroupActive ? NotionActiveHiBrush : NotionTabUnfInactHiBrush) : HlwmTabActInactHiBrush;
+            var lo = isNotion ? (isGroupActive ? NotionActiveLoBrush : NotionTabUnfInactLoBrush) : HlwmTabActInactLoBrush;
+            var fg = isNotion ? (isGroupActive ? NotionMarkDimBrush : NotionEmptyTagFg) : emptyTagFg;
+            int ew = Math.Clamp(MeasureWidth(g, emptyText, _tabFont) + (int)Math.Round(24.0f * scale), (int)Math.Round(110.0f * scale), (int)Math.Round(220.0f * scale));
+            items.Add((emptyText, ew, bg, hi, lo, fg, _tabFont, false, false));
+        }
+        else
+        {
+            var tagged = ht.TaggedTabs;
+            var urgent = ht.UrgentTabs;
+            var pseudo = ht.PseudoTabs;
+
+            for (int i = 0; i < tabs.Count; i++)
+            {
+                bool isSel = i == activeIdx;
+                bool isTag = tagged is not null && i < tagged.Count && tagged[i];
+                bool isUrg = urgent is not null && i < urgent.Count && urgent[i];
+                bool isPsu = pseudo is not null && i < pseudo.Count && pseudo[i];
+                string baseName = tabs[i] ?? "Window";
+                string txt = isPsu ? $"{baseName} ◰" : baseName;
+
+                Brush bg, hi, lo;
+                Color fg;
+                Font segFont;
+                if (isNotion)
+                {
+                    if (isUrg)
+                    {
+                        bg = isSel ? NotionUrgentSelBrush : NotionUrgentTagBrush;
+                        hi = NotionUrgentBorderBrush;
+                        lo = NotionUrgentBorderBrush;
+                        fg = Color.White;
+                        segFont = isSel ? _tabBoldFont : _tabFont;
+                    }
+                    else if (isGroupActive && isSel)
+                    {
+                        bg = NotionActiveTagBrush;
+                        hi = NotionActiveHiBrush;
+                        lo = NotionActiveLoBrush;
+                        fg = Color.White;
+                        segFont = _tabBoldFont;
+                    }
+                    else if (isGroupActive)
+                    {
+                        bg = NotionTabActInactBrush;
+                        hi = NotionTabActInactHiBrush;
+                        lo = NotionTabActInactLoBrush;
+                        fg = NotionTabActInactFg;
+                        segFont = _tabFont;
+                    }
+                    else if (isSel)
+                    {
+                        bg = NotionTabUnfActBrush;
+                        hi = NotionTabUnfActHiBrush;
+                        lo = NotionTabUnfActLoBrush;
+                        fg = NotionVisibleTagFg;
+                        segFont = _tabFont;
+                    }
+                    else
+                    {
+                        bg = NotionTabUnfInactBrush;
+                        hi = NotionTabUnfInactHiBrush;
+                        lo = NotionTabUnfInactLoBrush;
+                        fg = NotionTabUnfInactFg;
+                        segFont = _tabFont;
+                    }
+                }
+                else
+                {
+                    if (isUrg)
+                    {
+                        bg = HlwmUrgentTagBrush;
+                        hi = HlwmUrgentHiBrush;
+                        lo = HlwmUrgentLoBrush;
+                        fg = Color.White;
+                        segFont = isSel ? _tabBoldFont : _tabFont;
+                    }
+                    else if (isGroupActive && isSel)
+                    {
+                        bg = HlwmActiveTagBrush;
+                        hi = HlwmActiveHiBrush;
+                        lo = HlwmActiveLoBrush;
+                        fg = Color.White;
+                        segFont = _tabBoldFont;
+                    }
+                    else if (isGroupActive)
+                    {
+                        bg = HlwmTabActInactBrush;
+                        hi = HlwmTabActInactHiBrush;
+                        lo = HlwmTabActInactLoBrush;
+                        fg = TitleFg;
+                        segFont = _tabFont;
+                    }
+                    else if (isSel)
+                    {
+                        bg = HlwmVisibleTagBrush;
+                        hi = HlwmVisibleHiBrush;
+                        lo = HlwmVisibleLoBrush;
+                        fg = VisibleTagFg;
+                        segFont = _tabFont;
+                    }
+                    else
+                    {
+                        bg = HlwmTabUnfInactBrush;
+                        hi = HlwmTabUnfInactHiBrush;
+                        lo = HlwmTabUnfInactLoBrush;
+                        fg = emptyTagFg;
+                        segFont = _tabFont;
+                    }
+                }
+                int tw = Math.Clamp(MeasureWidth(g, txt, segFont) + (int)Math.Round(24.0f * scale), (int)Math.Round(96.0f * scale), (int)Math.Round(220.0f * scale));
+                items.Add((txt, tw, bg, hi, lo, fg, segFont, isTag, isSel || isGroupActive));
+            }
+        }
+
+        int totalGap = segGap * Math.Max(0, items.Count - 1);
+        int rawTabSum = 0;
+        foreach (var it in items) rawTabSum += it.Width;
+        int rawGroupW = rawTabSum + totalGap;
+        float scaleDown = rawGroupW > availW ? Math.Max(0.1f, (availW - totalGap) / (float)Math.Max(1, rawTabSum)) : 1.0f;
+        int drawnGroupW = Math.Min(availW, rawGroupW);
+        int maxX = Math.Max(minX, maxRightX - drawnGroupW);
+        int idealX = (Width - drawnGroupW) / 2;
+        int startX = Math.Clamp(idealX, minX, maxX);
+        int gx = startX;
+
+        for (int i = 0; i < items.Count; i++)
+        {
+            var it = items[i];
+            int bw = (int)Math.Round(it.Width * scaleDown);
+            if (bw < 8) continue;
+            var segRect = new Rectangle(gx, 0, bw, Height);
+            DrawBeveledBox(g, segRect, it.Bg, it.Hi, it.Lo, bevel);
+            if (it.IsTagged && segRect.Width > markInset * 2 + markArm && segRect.Height > markInset + markArm)
+            {
+                var markBrush = it.BrightMark ? Brushes.White : NotionMarkDimBrush;
+                g.FillRectangle(markBrush, segRect.Right - markInset - markArm, segRect.Top + markInset, markArm, markStroke);
+                g.FillRectangle(markBrush, segRect.Right - markInset - markStroke, segRect.Top + markInset, markStroke, markArm);
+            }
+            if (segRect.Width > textPad * 2 + 4)
+            {
+                var labelRect = new Rectangle(segRect.X + textPad, 0, segRect.Width - textPad * 2, Height);
+                TextRenderer.DrawText(g, it.Text, it.Font, labelRect, it.Fg, CenteredTabFlags);
+            }
+            gx += bw + (i < items.Count - 1 ? segGap : 0);
+        }
+        return startX;
+    }
+
+    private static void DrawBeveledBox(Graphics g, Rectangle rect, Brush fillBrush, Brush hiBrush, Brush loBrush, int t)
+    {
+        if (rect.Width <= 0 || rect.Height <= 0) return;
+        g.FillRectangle(fillBrush, rect);
+        g.FillRectangle(hiBrush, rect.X, rect.Y, rect.Width, Math.Min(t, rect.Height));
+        g.FillRectangle(hiBrush, rect.X, rect.Y, Math.Min(t, rect.Width), rect.Height);
+        g.FillRectangle(loBrush, rect.X, rect.Bottom - t, rect.Width, Math.Min(t, rect.Height));
+        g.FillRectangle(loBrush, rect.Right - t, rect.Y, Math.Min(t, rect.Width), rect.Height);
+    }
+
+    private int MeasureWidth(Graphics g, string text) => MeasureWidth(g, text, _font);
+
+    private int MeasureWidth(Graphics g, string text, Font font)
     {
         var sz = TextRenderer.MeasureText(
             g,
             text,
-            _font,
+            font,
             new Size(int.MaxValue, Height),
             TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
         return sz.Width;
@@ -316,15 +607,15 @@ public sealed class TopBarForm : Form
         TextRenderer.DrawText(g, text, _font, rect, fg, DrawFlags);
     }
 
-    private static Font CreateMonoFont(float pixelSize)
+    private static Font CreateMonoFont(float pixelSize, FontStyle style)
     {
         try
         {
-            return new Font("Cascadia Mono", pixelSize, FontStyle.Regular, GraphicsUnit.Pixel);
+            return new Font("Cascadia Mono", pixelSize, style, GraphicsUnit.Pixel);
         }
         catch
         {
-            return new Font("Consolas", pixelSize, FontStyle.Regular, GraphicsUnit.Pixel);
+            return new Font("Consolas", pixelSize, style, GraphicsUnit.Pixel);
         }
     }
 
@@ -333,6 +624,8 @@ public sealed class TopBarForm : Form
         if (disposing)
         {
             _font.Dispose();
+            _tabFont.Dispose();
+            _tabBoldFont.Dispose();
         }
         base.Dispose(disposing);
     }

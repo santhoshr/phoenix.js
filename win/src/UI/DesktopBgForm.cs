@@ -422,6 +422,9 @@ public sealed class DesktopBgForm : Form
                     f.Active ? NotionActiveLoBrush : NotionNormalLoBrush,
                     bevel);
 
+                // Hide tiling headers whenever floating windows / Scratchpad / overlay headers are visible
+                if (snap.HideTilingHeaders) continue;
+
                 int stripH = Math.Min(tabBarH, h);
                 var tabs = f.Tabs;
                 if (tabs is null || tabs.Count == 0)

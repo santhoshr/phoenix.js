@@ -217,6 +217,7 @@ struct RiverSeatHandle {
 
 const BG_SURFACE_ID_BASE: u32 = 0x8000_0000;
 const BAR_SURFACE_ID_BASE: u32 = 0x4000_0000;
+const HEADER_BAR_SURFACE_ID_BASE: u32 = 0x2000_0000;
 
 struct DesktopBgSurface {
     surface: wl_surface::WlSurface,
@@ -300,6 +301,7 @@ pub struct RiverAppState {
     modal_surfaces: BTreeMap<u32, LayerModalSurface>,
     bg_surfaces: BTreeMap<u32, DesktopBgSurface>,
     bar_surfaces: BTreeMap<u32, DesktopBgSurface>,
+    header_bar_surfaces: BTreeMap<u32, DesktopBgSurface>,
     bar_renderer: TopBarRenderer,
     wl_seat: Option<wl_seat::WlSeat>,
     wl_keyboard: Option<wl_keyboard::WlKeyboard>,
@@ -350,6 +352,7 @@ impl RiverAppState {
             modal_surfaces: BTreeMap::new(),
             bg_surfaces: BTreeMap::new(),
             bar_surfaces: BTreeMap::new(),
+            header_bar_surfaces: BTreeMap::new(),
             bar_renderer: TopBarRenderer::new(),
             wl_seat: None,
             wl_keyboard: None,
@@ -909,12 +912,13 @@ impl RiverAppState {
             };
             destroy_map(&mut self.bg_surfaces);
             destroy_map(&mut self.bar_surfaces);
+            destroy_map(&mut self.header_bar_surfaces);
             return;
         }
 
         // Remove stale surfaces for unplugged outputs
         let live_oids: HashSet<u32> = self.outputs.keys().copied().collect();
-        for map in [&mut self.bg_surfaces, &mut self.bar_surfaces] {
+        for map in [&mut self.bg_surfaces, &mut self.bar_surfaces, &mut self.header_bar_surfaces] {
             let stale: Vec<u32> = map
                 .keys()
                 .copied()
@@ -1104,6 +1108,80 @@ impl RiverAppState {
                     self.render_top_bar(oid, parsed_snap.as_ref(), &bar_key_part, minute, qh);
                 }
             }
+
+            // 3. Momentary top bar in Notion mode when headerTabs should appear in top bar (not bottom notion bar)
+            let header_key_part = parsed_snap
+                .as_ref()
+                .map(|s| s.header_bar_render_key())
+                .unwrap_or_default();
+            if header_key_part.is_empty() {
+                if let Some(hbar) = self.header_bar_surfaces.remove(&oid) {
+                    if let Some(buf) = hbar.active_buffer {
+                        buf.destroy();
+                    }
+                    if let Some(fs) = hbar.fractional_scale {
+                        fs.destroy();
+                    }
+                    if let Some(vp) = hbar.viewport {
+                        vp.destroy();
+                    }
+                    hbar.layer_surface.destroy();
+                    hbar.surface.destroy();
+                }
+            } else if !self.header_bar_surfaces.contains_key(&oid) {
+                let tag = HEADER_BAR_SURFACE_ID_BASE | oid;
+                let surface = compositor.create_surface(qh, tag);
+                let viewport = self.viewporter.as_ref().map(|vp| vp.get_viewport(&surface, qh, ()));
+                let fractional_scale = self
+                    .fractional_scale_mgr
+                    .as_ref()
+                    .map(|fsm| fsm.get_fractional_scale(&surface, qh, tag));
+                let layer_surface = layer_shell.get_layer_surface(
+                    &surface,
+                    wl_out.as_ref(),
+                    zwlr_layer_shell_v1::Layer::Top,
+                    "phoenix-river-header-bar".to_string(),
+                    qh,
+                    tag,
+                );
+                layer_surface.set_anchor(
+                    zwlr_layer_surface_v1::Anchor::Top
+                        | zwlr_layer_surface_v1::Anchor::Left
+                        | zwlr_layer_surface_v1::Anchor::Right,
+                );
+                layer_surface.set_size(0, TOP_BAR_LOGICAL_HEIGHT);
+                layer_surface.set_exclusive_zone(-1);
+                layer_surface.set_keyboard_interactivity(
+                    zwlr_layer_surface_v1::KeyboardInteractivity::None,
+                );
+                surface.commit();
+
+                self.header_bar_surfaces.insert(
+                    oid,
+                    DesktopBgSurface {
+                        surface,
+                        layer_surface,
+                        viewport,
+                        fractional_scale,
+                        scale: out_scale,
+                        configured: false,
+                        width: ow,
+                        height: TOP_BAR_LOGICAL_HEIGHT,
+                        last_render_key: String::new(),
+                        active_buffer: None,
+                        anchored_bottom: false,
+                    },
+                );
+            } else {
+                let needs_hbar = self.header_bar_surfaces.get(&oid).is_some_and(|hbar| {
+                    hbar.configured
+                        && hbar.last_render_key
+                            != format!("{}@{:.2}|{}", hbar.width, hbar.scale, header_key_part)
+                });
+                if needs_hbar {
+                    self.render_header_top_bar(oid, parsed_snap.as_ref(), &header_key_part, qh);
+                }
+            }
         }
     }
 
@@ -1231,6 +1309,63 @@ impl RiverAppState {
 
         let key = format!("{}@{:.2}|{}|{}", lw, scale, minute, bar_key_part);
         if let Some(bar) = self.bar_surfaces.get_mut(&oid) {
+            bar.last_render_key = key;
+            if let Some(old) = bar.active_buffer.replace(buffer) {
+                old.destroy();
+            }
+            if let Some(vp) = &bar.viewport {
+                bar.surface.set_buffer_scale(1);
+                vp.set_destination(lw as i32, TOP_BAR_LOGICAL_HEIGHT as i32);
+            } else {
+                bar.surface.set_buffer_scale(render_scale as i32);
+            }
+            if let Some(buf) = &bar.active_buffer {
+                bar.surface.attach(Some(buf), 0, 0);
+                bar.surface.damage_buffer(0, 0, w as i32, h as i32);
+                bar.surface.commit();
+            }
+        }
+    }
+
+    fn render_header_top_bar(
+        &mut self,
+        oid: u32,
+        parsed: Option<&LiveHudSnapshot>,
+        header_key_part: &str,
+        qh: &QueueHandle<Self>,
+    ) {
+        let Some(shm) = &self.shm else {
+            return;
+        };
+        let (lw, scale, has_viewport, connector_name) = match self.header_bar_surfaces.get(&oid) {
+            Some(bar) => (
+                bar.width.max(1),
+                bar.scale.max(1.0),
+                bar.viewport.is_some(),
+                self.outputs
+                    .get(&oid)
+                    .map(|o| o.connector_name.clone())
+                    .unwrap_or_default(),
+            ),
+            None => return,
+        };
+        let render_scale = if has_viewport { scale } else { scale.round().max(1.0) };
+        let Some(snap_ref) = parsed.filter(|s| s.screen.is_empty() || s.screen == connector_name) else {
+            return;
+        };
+        let Some((w, h, bytes)) = self.bar_renderer.render_header_bar_argb8888(lw, render_scale, snap_ref) else {
+            return;
+        };
+        let Ok(file) = create_shm_file_with_bytes(&bytes) else {
+            return;
+        };
+        let stride = (w * 4) as i32;
+        let pool = shm.create_pool(file.as_fd(), bytes.len() as i32, qh, ());
+        let buffer = pool.create_buffer(0, w as i32, h as i32, stride, wl_shm::Format::Argb8888, qh, ());
+        pool.destroy();
+
+        let key = format!("{}@{:.2}|{}", lw, scale, header_key_part);
+        if let Some(bar) = self.header_bar_surfaces.get_mut(&oid) {
             bar.last_render_key = key;
             if let Some(old) = bar.active_buffer.replace(buffer) {
                 old.destroy();
@@ -2326,6 +2461,25 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, u32> for RiverAppState 
                     state.render_top_bar(oid, parsed.as_ref(), &bkey, clock_minute_bucket(), qh);
                     return;
                 }
+                if (modal_id & HEADER_BAR_SURFACE_ID_BASE) != 0 {
+                    let oid = modal_id & !HEADER_BAR_SURFACE_ID_BASE;
+                    if let Some(bar) = state.header_bar_surfaces.get_mut(&oid) {
+                        bar.configured = true;
+                        if width > 0 {
+                            bar.width = width;
+                        }
+                    }
+                    let raw = state.host_state.borrow().live_hud_json.clone();
+                    let parsed: Option<LiveHudSnapshot> = serde_json::from_str(&raw).ok();
+                    let hkey = parsed
+                        .as_ref()
+                        .map(|s| s.header_bar_render_key())
+                        .unwrap_or_default();
+                    if !hkey.is_empty() {
+                        state.render_header_top_bar(oid, parsed.as_ref(), &hkey, qh);
+                    }
+                    return;
+                }
                 if let Some(ms) = state.modal_surfaces.get_mut(&modal_id) {
                     ms.configured = true;
                 }
@@ -2352,6 +2506,23 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, u32> for RiverAppState 
                 if (modal_id & BAR_SURFACE_ID_BASE) != 0 {
                     let oid = modal_id & !BAR_SURFACE_ID_BASE;
                     if let Some(bar) = state.bar_surfaces.remove(&oid) {
+                        if let Some(buf) = bar.active_buffer {
+                            buf.destroy();
+                        }
+                        if let Some(fs) = bar.fractional_scale {
+                            fs.destroy();
+                        }
+                        if let Some(vp) = bar.viewport {
+                            vp.destroy();
+                        }
+                        bar.layer_surface.destroy();
+                        bar.surface.destroy();
+                    }
+                    return;
+                }
+                if (modal_id & HEADER_BAR_SURFACE_ID_BASE) != 0 {
+                    let oid = modal_id & !HEADER_BAR_SURFACE_ID_BASE;
+                    if let Some(bar) = state.header_bar_surfaces.remove(&oid) {
                         if let Some(buf) = bar.active_buffer {
                             buf.destroy();
                         }
@@ -2568,6 +2739,31 @@ impl Dispatch<wp_fractional_scale_v1::WpFractionalScaleV1, u32> for RiverAppStat
                         .map(|s| s.bar_render_key())
                         .unwrap_or_default();
                     state.render_top_bar(oid, parsed.as_ref(), &bkey, clock_minute_bucket(), qh);
+                }
+                return;
+            }
+            if (modal_id & HEADER_BAR_SURFACE_ID_BASE) != 0 {
+                let oid = modal_id & !HEADER_BAR_SURFACE_ID_BASE;
+                let should_redraw = if let Some(bar) = state.header_bar_surfaces.get_mut(&oid) {
+                    if (bar.scale - next_scale).abs() > 0.01 {
+                        bar.scale = next_scale;
+                        bar.configured
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if should_redraw {
+                    let raw = state.host_state.borrow().live_hud_json.clone();
+                    let parsed: Option<LiveHudSnapshot> = serde_json::from_str(&raw).ok();
+                    let hkey = parsed
+                        .as_ref()
+                        .map(|s| s.header_bar_render_key())
+                        .unwrap_or_default();
+                    if !hkey.is_empty() {
+                        state.render_header_top_bar(oid, parsed.as_ref(), &hkey, qh);
+                    }
                 }
                 return;
             }

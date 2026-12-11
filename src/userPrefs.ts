@@ -9,6 +9,7 @@ import {
 import { isLinux } from './platform';
 import { STATE } from './state';
 import type {
+  HeaderType,
   KeyOverrideEntry,
   MonitorPadding,
   UrgentReason,
@@ -28,6 +29,8 @@ interface StoredUserPrefs {
   keyOverrides?: KeyOverrideEntry[];
   hudVisible?: boolean;
   desktopBg?: boolean;
+  headerType?: HeaderType;
+  headerTypeExplicit?: boolean;
   demandAutoJump?: UrgentReason[];
   physicalPads?: Record<string, MonitorPadding>;
   showFrameTabBars?: boolean;
@@ -230,6 +233,8 @@ export function saveUserPrefs(): void {
     })),
     hudVisible: STATE.hudVisible,
     desktopBg: STATE.desktopBg,
+    headerType: STATE.headerType,
+    headerTypeExplicit: STATE.headerTypeExplicit,
     demandAutoJump: Array.from(STATE.demandAutoJump),
     physicalPads: { ...STATE.savedPhysicalPads },
     showFrameTabBars: CONFIG.SHOW_FRAME_TAB_BARS,
@@ -269,6 +274,14 @@ export function loadUserPrefs(): void {
     }
     if (typeof stored.desktopBg === 'boolean') {
       STATE.desktopBg = stored.desktopBg;
+    }
+    if (typeof stored.headerTypeExplicit === 'boolean') {
+      STATE.headerTypeExplicit = stored.headerTypeExplicit;
+    }
+    if (stored.headerType === 'top_bar' || stored.headerType === 'hud_bar') {
+      STATE.headerType = stored.headerType;
+    } else if (!STATE.headerTypeExplicit) {
+      STATE.headerType = STATE.desktopBg ? 'top_bar' : 'hud_bar';
     }
     if (Array.isArray(stored.demandAutoJump)) {
       const nextFlags = new Set<UrgentReason>();
@@ -324,6 +337,8 @@ export function resetUserPrefs(): void {
   STATE.commandHistory = [];
   STATE.hudVisible = true;
   STATE.desktopBg = isLinux();
+  STATE.headerTypeExplicit = false;
+  STATE.headerType = STATE.desktopBg ? 'top_bar' : 'hud_bar';
   STATE.demandAutoJump = new Set();
   STATE.savedPhysicalPads = {};
   STATE.fakeNotionWM = false;

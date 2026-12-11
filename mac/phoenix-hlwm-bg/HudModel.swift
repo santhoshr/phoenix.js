@@ -43,10 +43,23 @@ struct LiveHudWorkspace: Codable, Equatable {
     var isUrgent: Bool { urgent ?? false }
 }
 
+struct LiveHudHeaderTabs: Codable, Equatable {
+    var label: String?
+    var active: Bool?
+    var activeTab: Int?
+    var tabs: [String]?
+    var taggedTabs: [Bool]?
+    var urgentTabs: [Bool]?
+    var pseudoTabs: [Bool]?
+}
+
 struct LiveHudSnapshot: Codable, Equatable {
     var screen: String?
     var mode: String?
     var tabBarHeight: Double?
+    var headerType: String?
+    var hideTilingHeaders: Bool?
+    var headerTabs: LiveHudHeaderTabs?
     var activeWsIndex: Int?
     var activeWsName: String?
     var activeTitle: String?
@@ -89,15 +102,16 @@ struct LiveHudSnapshot: Codable, Equatable {
     /// Key capturing ONLY frame layout + gap + active frame (plus tabs in Notion mode).
     func framesRenderKey() -> String {
         let notion = isNotionMode
+        let hideHdr = (hideTilingHeaders ?? false) ? 1 : 0
         var s = notion
-            ? String(format: "m:notion|tbh:%.0f|g:%.1f|", resolvedTabBarHeight, resolvedGap)
-            : String(format: "g:%.1f|", resolvedGap)
+            ? String(format: "m:notion|tbh:%.0f|ht:%d|g:%.1f|", resolvedTabBarHeight, hideHdr, resolvedGap)
+            : String(format: "ht:%d|g:%.1f|", hideHdr, resolvedGap)
         for f in resolvedFrames {
             s += String(
                 format: "%@:%.4f,%.4f,%.4f,%.4f,%d,%d,%d;",
                 f.id, f.x, f.y, f.w, f.h, f.active ? 1 : 0, f.count, (f.urgent ?? false) ? 1 : 0
             )
-            if notion {
+            if notion && !(hideTilingHeaders ?? false) {
                 let at = f.activeTab ?? 0
                 let tabList = (f.tabs ?? []).joined(separator: "\u{1f}")
                 let tagBits = (f.taggedTabs ?? []).map { $0 ? "1" : "0" }.joined()
@@ -108,14 +122,33 @@ struct LiveHudSnapshot: Codable, Equatable {
         return s
     }
 
-    /// Key capturing ONLY top-bar content (tags + title + flags + minute bucket).
+    func headerTabsKey() -> String {
+        guard (headerType ?? "top_bar") != "hud_bar", let ht = headerTabs else {
+            return ""
+        }
+        let tabList = (ht.tabs ?? []).joined(separator: "\u{1f}")
+        let tagBits = (ht.taggedTabs ?? []).map { $0 ? "1" : "0" }.joined()
+        let urgBits = (ht.urgentTabs ?? []).map { $0 ? "1" : "0" }.joined()
+        let psBits = (ht.pseudoTabs ?? []).map { $0 ? "1" : "0" }.joined()
+        return "|ht:\(ht.label ?? ""):\((ht.active ?? false) ? 1 : 0):\(ht.activeTab ?? 0):\(tabList):\(tagBits):\(urgBits):\(psBits)"
+    }
+
+    /// Key capturing ONLY main status/top-bar content (Notion bottom bar excludes headerTabs; hlwm top bar includes headerTabs).
     func barRenderKey(minuteBucket: UInt64) -> String {
         let prefix = isNotionMode ? "mode:notion|" : ""
-        var s = "\(prefix)m:\(minuteBucket)|t:\(resolvedTitle)|f:\((floating ?? false) ? 1 : 0)|p:\((paused ?? false) ? 1 : 0)|"
+        let hType = headerType ?? "top_bar"
+        let htKey = isNotionMode ? "" : headerTabsKey()
+        var s = "\(prefix)htype:\(hType)|m:\(minuteBucket)|t:\(resolvedTitle)|f:\((floating ?? false) ? 1 : 0)|p:\((paused ?? false) ? 1 : 0)\(htKey)|"
         for w in resolvedWorkspaces {
             s += "\(w.index):\(w.isActive ? 1 : 0):\(w.isVisible ? 1 : 0):\(w.isUrgent ? 1 : 0):\(w.safeCount);"
         }
         return s
+    }
+
+    /// Key capturing ONLY momentary Notion top-bar headerTabs content.
+    func notionHeaderBarRenderKey() -> String {
+        guard isNotionMode, (headerType ?? "top_bar") != "hud_bar" else { return "" }
+        return headerTabsKey()
     }
 }
 

@@ -210,6 +210,10 @@ final class DesktopBgView: NSView {
             )
 
             // Segmented look_newviolet tab strip along the top edge of the frame
+            // (hidden whenever floating windows / Scratchpad / overlay headers are visible)
+            if snap.hideTilingHeaders ?? false {
+                continue
+            }
             let stripH = min(tabBarH, h)
             let stripY = y0
             let tabs = f.tabs ?? []

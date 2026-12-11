@@ -12,6 +12,7 @@ import {
   getFocusedVirtualMonitor,
   getScreenState,
   getVisibleWorkspaceIndices,
+  hasVisibleOverlayHeaderForScreen,
   isVirtualMonitorActiveForCurrentWs,
   recordWindowFocus,
   setEventGuard,
@@ -334,8 +335,11 @@ export function computeFrameClientRects(frame: FrameNode, rawRect: Rectangle, sc
   const n = frame.tabs.length;
   if (n === 0) return [];
   const stripH = getNotionTabStripHeight(scr);
+  const resolvedScr = scr || currentScreen();
+  const ss = resolvedScr ? getScreenState(resolvedScr) : null;
+  const hideStrip = Boolean(ss && hasVisibleOverlayHeaderForScreen(ss));
   const rect: Rectangle =
-    STATE.fakeNotionWM && STATE.desktopBg && rawRect.height > stripH + 40
+    STATE.fakeNotionWM && STATE.desktopBg && !hideStrip && !frame.isFloating && rawRect.height > stripH + 40
       ? {
           x: rawRect.x,
           y: rawRect.y + stripH,
@@ -729,8 +733,9 @@ function layoutZoomedContainer(
 
   const rawZoomRect = computeZoomRect(bounds);
   const stripH = getNotionTabStripHeight(scr);
+  const hideStrip = hasVisibleOverlayHeaderForScreen(getScreenState(scr));
   const zoomRect: Rectangle =
-    !isScratchpad && STATE.fakeNotionWM && STATE.desktopBg && rawZoomRect.height > stripH + 40
+    !isScratchpad && STATE.fakeNotionWM && STATE.desktopBg && !hideStrip && rawZoomRect.height > stripH + 40
       ? {
           x: rawZoomRect.x,
           y: rawZoomRect.y + stripH,

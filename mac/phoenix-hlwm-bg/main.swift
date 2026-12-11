@@ -97,28 +97,31 @@ final class PidLock {
 final class ScreenSurfacePair {
     let bgWindow: DesktopBgWindow
     let barWindow: TopBarWindow?
+    let notionTopBarWindow: TopBarWindow?
 
     init(screen: NSScreen, enableBar: Bool) {
         self.bgWindow = DesktopBgWindow(screen: screen)
-        self.barWindow = enableBar ? TopBarWindow(screen: screen) : nil
+        self.barWindow = enableBar ? TopBarWindow(screen: screen, headerOnly: false) : nil
+        self.notionTopBarWindow = enableBar ? TopBarWindow(screen: screen, headerOnly: true) : nil
     }
 
     func apply(snapshot: LiveHudSnapshot?, screen: NSScreen, minuteBucket: UInt64) {
         bgWindow.apply(snapshot: snapshot, screen: screen)
-        if let bar = barWindow {
-            let isFs = snapshot != nil && TopBarWindow.isScreenCoveredByFullscreenApp(screen)
-            bar.apply(snapshot: snapshot, screen: screen, minuteBucket: minuteBucket, hiddenByFullscreen: isFs)
-        }
+        let isFs = snapshot != nil && TopBarWindow.isScreenCoveredByFullscreenApp(screen)
+        barWindow?.apply(snapshot: snapshot, screen: screen, minuteBucket: minuteBucket, hiddenByFullscreen: isFs)
+        notionTopBarWindow?.apply(snapshot: snapshot, screen: screen, minuteBucket: minuteBucket, hiddenByFullscreen: isFs)
     }
 
     func hide() {
         bgWindow.orderOut(nil)
         barWindow?.orderOut(nil)
+        notionTopBarWindow?.orderOut(nil)
     }
 
     func closeAll() {
         bgWindow.close()
         barWindow?.close()
+        notionTopBarWindow?.close()
     }
 }
 

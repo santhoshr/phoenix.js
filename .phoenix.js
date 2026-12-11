@@ -410,6 +410,8 @@
     masterKeys: [],
     hudVisible: true,
     desktopBg: isLinux(),
+    headerType: isLinux() ? "top_bar" : "hud_bar",
+    headerTypeExplicit: false,
     savedPhysicalPads: {},
     hudModal: null,
     hudShown: false,
@@ -651,6 +653,38 @@
       if (isVirtualMonitorActiveForCurrentWs(vm, screenState)) set.add(vm.wsIndex);
     }
     return set;
+  }
+  function hasVisibleOverlayHeaderForScreen(screenState, visibleWsIndices) {
+    if (!screenState) return false;
+    if (screenState.scratchpad.visible) return true;
+    const visWs = visibleWsIndices || getVisibleWorkspaceIndices(screenState);
+    const groupedHashes = /* @__PURE__ */ new Set();
+    const hasNonEmptyFloat = (ws) => {
+      if (!ws) return false;
+      for (const ff of getContainerFloatingFrames(ws)) {
+        for (const h of ff.tabs) groupedHashes.add(h);
+        if (ff.tabs.length > 0) return true;
+      }
+      return false;
+    };
+    if (hasNonEmptyFloat(screenState.workspaces[screenState.activeWsIndex])) return true;
+    for (const wsIdx of visWs) {
+      if (wsIdx === screenState.activeWsIndex) continue;
+      if (hasNonEmptyFloat(screenState.workspaces[wsIdx])) return true;
+    }
+    if (STATE.floating.size > 0) {
+      for (const h of STATE.floating) {
+        if (groupedHashes.has(h)) continue;
+        const meta = STATE.windows[h];
+        if (!meta || !meta.win) continue;
+        const lp = meta.lastPlacement;
+        if (lp && lp.screenId && lp.screenId !== screenState.screenId) continue;
+        const isPinned = STATE.pinnedWindows.has(h);
+        const isVis = isPinned ? true : lp ? lp.isScratchpad ? screenState.scratchpad.visible : visWs.has(lp.wsIndex) : true;
+        if (isVis) return true;
+      }
+    }
+    return false;
   }
   function ensureContainerFloatingFrames(container) {
     if (!container) return [];
@@ -1891,6 +1925,8 @@
       })),
       hudVisible: STATE.hudVisible,
       desktopBg: STATE.desktopBg,
+      headerType: STATE.headerType,
+      headerTypeExplicit: STATE.headerTypeExplicit,
       demandAutoJump: Array.from(STATE.demandAutoJump),
       physicalPads: { ...STATE.savedPhysicalPads },
       showFrameTabBars: CONFIG.SHOW_FRAME_TAB_BARS,
@@ -1925,6 +1961,14 @@
       }
       if (typeof stored.desktopBg === "boolean") {
         STATE.desktopBg = stored.desktopBg;
+      }
+      if (typeof stored.headerTypeExplicit === "boolean") {
+        STATE.headerTypeExplicit = stored.headerTypeExplicit;
+      }
+      if (stored.headerType === "top_bar" || stored.headerType === "hud_bar") {
+        STATE.headerType = stored.headerType;
+      } else if (!STATE.headerTypeExplicit) {
+        STATE.headerType = STATE.desktopBg ? "top_bar" : "hud_bar";
       }
       if (Array.isArray(stored.demandAutoJump)) {
         const nextFlags = /* @__PURE__ */ new Set();
@@ -1975,6 +2019,8 @@
     STATE.commandHistory = [];
     STATE.hudVisible = true;
     STATE.desktopBg = isLinux();
+    STATE.headerTypeExplicit = false;
+    STATE.headerType = STATE.desktopBg ? "top_bar" : "hud_bar";
     STATE.demandAutoJump = /* @__PURE__ */ new Set();
     STATE.savedPhysicalPads = {};
     STATE.fakeNotionWM = false;
@@ -10305,7 +10351,10 @@
     const n = frame.tabs.length;
     if (n === 0) return [];
     const stripH = getNotionTabStripHeight(scr);
-    const rect = STATE.fakeNotionWM && STATE.desktopBg && rawRect.height > stripH + 40 ? {
+    const resolvedScr = scr || currentScreen();
+    const ss = resolvedScr ? getScreenState(resolvedScr) : null;
+    const hideStrip = Boolean(ss && hasVisibleOverlayHeaderForScreen(ss));
+    const rect = STATE.fakeNotionWM && STATE.desktopBg && !hideStrip && !frame.isFloating && rawRect.height > stripH + 40 ? {
       x: rawRect.x,
       y: rawRect.y + stripH,
       width: rawRect.width,
@@ -10605,7 +10654,8 @@
     }
     const rawZoomRect = computeZoomRect(bounds);
     const stripH = getNotionTabStripHeight(scr);
-    const zoomRect = !isScratchpad && STATE.fakeNotionWM && STATE.desktopBg && rawZoomRect.height > stripH + 40 ? {
+    const hideStrip = hasVisibleOverlayHeaderForScreen(getScreenState(scr));
+    const zoomRect = !isScratchpad && STATE.fakeNotionWM && STATE.desktopBg && !hideStrip && rawZoomRect.height > stripH + 40 ? {
       x: rawZoomRect.x,
       y: rawZoomRect.y + stripH,
       width: rawZoomRect.width,
@@ -11119,6 +11169,192 @@
   }
 
   // src/hud.ts
+  function buildFrameHeaderTabsPayload(f, label, active) {
+    const safeActive = f.tabs.length > 0 ? Math.max(0, Math.min(f.activeTab, f.tabs.length - 1)) : 0;
+    return {
+      label,
+      active,
+      activeTab: safeActive,
+      tabs: f.tabs.map((h) => getWindowShortName(h) || "Window"),
+      taggedTabs: f.tabs.map((h) => STATE.tagged.has(h)),
+      urgentTabs: f.tabs.map((h) => STATE.urgent.has(h)),
+      pseudoTabs: f.tabs.map((h) => STATE.pseudotiled.has(h))
+    };
+  }
+  function getVisibleFloatingOverlayInfo(ss, visibleWsIndices) {
+    const sp = ss.scratchpad;
+    const physWs = ss.workspaces[ss.activeWsIndex];
+    const focusedVm = getFocusedVirtualMonitor(ss);
+    const spFocused = Boolean(sp.visible && sp.focused);
+    let focusedHash = null;
+    try {
+      const fw = Window.focused();
+      if (fw) focusedHash = Number(fw.hash()) || null;
+    } catch (e) {
+    }
+    const groupedHashes = /* @__PURE__ */ new Set();
+    const visibleFloatingFrames = [];
+    const collectContainerFloats = (c, isContainerFocused, isScratchpad) => {
+      if (!c) return;
+      for (const ff of getContainerFloatingFrames(c)) {
+        for (const h of ff.tabs) groupedHashes.add(h);
+        if (ff.tabs.length > 0) {
+          visibleFloatingFrames.push({
+            ff,
+            isContainerFocused,
+            activeFloatId: c.activeFloatingFrameId,
+            isScratchpad
+          });
+        }
+      }
+    };
+    if (physWs) {
+      collectContainerFloats(physWs, !focusedVm && !spFocused, false);
+    }
+    for (const vm of ss.virtualMonitors) {
+      if (!isVirtualMonitorActiveForCurrentWs(vm, ss)) continue;
+      const vmWs = ss.workspaces[vm.wsIndex];
+      if (vmWs) {
+        collectContainerFloats(vmWs, Boolean(focusedVm && focusedVm.id === vm.id && !spFocused), false);
+      }
+    }
+    if (sp.visible) {
+      collectContainerFloats(sp, spFocused, true);
+    }
+    const visibleUngroupedFloats = [];
+    for (const h of STATE.floating) {
+      if (groupedHashes.has(h)) continue;
+      const meta = STATE.windows[h];
+      if (!meta || !meta.win) continue;
+      const lp = meta.lastPlacement;
+      if (lp && lp.screenId && lp.screenId !== ss.screenId) continue;
+      const isPinned = STATE.pinnedWindows.has(h);
+      const isVis = isPinned ? true : lp ? lp.isScratchpad ? sp.visible : lp.wsIndex === ss.activeWsIndex || visibleWsIndices.has(lp.wsIndex) : true;
+      if (!isVis || STATE.parked.has(h)) continue;
+      const rank = STATE.focusHistory.indexOf(h);
+      visibleUngroupedFloats.push({
+        hash: h,
+        isScratchpad: Boolean(lp && lp.isScratchpad),
+        rank: rank === -1 ? 999999 : rank
+      });
+    }
+    visibleUngroupedFloats.sort((a, b) => a.rank - b.rank);
+    const hasVisibleOverlayHeader = Boolean(sp.visible) || visibleFloatingFrames.length > 0 || visibleUngroupedFloats.length > 0;
+    if (!hasVisibleOverlayHeader) {
+      return { hasVisibleOverlayHeader: false, headerTabs: null };
+    }
+    const formatFfLabel = (ff) => {
+      const ah = ff.tabs[Math.min(ff.activeTab, Math.max(0, ff.tabs.length - 1))];
+      const pseudoBadge = ah && STATE.pseudotiled.has(ah) ? "◰" : "";
+      return `⧉${ff.id}${pseudoBadge}`;
+    };
+    if (focusedHash !== null) {
+      for (const item of visibleFloatingFrames) {
+        if (item.ff.tabs.includes(focusedHash)) {
+          return {
+            hasVisibleOverlayHeader: true,
+            headerTabs: buildFrameHeaderTabsPayload(item.ff, formatFfLabel(item.ff), true)
+          };
+        }
+      }
+      if (sp.visible && !sp.floating) {
+        for (const sf of getLeafFrames(sp.root)) {
+          if (sf.tabs.includes(focusedHash)) {
+            return {
+              hasVisibleOverlayHeader: true,
+              headerTabs: buildFrameHeaderTabsPayload(sf, sf.id, true)
+            };
+          }
+        }
+      }
+      const focusedUngrouped = visibleUngroupedFloats.find((u) => u.hash === focusedHash);
+      if (focusedUngrouped) {
+        const h = focusedUngrouped.hash;
+        return {
+          hasVisibleOverlayHeader: true,
+          headerTabs: {
+            label: focusedUngrouped.isScratchpad ? "SP☁" : "⧉Float",
+            active: true,
+            activeTab: 0,
+            tabs: [getWindowShortName(h) || "Window"],
+            taggedTabs: [STATE.tagged.has(h)],
+            urgentTabs: [STATE.urgent.has(h)],
+            pseudoTabs: [STATE.pseudotiled.has(h)]
+          }
+        };
+      }
+    }
+    if (sp.visible) {
+      if (sp.activeFloatingFrameId) {
+        const spFf = visibleFloatingFrames.find((x) => x.isScratchpad && x.ff.id === sp.activeFloatingFrameId);
+        if (spFf) {
+          return {
+            hasVisibleOverlayHeader: true,
+            headerTabs: buildFrameHeaderTabsPayload(spFf.ff, formatFfLabel(spFf.ff), spFocused)
+          };
+        }
+      }
+      if (!sp.floating) {
+        const spFrame = findFrameById(sp.root, sp.activeFrameId) || getLeafFrames(sp.root)[0];
+        if (spFrame) {
+          const spHasNonEmptyFloat = visibleFloatingFrames.some((x) => x.isScratchpad);
+          if (spFrame.tabs.length > 0 || !spHasNonEmptyFloat) {
+            return {
+              hasVisibleOverlayHeader: true,
+              headerTabs: buildFrameHeaderTabsPayload(
+                spFrame,
+                sp.zoomed ? `⤢ ${spFrame.id}` : spFrame.id,
+                spFocused && !sp.activeFloatingFrameId
+              )
+            };
+          }
+        }
+      }
+      const firstSpFf = visibleFloatingFrames.find((x) => x.isScratchpad);
+      if (firstSpFf) {
+        return {
+          hasVisibleOverlayHeader: true,
+          headerTabs: buildFrameHeaderTabsPayload(firstSpFf.ff, formatFfLabel(firstSpFf.ff), spFocused)
+        };
+      }
+    }
+    if (visibleFloatingFrames.length > 0) {
+      let best = visibleFloatingFrames[0];
+      let bestScore = Infinity;
+      for (const item of visibleFloatingFrames) {
+        const isActiveInContainer = item.isContainerFocused && item.activeFloatId === item.ff.id && !STATE.armedEmptyFrame;
+        const ah = item.ff.tabs[Math.min(item.ff.activeTab, item.ff.tabs.length - 1)];
+        const r = ah ? STATE.focusHistory.indexOf(ah) : -1;
+        const score = isActiveInContainer ? -1 : r === -1 ? 999999 : r;
+        if (score < bestScore) {
+          bestScore = score;
+          best = item;
+        }
+      }
+      const isFocusedFf = best.isContainerFocused && best.activeFloatId === best.ff.id && !STATE.armedEmptyFrame && (focusedHash === null || best.ff.tabs.includes(focusedHash));
+      return {
+        hasVisibleOverlayHeader: true,
+        headerTabs: buildFrameHeaderTabsPayload(best.ff, formatFfLabel(best.ff), isFocusedFf)
+      };
+    }
+    if (visibleUngroupedFloats.length > 0) {
+      const u = visibleUngroupedFloats[0];
+      const h = u.hash;
+      return {
+        hasVisibleOverlayHeader: true,
+        headerTabs: {
+          label: u.isScratchpad ? "SP☁" : "⧉Float",
+          active: focusedHash === h,
+          activeTab: 0,
+          tabs: [getWindowShortName(h) || "Window"],
+          taggedTabs: [STATE.tagged.has(h)],
+          urgentTabs: [STATE.urgent.has(h)],
+          pseudoTabs: [STATE.pseudotiled.has(h)]
+        }
+      };
+    }
+    return { hasVisibleOverlayHeader: true, headerTabs: null };
+  }
   function formatTreeDiagram(node, activeFrameId, indent) {
     const pad = indent || "";
     if (!node) return "";
@@ -11464,10 +11700,14 @@
       const statusParts = [];
       if (STATE.lastNavLabel) statusParts.push(STATE.lastNavLabel);
       if (STATE.lastActionLabel) statusParts.push(STATE.lastActionLabel);
+      const overlayState = getVisibleFloatingOverlayInfo(ss, visibleWsIndices);
       const payload = {
         screen: scr.identifier(),
         mode: isNotion ? "notion" : "hlwm",
         tabBarHeight: isNotion ? NOTION_TAB_STRIP_HEIGHT : 0,
+        headerType: STATE.headerType,
+        hideTilingHeaders: overlayState.hasVisibleOverlayHeader,
+        headerTabs: STATE.headerType === "top_bar" ? overlayState.headerTabs : null,
         activeWsIndex: ss.activeWsIndex,
         activeWsName: ws.name,
         activeTitle,
@@ -11685,10 +11925,22 @@
     const sp = ss.scratchpad;
     const spFocused = Boolean(sp.visible && sp.focused);
     const physWs = ss.workspaces[ss.activeWsIndex];
+    if (STATE.desktopBg && STATE.headerType === "top_bar") {
+      hideAllPooledFrameBars(0);
+      return;
+    }
+    const visibleWsIndices = /* @__PURE__ */ new Set();
+    for (const vm of ss.virtualMonitors) {
+      if (isVirtualMonitorActiveForCurrentWs(vm, ss)) {
+        visibleWsIndices.add(vm.wsIndex);
+      }
+    }
+    const overlayState = getVisibleFloatingOverlayInfo(ss, visibleWsIndices);
     const hasMultiTabFloat = getContainerFloatingFrames(physWs).some((f) => f.tabs.length > 1) || ss.virtualMonitors.some(
       (vm) => isVirtualMonitorActiveForCurrentWs(vm, ss) && getContainerFloatingFrames(ss.workspaces[vm.wsIndex]).some((f) => f.tabs.length > 1)
     ) || sp.visible && getContainerFloatingFrames(sp).some((f) => f.tabs.length > 1);
-    const floatOrScratchOnly = !CONFIG.SHOW_FRAME_TAB_BARS && (STATE.fakeNotionWM || hasMultiTabFloat);
+    const hudBarExplicitOverlay = STATE.desktopBg && STATE.headerType === "hud_bar" && overlayState.hasVisibleOverlayHeader;
+    const floatOrScratchOnly = !CONFIG.SHOW_FRAME_TAB_BARS && (STATE.fakeNotionWM || hasMultiTabFloat || hudBarExplicitOverlay);
     if (!CONFIG.SHOW_FRAME_TAB_BARS && !floatOrScratchOnly) {
       hideAllPooledFrameBars(0);
       return;
@@ -11715,8 +11967,10 @@
       bar.text = text;
       const bf = bar.frame();
       const barTop = aboveRect ? Math.max(svf.y, Math.round(rect.y - bf.height - 2)) : Math.round(rect.y + 2);
+      const rawX = STATE.desktopBg ? Math.round(rect.x + (rect.width - bf.width) / 2) : Math.round(rect.x + 4);
+      const barX = STATE.desktopBg ? Math.max(Math.round(svf.x + 2), Math.min(Math.round(svf.x + svf.width - bf.width - 2), rawX)) : rawX;
       const barRect = {
-        x: Math.round(rect.x + 4),
+        x: barX,
         y: barTop,
         width: bf.width,
         height: bf.height
@@ -11890,7 +12144,7 @@
       const spBounds = boxToRect(svf, sp.box);
       renderFloatingGroupBars(spFloatingFrames, sp.activeFloatingFrameId, spBounds, spFocused);
     }
-    if (!floatOrScratchOnly) {
+    if (!floatOrScratchOnly && !overlayState.hasVisibleOverlayHeader) {
       if (physWs && !physWs.floating) {
         renderTreeBars(
           physWs.root,
@@ -14634,6 +14888,9 @@
         if (a !== "toggle" && a !== "on" && a !== "off" && a !== "") return null;
         return () => {
           STATE.desktopBg = a === "on" ? true : a === "off" ? false : !STATE.desktopBg;
+          if (!STATE.headerTypeExplicit) {
+            STATE.headerType = STATE.desktopBg ? "top_bar" : "hud_bar";
+          }
           if (STATE.fakeNotionWM) {
             CONFIG.SHOW_FRAME_TAB_BARS = !STATE.desktopBg;
           }
@@ -14646,7 +14903,43 @@
             renderPersistentHUD(scr);
             renderFrameTabBars(scr);
           }
-          notifyToast(`Desktop BG: ${STATE.desktopBg ? "ON" : "OFF"}`, 1);
+          notifyToast(`Desktop BG: ${STATE.desktopBg ? "ON" : "OFF"} (header: ${STATE.headerType})`, 1.1);
+        };
+      }
+    },
+    {
+      name: "header_type",
+      options: "<top_bar|hud_bar|toggle|auto>",
+      defaultKeys: "none",
+      desc: "Tab header placement when desktop_bg is visible (top_bar default vs hud_bar)",
+      resolve: (arg) => {
+        const a = (arg || "toggle").trim().toLowerCase();
+        if (a !== "top_bar" && a !== "hud_bar" && a !== "toggle" && a !== "auto" && a !== "") return null;
+        return () => {
+          if (a === "auto") {
+            STATE.headerTypeExplicit = false;
+            STATE.headerType = STATE.desktopBg ? "top_bar" : "hud_bar";
+          } else if (a === "top_bar" || a === "hud_bar") {
+            STATE.headerTypeExplicit = true;
+            STATE.headerType = a;
+          } else {
+            STATE.headerTypeExplicit = true;
+            STATE.headerType = STATE.headerType === "top_bar" ? "hud_bar" : "top_bar";
+          }
+          saveUserPrefs();
+          const scr = currentScreen();
+          if (scr) {
+            applyLayout(scr, { forceResize: false, raiseAll: false, raiseActive: false, focusActive: false });
+            renderPersistentHUD(scr);
+            renderFrameTabBars(scr);
+          } else {
+            renderPersistentHUD();
+            renderFrameTabBars();
+          }
+          notifyToast(
+            `Header type: ${STATE.headerType}${STATE.headerTypeExplicit ? "" : " (auto)"}`,
+            1.1
+          );
         };
       }
     },

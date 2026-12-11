@@ -21,12 +21,15 @@ swiftc -O \
   -o "$OUT_BIN"
 
 chmod +x "$OUT_BIN"
+codesign --force --sign - "$OUT_BIN" >/dev/null 2>&1 || true
 echo "Built: $OUT_BIN"
 
 if [[ "${1:-}" == "--install" ]]; then
   INSTALL_DIR="${HOME}/.local/bin"
   mkdir -p "$INSTALL_DIR"
+  rm -f "$INSTALL_DIR/phoenix-hlwm-bg"
   cp "$OUT_BIN" "$INSTALL_DIR/phoenix-hlwm-bg"
   chmod +x "$INSTALL_DIR/phoenix-hlwm-bg"
+  codesign --force --sign - "$INSTALL_DIR/phoenix-hlwm-bg" >/dev/null 2>&1 || true
   echo "Installed: $INSTALL_DIR/phoenix-hlwm-bg"
 fi
