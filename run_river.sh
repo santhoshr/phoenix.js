@@ -21,6 +21,9 @@ Options:
   --release              Build & run the optimized release binary (default)
   --build                Force rebuilding .phoenix.js and phoenix-river
   --scale <factor>       Apply output scale via wlr-randr once River starts (e.g. --scale 2)
+  1x | 1.5x | 2x        Apply output scale via wlr-randr once River starts
+  --res <res>            Output resolution: default, pbp (1920x2160), or <W>x<H>
+  default | pbp | <W>x<H>  Output resolution via wlr-randr (default: monitor preferred; pbp: 1920x2160)
   --config <path>        Path to .phoenix.js (default: ./.phoenix.js)
   --attach <display>     Attach to an existing River WAYLAND_DISPLAY instead of spawning river
   -h, --help             Show this help
@@ -44,6 +47,38 @@ while [[ $# -gt 0 ]]; do
     --scale)
       SCALE_FACTOR="$2"
       shift 2
+      ;;
+    --res)
+      case "$2" in
+        default) RESOLUTION="" ;;
+        pbp) RESOLUTION="1920x2160" ;;
+        *) RESOLUTION="$2" ;;
+      esac
+      shift 2
+      ;;
+    default)
+      RESOLUTION=""
+      shift
+      ;;
+    pbp)
+      RESOLUTION="1920x2160"
+      shift
+      ;;
+    [0-9]*x[0-9]*)
+      if [[ "$1" =~ ^[0-9]+x[0-9]+$ ]]; then
+        RESOLUTION="$1"
+      else
+        EXTRA_ARGS+=("$1")
+      fi
+      shift
+      ;;
+    [0-9]*x)
+      if [[ "$1" =~ ^[0-9]+(\.[0-9]+)?x$ ]]; then
+        SCALE_FACTOR="${1%x}"
+      else
+        EXTRA_ARGS+=("$1")
+      fi
+      shift
       ;;
     --config)
       CONFIG_PATH="$2"
@@ -143,11 +178,18 @@ if [[ -n "$SCALE_FACTOR" ]]; then
   SCALE_ARGS=(--scale "$SCALE_FACTOR")
 fi
 WM_CMD="$(printf '%q ' "$BIN_PATH" --debug --config "$CONFIG_PATH" "${SCALE_ARGS[@]}" "${EXTRA_ARGS[@]}")"
+if [[ -n "$RESOLUTION" ]]; then
+  WLR_CMD="wlr-randr --output DP-2 --mode $(printf '%q' "$RESOLUTION")"
+  if [[ -n "$SCALE_FACTOR" ]]; then
+    WLR_CMD="$WLR_CMD --scale $(printf '%q' "$SCALE_FACTOR")"
+  fi
+  WM_CMD="$WLR_CMD || true; exec $WM_CMD"
+fi
 
-# Ensure river (and wlr-randr when --scale is requested) are available, falling back to nix-shell
+# Ensure river (and wlr-randr when --scale or resolution is requested) are available, falling back to nix-shell
 NEED_PKGS=()
 command -v river >/dev/null 2>&1 || NEED_PKGS+=("river")
-if [[ -n "$SCALE_FACTOR" ]] && ! command -v wlr-randr >/dev/null 2>&1; then
+if [[ -n "$SCALE_FACTOR" || -n "$RESOLUTION" ]] && ! command -v wlr-randr >/dev/null 2>&1; then
   NEED_PKGS+=("wlr-randr")
 fi
 
