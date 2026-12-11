@@ -431,7 +431,7 @@ public sealed class TopBarForm : Form
             var bg = isNotion ? (isGroupActive ? NotionTabEmptyActBrush : NotionTabUnfInactBrush) : HlwmTabActInactBrush;
             var hi = isNotion ? (isGroupActive ? NotionActiveHiBrush : NotionTabUnfInactHiBrush) : HlwmTabActInactHiBrush;
             var lo = isNotion ? (isGroupActive ? NotionActiveLoBrush : NotionTabUnfInactLoBrush) : HlwmTabActInactLoBrush;
-            var fg = isNotion ? (isGroupActive ? NotionMarkDimBrush : NotionEmptyTagFg) : emptyTagFg;
+            var fg = isNotion ? (isGroupActive ? NotionMarkDimBrush.Color : NotionEmptyTagFg) : emptyTagFg;
             int ew = Math.Clamp(MeasureWidth(g, emptyText, _tabFont) + (int)Math.Round(24.0f * scale), (int)Math.Round(110.0f * scale), (int)Math.Round(220.0f * scale));
             items.Add((emptyText, ew, bg, hi, lo, fg, _tabFont, false, false));
         }
