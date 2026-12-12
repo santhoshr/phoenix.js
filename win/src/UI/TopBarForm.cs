@@ -88,6 +88,8 @@ public sealed class TopBarForm : Form
 
     public bool HeaderOnly { get; set; }
 
+    public bool BandOnly { get; set; }
+
     public TopBarForm()
     {
         FormBorderStyle = FormBorderStyle.None;
@@ -170,8 +172,11 @@ public sealed class TopBarForm : Form
     public void UpdateSnapshot(LiveHudSnapshot snapshot, Rectangle monitorWorkArea, uint dpi, bool hiddenByFullscreen = false, bool forceRepaint = false)
     {
         _snapshot = snapshot;
-        int barH = ComputeBarHeight(dpi);
-        int barTop = (!HeaderOnly && snapshot.IsNotionMode) ? (monitorWorkArea.Bottom - barH) : monitorWorkArea.Top;
+        int rowH = ComputeBarHeight(dpi);
+        int barH = rowH * (HeaderOnly && !BandOnly ? snapshot.HeaderBarRows : 1);
+        int barTop = (!HeaderOnly && snapshot.IsNotionMode)
+            ? (monitorWorkArea.Bottom - barH)
+            : monitorWorkArea.Top + (BandOnly ? rowH : 0);
         var bounds = new Rectangle(monitorWorkArea.Left, barTop, monitorWorkArea.Width, barH);
         bool boundsChanged = _targetBounds != bounds;
         _targetBounds = bounds;
@@ -268,18 +273,43 @@ public sealed class TopBarForm : Form
         int padX = (int)Math.Round(5.0f * scale);
         int cursorX = (int)Math.Round(2.0f * scale);
 
+        if (BandOnly)
+        {
+            if (snap is not null && snap.IsNotionMode && snap.IsFloatingBelowHeaderMode)
+            {
+                DrawFloatingRows(g, snap, scale, 0, Height);
+            }
+            return;
+        }
+
         if (HeaderOnly)
         {
             if (snap is not null &&
                 snap.IsNotionMode &&
                 !string.Equals(snap.HeaderType, "hud_bar", StringComparison.OrdinalIgnoreCase) &&
-                snap.HeaderTabs is { } topHt)
+                !snap.IsWsBarHeaderMode)
             {
-                DrawCenteredHeaderTabs(
-                    g, topHt, isNotion: true, scale,
-                    cursorX + (int)Math.Round(6.0f * scale),
-                    Width - (int)Math.Round(8.0f * scale),
-                    titleFg, visibleTagFg, emptyTagFg);
+                if (string.Equals(snap.HeaderType, "top_bar_overwrite", StringComparison.OrdinalIgnoreCase))
+                {
+                    DrawOverwriteBar(g, snap, scale);
+                }
+                else if (snap.IsFloatingBandHeaderMode)
+                {
+                    DrawFloatingBandBar(g, snap, scale);
+                }
+                else if (snap.IsFloatingBelowHeaderMode)
+                {
+                    bool anyFfActive = snap.FloatingBars.Any(b => b.Active);
+                    DrawTilingRows(g, snap, scale, 0, Height, anyFfActive);
+                }
+                else if (snap.HeaderTabs is { } topHt)
+                {
+                    DrawCenteredHeaderTabs(
+                        g, topHt, isNotion: true, scale,
+                        cursorX + (int)Math.Round(6.0f * scale),
+                        Width - (int)Math.Round(8.0f * scale),
+                        titleFg, visibleTagFg, emptyTagFg);
+                }
             }
             return;
         }
@@ -327,6 +357,10 @@ public sealed class TopBarForm : Form
                 !isNotion &&
                 !string.Equals(snap.HeaderType, "hud_bar", StringComparison.OrdinalIgnoreCase) &&
                 snap.HeaderTabs is not null;
+            // ws_bar: floating buttons after the title and a divider,
+            // position-matched and clipped to the leftover title zone.
+            bool showWsBars = isNotion && snap.IsWsBarHeaderMode && snap.FloatingBars.Count > 0;
+            int wsRegionMin = cursorX;
             if (!showInlineHeaderTabs)
             {
                 // Active window title
@@ -339,8 +373,21 @@ public sealed class TopBarForm : Form
                         string clipped = title.Length > 64 ? string.Concat(title.AsSpan(0, 63), "~") : title;
                         var titleRect = new Rectangle(cursorX, 0, maxTitleW, Height);
                         TextRenderer.DrawText(g, clipped, _font, titleRect, titleFg, TitleDrawFlags);
+                        wsRegionMin = cursorX + Math.Min(MeasureWidth(g, clipped), maxTitleW);
                     }
                 }
+            }
+            if (showWsBars)
+            {
+                if (wsRegionMin > cursorX)
+                {
+                    const string div = "| ";
+                    int divW = MeasureWidth(g, div);
+                    DrawSegment(g, div, wsRegionMin + (int)Math.Round(4.0f * scale), divW, sepColor);
+                    wsRegionMin += (int)Math.Round(4.0f * scale) + divW;
+                }
+                int regionMax = Math.Max(wsRegionMin + 24, Width - (int)Math.Round(180.0f * scale));
+                DrawFloatingRows(g, snap, scale, 0, Height, regionMin: wsRegionMin, regionMax: regionMax);
             }
         }
 
@@ -361,6 +408,22 @@ public sealed class TopBarForm : Form
 
         int clockX = Math.Max(cursorX + 8, Width - totalW - (int)Math.Round(6.0f * scale));
         int rx = clockX;
+
+        // Single floating indicator before the clock: visible floating
+        // clients, plus tiled tabs when the workspace itself floats.
+        if (snap is not null)
+        {
+            int floatCount = 0;
+            foreach (var b in snap.FloatingBars) floatCount += b.Tabs?.Count ?? 0;
+            if (snap.Floating) foreach (var f in snap.Frames) floatCount += f.Count;
+            if (floatCount > 0)
+            {
+                string ind = $"⧉{floatCount}";
+                int indW = MeasureWidth(g, ind);
+                DrawSegment(g, ind, clockX - indW - (int)Math.Round(8.0f * scale), indW, titleFg);
+            }
+        }
+
         DrawSegment(g, sepL, rx, wSepL, sepColor); rx += wSepL;
         DrawSegment(g, hhmm, rx, wHm, titleFg); rx += wHm;
         DrawSegment(g, midDate, rx, wMid, dateMidFg); rx += wMid;
@@ -576,6 +639,217 @@ public sealed class TopBarForm : Form
             gx += bw + (i < items.Count - 1 ? segGap : 0);
         }
         return startX;
+    }
+
+    /// <summary>
+    /// `top_bar_overwrite`: tiling segments position-matched along the band with
+    /// floating rows superimposed (x-offset cascade on overlap). Focus flips both
+    /// emphasis and z-order: the focused group paints front and bright, the other
+    /// paints behind and muted.
+    /// </summary>
+    private void DrawOverwriteBar(Graphics g, LiveHudSnapshot snap, float scale)
+    {
+        bool anyFfActive = snap.FloatingBars.Any(b => b.Active);
+        if (anyFfActive)
+        {
+            DrawTilingRows(g, snap, scale, 0, Height, true);
+            DrawFloatingRows(g, snap, scale, 0, Height);
+        }
+        else
+        {
+            DrawFloatingRows(g, snap, scale, 0, Height);
+            DrawTilingRows(g, snap, scale, 0, Height, false);
+        }
+    }
+
+    /// <summary>
+    /// `top_bar_floating_above`: dedicated top-most band. Upper row holds floating
+    /// rows, lower row holds tiling segments; same focus-driven emphasis flip.
+    /// </summary>
+    private void DrawFloatingBandBar(Graphics g, LiveHudSnapshot snap, float scale)
+    {
+        bool anyFfActive = snap.FloatingBars.Any(b => b.Active);
+        int rowH = Height / 2;
+        DrawFloatingRows(g, snap, scale, 0, rowH);
+        DrawTilingRows(g, snap, scale, rowH, Height - rowH, anyFfActive);
+    }
+
+    private void DrawTilingRows(Graphics g, LiveHudSnapshot snap, float scale, int y, int h, bool muted)
+    {
+        foreach (var f in snap.Frames)
+        {
+            DrawPositionedRow(
+                g, f.Tabs, f.ActiveTab, f.Active, f.TaggedTabs, f.UrgentTabs, null,
+                (float)f.X * Width, (float)f.W * Width, y, h, scale, muted);
+        }
+    }
+
+    private void DrawFloatingRows(Graphics g, LiveHudSnapshot snap, float scale, int y, int h, float regionMin = 0.0f, int? regionMax = null)
+    {
+        int rMax = regionMax ?? Width;
+        // Cascade geometry in payload order (stable under focus changes), then
+        // paint inactive rows first so an active row always lands in front.
+        var placed = new List<(float L, float R)>();
+        var draws = new List<(LiveHudFloatingBar B, float Cx, float Cw)>();
+        foreach (var b in snap.FloatingBars)
+        {
+            float bx = (float)b.X * Width;
+            float bw = (float)b.W * Width;
+            int overlaps = placed.Count(p => p.L < bx + bw && bx < p.R);
+            placed.Add((bx, bx + bw));
+            float cx = Math.Max(bx + overlaps * 10.0f * scale, regionMin);
+            float cw = Math.Min(bx + bw, rMax) - cx;
+            if (cw <= 24.0f) continue;
+            draws.Add((b, cx, cw));
+        }
+        foreach (bool paintActive in new[] { false, true })
+        {
+            foreach (var (b, cx, cw) in draws.Where(d => d.B.Active == paintActive))
+            {
+                DrawPositionedRow(
+                    g, b.Tabs, b.ActiveTab, b.Active, b.TaggedTabs, b.UrgentTabs, b.PseudoTabs,
+                    cx, cw, y, h, scale, !b.Active);
+            }
+        }
+    }
+
+    private void DrawPositionedRow(
+        Graphics g,
+        List<string>? tabs,
+        int activeIdx,
+        bool groupActive,
+        List<bool>? tagged,
+        List<bool>? urgent,
+        List<bool>? pseudo,
+        float x,
+        float width,
+        int y,
+        int h,
+        float scale,
+        bool muted)
+    {
+        int x0 = Math.Max(0, (int)Math.Round(x));
+        float availW = Math.Min(x + width, Width) - x0;
+        if (availW <= 24 || h < 8) return;
+
+        int bevel = Math.Max(1, (int)Math.Round(1.0f * scale));
+        int textPad = Math.Max(4, (int)Math.Round(6.0f * scale));
+        int markInset = bevel + Math.Max(1, (int)Math.Round(1.5f * scale));
+        int markArm = Math.Max(4, (int)Math.Round(6.0f * scale));
+        int markStroke = Math.Max(1, (int)Math.Round(2.0f * scale));
+
+        bool empty = tabs is null || tabs.Count == 0;
+        var names = new List<string>();
+        if (empty)
+        {
+            names.Add("<empty>");
+        }
+        else
+        {
+            for (int i = 0; i < tabs!.Count; i++)
+            {
+                bool isPsu = pseudo is not null && i < pseudo.Count && pseudo[i];
+                string baseName = tabs[i] ?? "Window";
+                names.Add(isPsu ? $"{baseName} ◰" : baseName);
+            }
+        }
+        int sel = empty ? -1 : Math.Clamp(activeIdx, 0, names.Count - 1);
+        int segGap = names.Count > 1 ? bevel : 0;
+
+        var widths = new List<int>(names.Count);
+        foreach (string n in names)
+        {
+            widths.Add(Math.Clamp(
+                MeasureWidth(g, n, _tabFont) + (int)Math.Round(24.0f * scale),
+                (int)Math.Round(96.0f * scale),
+                (int)Math.Round(220.0f * scale)));
+        }
+        int totalGap = segGap * Math.Max(0, names.Count - 1);
+        int rawSum = 0;
+        foreach (int w0 in widths) rawSum += w0;
+        float scaleDown = rawSum + totalGap > availW
+            ? Math.Max(0.1f, (availW - totalGap) / Math.Max(1, rawSum))
+            : 1.0f;
+
+        int gx = x0;
+        for (int i = 0; i < names.Count; i++)
+        {
+            int w = (int)Math.Round(widths[i] * scaleDown);
+            if (w < 8) continue;
+            int segW = Math.Min(w, (int)(x0 + availW - gx));
+            if (segW < 8) break;
+
+            bool isSel = i == sel;
+            bool isTag = tagged is not null && i < tagged.Count && tagged[i];
+            bool isUrg = urgent is not null && i < urgent.Count && urgent[i];
+
+            Brush bg, hi, lo;
+            Color fg;
+            Font segFont;
+            if (isUrg)
+            {
+                bg = isSel ? NotionUrgentSelBrush : NotionUrgentTagBrush;
+                hi = NotionUrgentBorderBrush;
+                lo = NotionUrgentBorderBrush;
+                fg = Color.White;
+                segFont = isSel ? _tabBoldFont : _tabFont;
+            }
+            else if (muted || empty)
+            {
+                bg = NotionTabUnfInactBrush;
+                hi = NotionTabUnfInactHiBrush;
+                lo = NotionTabUnfInactLoBrush;
+                fg = NotionTabUnfInactFg;
+                segFont = _tabFont;
+            }
+            else if (groupActive && isSel)
+            {
+                bg = NotionActiveTagBrush;
+                hi = NotionActiveHiBrush;
+                lo = NotionActiveLoBrush;
+                fg = Color.White;
+                segFont = _tabBoldFont;
+            }
+            else if (groupActive)
+            {
+                bg = NotionTabActInactBrush;
+                hi = NotionTabActInactHiBrush;
+                lo = NotionTabActInactLoBrush;
+                fg = NotionTabActInactFg;
+                segFont = _tabFont;
+            }
+            else if (isSel)
+            {
+                bg = NotionTabUnfActBrush;
+                hi = NotionTabUnfActHiBrush;
+                lo = NotionTabUnfActLoBrush;
+                fg = NotionVisibleTagFg;
+                segFont = _tabFont;
+            }
+            else
+            {
+                bg = NotionTabUnfInactBrush;
+                hi = NotionTabUnfInactHiBrush;
+                lo = NotionTabUnfInactLoBrush;
+                fg = NotionTabUnfInactFg;
+                segFont = _tabFont;
+            }
+
+            var segRect = new Rectangle(gx, y, segW, h);
+            DrawBeveledBox(g, segRect, bg, hi, lo, bevel);
+            if (isTag && segRect.Width > markInset * 2 + markArm && segRect.Height > markInset + markArm)
+            {
+                g.FillRectangle(Brushes.White, segRect.Right - markInset - markArm, segRect.Top + markInset, markArm, markStroke);
+                g.FillRectangle(Brushes.White, segRect.Right - markInset - markStroke, segRect.Top + markInset, markStroke, markArm);
+            }
+            if (segRect.Width > textPad * 2 + 4)
+            {
+                var labelRect = new Rectangle(segRect.X + textPad, y, segRect.Width - textPad * 2, h);
+                TextRenderer.DrawText(g, names[i], segFont, labelRect, fg, CenteredTabFlags);
+            }
+            gx += segW + segGap;
+            if (gx >= x0 + availW) break;
+        }
     }
 
     private static void DrawBeveledBox(Graphics g, Rectangle rect, Brush fillBrush, Brush hiBrush, Brush loBrush, int t)

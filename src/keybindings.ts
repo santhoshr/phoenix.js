@@ -1779,7 +1779,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
       return () => {
         STATE.desktopBg = a === 'on' ? true : a === 'off' ? false : !STATE.desktopBg;
         if (!STATE.headerTypeExplicit) {
-          STATE.headerType = STATE.desktopBg ? 'top_bar' : 'hud_bar';
+          STATE.headerType = STATE.desktopBg ? 'top_bar_active' : 'hud_bar';
         }
         if (STATE.fakeNotionWM) {
           CONFIG.SHOW_FRAME_TAB_BARS = !STATE.desktopBg;
@@ -1799,23 +1799,41 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
   },
   {
     name: 'header_type',
-    options: '<top_bar|hud_bar|toggle|auto>',
+    options: '<top_bar_active|top_bar_floating_above|top_bar_floating_below|top_bar_overwrite|ws_bar|hud_bar|auto>',
     defaultKeys: 'none',
-    desc: 'Tab header placement when desktop_bg is visible (top_bar default vs hud_bar)',
+    desc: 'Tab header placement: active-only, floating band above/below tiling, overwrite (superimposed), workspace bar, or hud bar',
     resolve: (arg) => {
-      const a = (arg || 'toggle').trim().toLowerCase();
-      if (a !== 'top_bar' && a !== 'hud_bar' && a !== 'toggle' && a !== 'auto' && a !== '') return null;
+      const raw = (arg || '').trim().toLowerCase();
+      const a =
+        raw === 'top_bar' ? 'top_bar_active' : raw === 'top_bar_floating' ? 'top_bar_floating_above' : raw;
+      if (
+        a !== 'top_bar_active' &&
+        a !== 'top_bar_floating_above' &&
+        a !== 'top_bar_floating_below' &&
+        a !== 'top_bar_overwrite' &&
+        a !== 'ws_bar' &&
+        a !== 'hud_bar' &&
+        a !== 'auto' &&
+        a !== ''
+      ) {
+        return null;
+      }
       return () => {
         if (a === 'auto') {
           STATE.headerTypeExplicit = false;
-          STATE.headerType = STATE.desktopBg ? 'top_bar' : 'hud_bar';
-        } else if (a === 'top_bar' || a === 'hud_bar') {
+          STATE.headerType = STATE.desktopBg ? 'top_bar_active' : 'hud_bar';
+        } else if (
+          a === 'top_bar_active' ||
+          a === 'top_bar_floating_above' ||
+          a === 'top_bar_floating_below' ||
+          a === 'top_bar_overwrite' ||
+          a === 'ws_bar' ||
+          a === 'hud_bar'
+        ) {
           STATE.headerTypeExplicit = true;
           STATE.headerType = a;
-        } else {
-          STATE.headerTypeExplicit = true;
-          STATE.headerType = STATE.headerType === 'top_bar' ? 'hud_bar' : 'top_bar';
         }
+        // No arg: report current value without changing it.
         saveUserPrefs();
         const scr = currentScreen();
         if (scr) {

@@ -53,6 +53,18 @@ struct LiveHudHeaderTabs: Codable, Equatable {
     var pseudoTabs: [Bool]?
 }
 
+struct LiveHudFloatingBar: Codable, Equatable {
+    var label: String?
+    var active: Bool?
+    var activeTab: Int?
+    var tabs: [String]?
+    var taggedTabs: [Bool]?
+    var urgentTabs: [Bool]?
+    var pseudoTabs: [Bool]?
+    var x: Double = 0
+    var w: Double = 0
+}
+
 struct LiveHudSnapshot: Codable, Equatable {
     var screen: String?
     var mode: String?
@@ -60,6 +72,7 @@ struct LiveHudSnapshot: Codable, Equatable {
     var headerType: String?
     var hideTilingHeaders: Bool?
     var headerTabs: LiveHudHeaderTabs?
+    var floatingBars: [LiveHudFloatingBar]?
     var activeWsIndex: Int?
     var activeWsName: String?
     var activeTitle: String?
@@ -95,6 +108,10 @@ struct LiveHudSnapshot: Codable, Equatable {
         frames ?? []
     }
 
+    var resolvedFloatingBars: [LiveHudFloatingBar] {
+        floatingBars ?? []
+    }
+
     var resolvedWorkspaces: [LiveHudWorkspace] {
         workspaces ?? []
     }
@@ -123,7 +140,7 @@ struct LiveHudSnapshot: Codable, Equatable {
     }
 
     func headerTabsKey() -> String {
-        guard (headerType ?? "top_bar") != "hud_bar", let ht = headerTabs else {
+        guard (headerType ?? "top_bar_active") != "hud_bar", let ht = headerTabs else {
             return ""
         }
         let tabList = (ht.tabs ?? []).joined(separator: "\u{1f}")
@@ -136,9 +153,15 @@ struct LiveHudSnapshot: Codable, Equatable {
     /// Key capturing ONLY main status/top-bar content (Notion bottom bar excludes headerTabs; hlwm top bar includes headerTabs).
     func barRenderKey(minuteBucket: UInt64) -> String {
         let prefix = isNotionMode ? "mode:notion|" : ""
-        let hType = headerType ?? "top_bar"
+        let hType = headerType ?? "top_bar_active"
         let htKey = isNotionMode ? "" : headerTabsKey()
+        // Floating indicator (before clock) and ws_bar buttons need float data
+        // in every mode.
         var s = "\(prefix)htype:\(hType)|m:\(minuteBucket)|t:\(resolvedTitle)|f:\((floating ?? false) ? 1 : 0)|p:\((paused ?? false) ? 1 : 0)\(htKey)|"
+        s += floatingBarsKey()
+        for f in resolvedFrames {
+            s += "\(f.id):\(f.count);"
+        }
         for w in resolvedWorkspaces {
             s += "\(w.index):\(w.isActive ? 1 : 0):\(w.isVisible ? 1 : 0):\(w.isUrgent ? 1 : 0):\(w.safeCount);"
         }
@@ -146,9 +169,52 @@ struct LiveHudSnapshot: Codable, Equatable {
     }
 
     /// Key capturing ONLY momentary Notion top-bar headerTabs content.
+    func floatingBarsKey() -> String {
+        var s = ""
+        for b in resolvedFloatingBars {
+            let tabList = (b.tabs ?? []).joined(separator: "\u{1f}")
+            let urgBits = (b.urgentTabs ?? []).map { $0 ? "1" : "0" }.joined()
+            s += String(
+                format: "|fb:%@:%.3f,%.3f,%d,%d,%@:%@;",
+                b.label ?? "", b.x, b.w, (b.active ?? false) ? 1 : 0, b.activeTab ?? 0, tabList, urgBits
+            )
+        }
+        return s
+    }
+
+    func positionedFramesKey() -> String {
+        var s = ""
+        for f in resolvedFrames {
+            let tabList = (f.tabs ?? []).joined(separator: "\u{1f}")
+            let urgBits = (f.urgentTabs ?? []).map { $0 ? "1" : "0" }.joined()
+            s += String(
+                format: "%@:%.3f,%.3f,%d,%d,%@:%@;",
+                f.id, f.x, f.w, f.active ? 1 : 0, f.activeTab ?? 0, tabList, urgBits
+            )
+        }
+        return s
+    }
+
     func notionHeaderBarRenderKey() -> String {
-        guard isNotionMode, (headerType ?? "top_bar") != "hud_bar" else { return "" }
-        return headerTabsKey()
+        guard isNotionMode else { return "" }
+        let hType = headerType ?? "top_bar_active"
+        guard hType != "hud_bar" && hType != "ws_bar" else { return "" }
+        // Below mode shows tiling rows only (floating rows live in the separate band).
+        if hType == "top_bar_floating_below" {
+            return positionedFramesKey()
+        }
+        var s = headerTabsKey()
+        if hType == "top_bar_overwrite" || hType == "top_bar_floating_above" {
+            s += floatingBarsKey()
+            s += positionedFramesKey()
+        }
+        return s
+    }
+
+    /// Render key for the separate floating band (`top_bar_floating_below`).
+    func notionHeaderBandRenderKey() -> String {
+        guard isNotionMode, headerType == "top_bar_floating_below" else { return "" }
+        return floatingBarsKey()
     }
 }
 

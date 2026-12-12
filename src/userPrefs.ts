@@ -278,10 +278,21 @@ export function loadUserPrefs(): void {
     if (typeof stored.headerTypeExplicit === 'boolean') {
       STATE.headerTypeExplicit = stored.headerTypeExplicit;
     }
-    if (stored.headerType === 'top_bar' || stored.headerType === 'hud_bar') {
+    if (
+      stored.headerType === 'top_bar_active' ||
+      stored.headerType === 'top_bar_floating_above' ||
+      stored.headerType === 'top_bar_floating_below' ||
+      stored.headerType === 'top_bar_overwrite' ||
+      stored.headerType === 'ws_bar' ||
+      stored.headerType === 'hud_bar'
+    ) {
       STATE.headerType = stored.headerType;
+    } else if ((stored.headerType as unknown as string) === 'top_bar') {
+      STATE.headerType = 'top_bar_active';
+    } else if ((stored.headerType as unknown as string) === 'top_bar_floating') {
+      STATE.headerType = 'top_bar_floating_above';
     } else if (!STATE.headerTypeExplicit) {
-      STATE.headerType = STATE.desktopBg ? 'top_bar' : 'hud_bar';
+      STATE.headerType = STATE.desktopBg ? 'top_bar_active' : 'hud_bar';
     }
     if (Array.isArray(stored.demandAutoJump)) {
       const nextFlags = new Set<UrgentReason>();
@@ -338,7 +349,7 @@ export function resetUserPrefs(): void {
   STATE.hudVisible = true;
   STATE.desktopBg = isLinux();
   STATE.headerTypeExplicit = false;
-  STATE.headerType = STATE.desktopBg ? 'top_bar' : 'hud_bar';
+  STATE.headerType = STATE.desktopBg ? 'top_bar_active' : 'hud_bar';
   STATE.demandAutoJump = new Set();
   STATE.savedPhysicalPads = {};
   STATE.fakeNotionWM = false;

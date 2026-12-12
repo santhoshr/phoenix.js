@@ -84,7 +84,7 @@ export const STATE: WMState = {
   masterKeys: [],
   hudVisible: true,
   desktopBg: isLinux(),
-  headerType: isLinux() ? 'top_bar' : 'hud_bar',
+  headerType: isLinux() ? 'top_bar_active' : 'hud_bar',
   headerTypeExplicit: false,
   savedPhysicalPads: {},
   hudModal: null,
@@ -321,6 +321,10 @@ export function getEffectiveMonitorBoxes(screenState: ScreenState): {
   return { physicalBox: physBox, vmBoxes: boxes };
 }
 
+export function isFloatingBandHeaderType(ht: string): boolean {
+  return ht === 'top_bar_floating_above' || ht === 'top_bar_floating_below';
+}
+
 export function getEffectivePhysicalBounds(
   screenState: ScreenState,
   svf: Rectangle,
@@ -334,10 +338,25 @@ export function getEffectivePhysicalBounds(
     STATE.fakeNotionWM && STATE.desktopBg
       ? Math.ceil(18 * (scr ? getScreenScale(scr) : getScreenScaleById(screenState.screenId)))
       : 0;
+  // A 2-row floating header band extends past the menu bar into client space:
+  // reserve the overlap at the top so client title bars never slide under it.
+  let topBandOverlap = 0;
+  if (STATE.fakeNotionWM && STATE.desktopBg && isFloatingBandHeaderType(STATE.headerType)) {
+    const scale = scr ? getScreenScale(scr) : getScreenScaleById(screenState.screenId);
+    const bandH = Math.ceil(2 * 18 * scale);
+    let chromeH = 24;
+    try {
+      const full = scr
+        ? scr.flippedFrame()
+        : Screen.all().find((s) => s.identifier() === screenState.screenId)?.flippedFrame();
+      if (full) chromeH = Math.max(0, svf.y - full.y);
+    } catch (e) {}
+    topBandOverlap = Math.max(0, bandH - chromeH);
+  }
   const effectivePad: MonitorPadding | undefined =
     STATE.fakeNotionWM && STATE.desktopBg
       ? {
-          top: 0,
+          top: topBandOverlap,
           right: rawPad?.right || 0,
           bottom: Math.max(bottomBarH, rawPad?.bottom || 0),
           left: rawPad?.left || 0,

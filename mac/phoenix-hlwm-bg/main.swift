@@ -98,11 +98,13 @@ final class ScreenSurfacePair {
     let bgWindow: DesktopBgWindow
     let barWindow: TopBarWindow?
     let notionTopBarWindow: TopBarWindow?
+    let notionBandWindow: TopBarWindow?
 
     init(screen: NSScreen, enableBar: Bool) {
         self.bgWindow = DesktopBgWindow(screen: screen)
         self.barWindow = enableBar ? TopBarWindow(screen: screen, headerOnly: false) : nil
         self.notionTopBarWindow = enableBar ? TopBarWindow(screen: screen, headerOnly: true) : nil
+        self.notionBandWindow = enableBar ? TopBarWindow(screen: screen, headerOnly: true, bandOnly: true) : nil
     }
 
     func apply(snapshot: LiveHudSnapshot?, screen: NSScreen, minuteBucket: UInt64) {
@@ -110,18 +112,21 @@ final class ScreenSurfacePair {
         let isFs = snapshot != nil && TopBarWindow.isScreenCoveredByFullscreenApp(screen)
         barWindow?.apply(snapshot: snapshot, screen: screen, minuteBucket: minuteBucket, hiddenByFullscreen: isFs)
         notionTopBarWindow?.apply(snapshot: snapshot, screen: screen, minuteBucket: minuteBucket, hiddenByFullscreen: isFs)
+        notionBandWindow?.apply(snapshot: snapshot, screen: screen, minuteBucket: minuteBucket, hiddenByFullscreen: isFs)
     }
 
     func hide() {
         bgWindow.orderOut(nil)
         barWindow?.orderOut(nil)
         notionTopBarWindow?.orderOut(nil)
+        notionBandWindow?.orderOut(nil)
     }
 
     func closeAll() {
         bgWindow.close()
         barWindow?.close()
         notionTopBarWindow?.close()
+        notionBandWindow?.close()
     }
 }
 

@@ -3,7 +3,13 @@ export type FrameLayoutAlgorithm = 'max' | 'vertical' | 'horizontal' | 'grid';
 export type CardinalDirection = 'left' | 'right' | 'up' | 'down';
 export type HudCorner = 'top-right' | 'bottom-right' | 'top-left' | 'bottom-left';
 export type HideStrategy = 'park' | 'minimize';
-export type HeaderType = 'top_bar' | 'hud_bar';
+export type HeaderType =
+  | 'top_bar_active'
+  | 'top_bar_floating_above'
+  | 'top_bar_floating_below'
+  | 'top_bar_overwrite'
+  | 'ws_bar'
+  | 'hud_bar';
 
 export interface FrameNode {
   id: string;

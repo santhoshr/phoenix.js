@@ -218,6 +218,7 @@ struct RiverSeatHandle {
 const BG_SURFACE_ID_BASE: u32 = 0x8000_0000;
 const BAR_SURFACE_ID_BASE: u32 = 0x4000_0000;
 const HEADER_BAR_SURFACE_ID_BASE: u32 = 0x2000_0000;
+const HEADER_BAND_SURFACE_ID_BASE: u32 = 0x1000_0000;
 
 struct DesktopBgSurface {
     surface: wl_surface::WlSurface,
@@ -302,6 +303,7 @@ pub struct RiverAppState {
     bg_surfaces: BTreeMap<u32, DesktopBgSurface>,
     bar_surfaces: BTreeMap<u32, DesktopBgSurface>,
     header_bar_surfaces: BTreeMap<u32, DesktopBgSurface>,
+    header_band_surfaces: BTreeMap<u32, DesktopBgSurface>,
     bar_renderer: TopBarRenderer,
     wl_seat: Option<wl_seat::WlSeat>,
     wl_keyboard: Option<wl_keyboard::WlKeyboard>,
@@ -353,6 +355,7 @@ impl RiverAppState {
             bg_surfaces: BTreeMap::new(),
             bar_surfaces: BTreeMap::new(),
             header_bar_surfaces: BTreeMap::new(),
+            header_band_surfaces: BTreeMap::new(),
             bar_renderer: TopBarRenderer::new(),
             wl_seat: None,
             wl_keyboard: None,
@@ -913,12 +916,18 @@ impl RiverAppState {
             destroy_map(&mut self.bg_surfaces);
             destroy_map(&mut self.bar_surfaces);
             destroy_map(&mut self.header_bar_surfaces);
+            destroy_map(&mut self.header_band_surfaces);
             return;
         }
 
         // Remove stale surfaces for unplugged outputs
         let live_oids: HashSet<u32> = self.outputs.keys().copied().collect();
-        for map in [&mut self.bg_surfaces, &mut self.bar_surfaces, &mut self.header_bar_surfaces] {
+        for map in [
+            &mut self.bg_surfaces,
+            &mut self.bar_surfaces,
+            &mut self.header_bar_surfaces,
+            &mut self.header_band_surfaces,
+        ] {
             let stale: Vec<u32> = map
                 .keys()
                 .copied()
@@ -1114,6 +1123,10 @@ impl RiverAppState {
                 .as_ref()
                 .map(|s| s.header_bar_render_key())
                 .unwrap_or_default();
+            let header_h = parsed_snap
+                .as_ref()
+                .map(|s| s.header_bar_logical_height())
+                .unwrap_or(TOP_BAR_LOGICAL_HEIGHT);
             if header_key_part.is_empty() {
                 if let Some(hbar) = self.header_bar_surfaces.remove(&oid) {
                     if let Some(buf) = hbar.active_buffer {
@@ -1149,7 +1162,7 @@ impl RiverAppState {
                         | zwlr_layer_surface_v1::Anchor::Left
                         | zwlr_layer_surface_v1::Anchor::Right,
                 );
-                layer_surface.set_size(0, TOP_BAR_LOGICAL_HEIGHT);
+                layer_surface.set_size(0, header_h);
                 layer_surface.set_exclusive_zone(-1);
                 layer_surface.set_keyboard_interactivity(
                     zwlr_layer_surface_v1::KeyboardInteractivity::None,
@@ -1166,6 +1179,95 @@ impl RiverAppState {
                         scale: out_scale,
                         configured: false,
                         width: ow,
+                        height: header_h,
+                        last_render_key: String::new(),
+                        active_buffer: None,
+                        anchored_bottom: false,
+                    },
+                );
+            } else {
+                // `top_bar_floating_above` needs a 2-row band; resize the layer
+                // surface when the style changes.
+                if let Some(hbar) = self.header_bar_surfaces.get_mut(&oid)
+                    && hbar.height != header_h
+                {
+                    hbar.height = header_h;
+                    hbar.layer_surface.set_size(0, header_h);
+                    hbar.surface.commit();
+                }
+                let needs_hbar = self.header_bar_surfaces.get(&oid).is_some_and(|hbar| {
+                    hbar.configured
+                        && hbar.last_render_key
+                            != format!(
+                                "{}x{}@{:.2}|{}",
+                                hbar.width, hbar.height, hbar.scale, header_key_part
+                            )
+                });
+                if needs_hbar {
+                    self.render_header_top_bar(oid, parsed_snap.as_ref(), &header_key_part, qh);
+                }
+            }
+
+            // 4. Separate floating band (`top_bar_floating_below`) stacked directly
+            // beneath the header bar via a top margin; visible only while floating
+            // rows exist.
+            let band_key_part = parsed_snap
+                .as_ref()
+                .map(|s| s.header_band_render_key())
+                .unwrap_or_default();
+            if band_key_part.is_empty() {
+                if let Some(hband) = self.header_band_surfaces.remove(&oid) {
+                    if let Some(buf) = hband.active_buffer {
+                        buf.destroy();
+                    }
+                    if let Some(fs) = hband.fractional_scale {
+                        fs.destroy();
+                    }
+                    if let Some(vp) = hband.viewport {
+                        vp.destroy();
+                    }
+                    hband.layer_surface.destroy();
+                    hband.surface.destroy();
+                }
+            } else if !self.header_band_surfaces.contains_key(&oid) {
+                let tag = HEADER_BAND_SURFACE_ID_BASE | oid;
+                let surface = compositor.create_surface(qh, tag);
+                let viewport = self.viewporter.as_ref().map(|vp| vp.get_viewport(&surface, qh, ()));
+                let fractional_scale = self
+                    .fractional_scale_mgr
+                    .as_ref()
+                    .map(|fsm| fsm.get_fractional_scale(&surface, qh, tag));
+                let layer_surface = layer_shell.get_layer_surface(
+                    &surface,
+                    wl_out.as_ref(),
+                    zwlr_layer_shell_v1::Layer::Top,
+                    "phoenix-river-header-band".to_string(),
+                    qh,
+                    tag,
+                );
+                layer_surface.set_anchor(
+                    zwlr_layer_surface_v1::Anchor::Top
+                        | zwlr_layer_surface_v1::Anchor::Left
+                        | zwlr_layer_surface_v1::Anchor::Right,
+                );
+                layer_surface.set_size(0, TOP_BAR_LOGICAL_HEIGHT);
+                layer_surface.set_margin(TOP_BAR_LOGICAL_HEIGHT as i32, 0, 0, 0);
+                layer_surface.set_exclusive_zone(-1);
+                layer_surface.set_keyboard_interactivity(
+                    zwlr_layer_surface_v1::KeyboardInteractivity::None,
+                );
+                surface.commit();
+
+                self.header_band_surfaces.insert(
+                    oid,
+                    DesktopBgSurface {
+                        surface,
+                        layer_surface,
+                        viewport,
+                        fractional_scale,
+                        scale: out_scale,
+                        configured: false,
+                        width: ow,
                         height: TOP_BAR_LOGICAL_HEIGHT,
                         last_render_key: String::new(),
                         active_buffer: None,
@@ -1173,13 +1275,16 @@ impl RiverAppState {
                     },
                 );
             } else {
-                let needs_hbar = self.header_bar_surfaces.get(&oid).is_some_and(|hbar| {
-                    hbar.configured
-                        && hbar.last_render_key
-                            != format!("{}@{:.2}|{}", hbar.width, hbar.scale, header_key_part)
+                let needs_hband = self.header_band_surfaces.get(&oid).is_some_and(|hband| {
+                    hband.configured
+                        && hband.last_render_key
+                            != format!(
+                                "{}x{}@{:.2}|{}",
+                                hband.width, hband.height, hband.scale, band_key_part
+                            )
                 });
-                if needs_hbar {
-                    self.render_header_top_bar(oid, parsed_snap.as_ref(), &header_key_part, qh);
+                if needs_hband {
+                    self.render_header_band(oid, parsed_snap.as_ref(), &band_key_part, qh);
                 }
             }
         }
@@ -1364,7 +1469,7 @@ impl RiverAppState {
         let buffer = pool.create_buffer(0, w as i32, h as i32, stride, wl_shm::Format::Argb8888, qh, ());
         pool.destroy();
 
-        let key = format!("{}@{:.2}|{}", lw, scale, header_key_part);
+        let key = format!("{}x{}@{:.2}|{}", lw, snap_ref.header_bar_logical_height(), scale, header_key_part);
         if let Some(bar) = self.header_bar_surfaces.get_mut(&oid) {
             bar.last_render_key = key;
             if let Some(old) = bar.active_buffer.replace(buffer) {
@@ -1372,7 +1477,7 @@ impl RiverAppState {
             }
             if let Some(vp) = &bar.viewport {
                 bar.surface.set_buffer_scale(1);
-                vp.set_destination(lw as i32, TOP_BAR_LOGICAL_HEIGHT as i32);
+                vp.set_destination(lw as i32, bar.height.max(1) as i32);
             } else {
                 bar.surface.set_buffer_scale(render_scale as i32);
             }
@@ -1380,6 +1485,63 @@ impl RiverAppState {
                 bar.surface.attach(Some(buf), 0, 0);
                 bar.surface.damage_buffer(0, 0, w as i32, h as i32);
                 bar.surface.commit();
+            }
+        }
+    }
+
+    fn render_header_band(
+        &mut self,
+        oid: u32,
+        parsed: Option<&LiveHudSnapshot>,
+        band_key_part: &str,
+        qh: &QueueHandle<Self>,
+    ) {
+        let Some(shm) = &self.shm else {
+            return;
+        };
+        let (lw, scale, has_viewport, connector_name) = match self.header_band_surfaces.get(&oid) {
+            Some(band) => (
+                band.width.max(1),
+                band.scale.max(1.0),
+                band.viewport.is_some(),
+                self.outputs
+                    .get(&oid)
+                    .map(|o| o.connector_name.clone())
+                    .unwrap_or_default(),
+            ),
+            None => return,
+        };
+        let render_scale = if has_viewport { scale } else { scale.round().max(1.0) };
+        let Some(snap_ref) = parsed.filter(|s| s.screen.is_empty() || s.screen == connector_name) else {
+            return;
+        };
+        let Some((w, h, bytes)) = self.bar_renderer.render_header_band_argb8888(lw, render_scale, snap_ref) else {
+            return;
+        };
+        let Ok(file) = create_shm_file_with_bytes(&bytes) else {
+            return;
+        };
+        let stride = (w * 4) as i32;
+        let pool = shm.create_pool(file.as_fd(), bytes.len() as i32, qh, ());
+        let buffer = pool.create_buffer(0, w as i32, h as i32, stride, wl_shm::Format::Argb8888, qh, ());
+        pool.destroy();
+
+        let key = format!("{}x{}@{:.2}|{}", lw, TOP_BAR_LOGICAL_HEIGHT, scale, band_key_part);
+        if let Some(band) = self.header_band_surfaces.get_mut(&oid) {
+            band.last_render_key = key;
+            if let Some(old) = band.active_buffer.replace(buffer) {
+                old.destroy();
+            }
+            if let Some(vp) = &band.viewport {
+                band.surface.set_buffer_scale(1);
+                vp.set_destination(lw as i32, TOP_BAR_LOGICAL_HEIGHT as i32);
+            } else {
+                band.surface.set_buffer_scale(render_scale as i32);
+            }
+            if let Some(buf) = &band.active_buffer {
+                band.surface.attach(Some(buf), 0, 0);
+                band.surface.damage_buffer(0, 0, w as i32, h as i32);
+                band.surface.commit();
             }
         }
     }
@@ -2477,6 +2639,25 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, u32> for RiverAppState 
                         .unwrap_or_default();
                     if !hkey.is_empty() {
                         state.render_header_top_bar(oid, parsed.as_ref(), &hkey, qh);
+                    }
+                    return;
+                }
+                if (modal_id & HEADER_BAND_SURFACE_ID_BASE) != 0 {
+                    let oid = modal_id & !HEADER_BAND_SURFACE_ID_BASE;
+                    if let Some(band) = state.header_band_surfaces.get_mut(&oid) {
+                        band.configured = true;
+                        if width > 0 {
+                            band.width = width;
+                        }
+                    }
+                    let raw = state.host_state.borrow().live_hud_json.clone();
+                    let parsed: Option<LiveHudSnapshot> = serde_json::from_str(&raw).ok();
+                    let bkey = parsed
+                        .as_ref()
+                        .map(|s| s.header_band_render_key())
+                        .unwrap_or_default();
+                    if !bkey.is_empty() {
+                        state.render_header_band(oid, parsed.as_ref(), &bkey, qh);
                     }
                     return;
                 }

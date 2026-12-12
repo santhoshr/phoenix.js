@@ -410,7 +410,7 @@
     masterKeys: [],
     hudVisible: true,
     desktopBg: isLinux(),
-    headerType: isLinux() ? "top_bar" : "hud_bar",
+    headerType: isLinux() ? "top_bar_active" : "hud_bar",
     headerTypeExplicit: false,
     savedPhysicalPads: {},
     hudModal: null,
@@ -612,12 +612,27 @@
     delete boxes["physical"];
     return { physicalBox: physBox, vmBoxes: boxes };
   }
+  function isFloatingBandHeaderType(ht) {
+    return ht === "top_bar_floating_above" || ht === "top_bar_floating_below";
+  }
   function getEffectivePhysicalBounds(screenState, svf, scr) {
     const { physicalBox } = getEffectiveMonitorBoxes(screenState);
     const rawPad = screenState.physicalPad;
     const bottomBarH = STATE.fakeNotionWM && STATE.desktopBg ? Math.ceil(18 * (scr ? getScreenScale(scr) : getScreenScaleById(screenState.screenId))) : 0;
+    let topBandOverlap = 0;
+    if (STATE.fakeNotionWM && STATE.desktopBg && isFloatingBandHeaderType(STATE.headerType)) {
+      const scale = scr ? getScreenScale(scr) : getScreenScaleById(screenState.screenId);
+      const bandH = Math.ceil(2 * 18 * scale);
+      let chromeH = 24;
+      try {
+        const full = scr ? scr.flippedFrame() : Screen.all().find((s) => s.identifier() === screenState.screenId)?.flippedFrame();
+        if (full) chromeH = Math.max(0, svf.y - full.y);
+      } catch (e) {
+      }
+      topBandOverlap = Math.max(0, bandH - chromeH);
+    }
     const effectivePad = STATE.fakeNotionWM && STATE.desktopBg ? {
-      top: 0,
+      top: topBandOverlap,
       right: rawPad?.right || 0,
       bottom: Math.max(bottomBarH, rawPad?.bottom || 0),
       left: rawPad?.left || 0
@@ -2005,10 +2020,14 @@
       if (typeof stored.headerTypeExplicit === "boolean") {
         STATE.headerTypeExplicit = stored.headerTypeExplicit;
       }
-      if (stored.headerType === "top_bar" || stored.headerType === "hud_bar") {
+      if (stored.headerType === "top_bar_active" || stored.headerType === "top_bar_floating_above" || stored.headerType === "top_bar_floating_below" || stored.headerType === "top_bar_overwrite" || stored.headerType === "ws_bar" || stored.headerType === "hud_bar") {
         STATE.headerType = stored.headerType;
+      } else if (stored.headerType === "top_bar") {
+        STATE.headerType = "top_bar_active";
+      } else if (stored.headerType === "top_bar_floating") {
+        STATE.headerType = "top_bar_floating_above";
       } else if (!STATE.headerTypeExplicit) {
-        STATE.headerType = STATE.desktopBg ? "top_bar" : "hud_bar";
+        STATE.headerType = STATE.desktopBg ? "top_bar_active" : "hud_bar";
       }
       if (Array.isArray(stored.demandAutoJump)) {
         const nextFlags = /* @__PURE__ */ new Set();
@@ -2060,7 +2079,7 @@
     STATE.hudVisible = true;
     STATE.desktopBg = isLinux();
     STATE.headerTypeExplicit = false;
-    STATE.headerType = STATE.desktopBg ? "top_bar" : "hud_bar";
+    STATE.headerType = STATE.desktopBg ? "top_bar_active" : "hud_bar";
     STATE.demandAutoJump = /* @__PURE__ */ new Set();
     STATE.savedPhysicalPads = {};
     STATE.fakeNotionWM = false;
@@ -11441,6 +11460,71 @@
     }
     return { hasVisibleOverlayHeader: true, headerTabs: null };
   }
+  function formatFloatingBarLabel(ff) {
+    const ah = ff.tabs[Math.min(ff.activeTab, Math.max(0, ff.tabs.length - 1))];
+    const pseudoBadge = ah && STATE.pseudotiled.has(ah) ? "◰" : "";
+    return `⧉${ff.id}${pseudoBadge}`;
+  }
+  function buildFloatingBarsPayload(ss, visibleWsIndices, svf) {
+    const bars = [];
+    const grouped = /* @__PURE__ */ new Set();
+    const focusedHash = getEffectiveFocusedHash();
+    const normX = (r) => Math.max(0, Math.min(1, (r.x - svf.x) / svf.width));
+    const normW = (r) => Math.max(0, Math.min(1, r.width / svf.width));
+    const pushFf = (ff, activeFloatId) => {
+      if (ff.tabs.length === 0) return;
+      const r = ff.floatRect;
+      if (!r || r.width < 100 || r.height < 60) return;
+      for (const h of ff.tabs) grouped.add(h);
+      bars.push({
+        ...buildFrameHeaderTabsPayload(
+          ff,
+          formatFloatingBarLabel(ff),
+          ff.id === activeFloatId || focusedHash !== null && ff.tabs.includes(focusedHash)
+        ),
+        x: normX(r),
+        w: normW(r)
+      });
+    };
+    const physWs = ss.workspaces[ss.activeWsIndex];
+    if (physWs) {
+      for (const ff of getContainerFloatingFrames(physWs)) pushFf(ff, physWs.activeFloatingFrameId);
+    }
+    for (const vm of ss.virtualMonitors) {
+      if (!isVirtualMonitorActiveForCurrentWs(vm, ss)) continue;
+      const vmWs = ss.workspaces[vm.wsIndex];
+      if (!vmWs || vmWs === physWs) continue;
+      for (const ff of getContainerFloatingFrames(vmWs)) pushFf(ff, vmWs.activeFloatingFrameId);
+    }
+    const sp = ss.scratchpad;
+    if (sp.visible) {
+      for (const ff of getContainerFloatingFrames(sp)) pushFf(ff, sp.activeFloatingFrameId);
+    }
+    for (const h of STATE.floating) {
+      if (grouped.has(h)) continue;
+      const meta = STATE.windows[h];
+      if (!meta || !meta.win || STATE.parked.has(h)) continue;
+      const lp = meta.lastPlacement;
+      if (lp && lp.screenId && lp.screenId !== ss.screenId) continue;
+      const isVis = STATE.pinnedWindows.has(h) ? true : lp ? lp.isScratchpad ? sp.visible : lp.wsIndex === ss.activeWsIndex || visibleWsIndices.has(lp.wsIndex) : true;
+      if (!isVis) continue;
+      const r = meta.lastAppliedRect || meta.floatRect || null;
+      if (!r || r.width < 100 || r.height < 60) continue;
+      const nm = getWindowShortName(h) || "Window";
+      bars.push({
+        label: nm,
+        active: focusedHash === h,
+        activeTab: 0,
+        tabs: [nm],
+        taggedTabs: [STATE.tagged.has(h)],
+        urgentTabs: [STATE.urgent.has(h)],
+        pseudoTabs: [STATE.pseudotiled.has(h)],
+        x: normX(r),
+        w: normW(r)
+      });
+    }
+    return bars;
+  }
   function formatTreeDiagram(node, activeFrameId, indent) {
     const pad = indent || "";
     if (!node) return "";
@@ -11807,13 +11891,15 @@
       if (STATE.lastNavLabel) statusParts.push(STATE.lastNavLabel);
       if (STATE.lastActionLabel) statusParts.push(STATE.lastActionLabel);
       const overlayState = getVisibleFloatingOverlayInfo(ss, visibleWsIndices);
+      const floatingBars = buildFloatingBarsPayload(ss, visibleWsIndices, svf);
       const payload = {
         screen: scr.identifier(),
         mode: isNotion ? "notion" : "hlwm",
         tabBarHeight: isNotion ? NOTION_TAB_STRIP_HEIGHT : 0,
         headerType: STATE.headerType,
-        hideTilingHeaders: overlayState.hasVisibleOverlayHeader,
-        headerTabs: STATE.headerType === "top_bar" ? overlayState.headerTabs : null,
+        hideTilingHeaders: STATE.headerType === "top_bar_active" && overlayState.hasVisibleOverlayHeader,
+        headerTabs: STATE.headerType !== "hud_bar" ? overlayState.headerTabs : null,
+        floatingBars,
         activeWsIndex: ss.activeWsIndex,
         activeWsName: ws.name,
         activeTitle,
@@ -11876,7 +11962,6 @@
     if (STATE.hotkeysPassthrough) modeBadges.push(`⌨ PASSTHRU(${ALTMETA_SYM}F12)`);
     if (STATE.resizeMode) modeBadges.push("⇄ RESIZE");
     if (STATE.monitorLayoutMode) modeBadges.push("◫ MONITOR-MODE");
-    if (ws.floating) modeBadges.push("☁ FLOAT-WS");
     if (sp.visible && sp.focused ? sp.zoomed : ws.zoomed) modeBadges.push("⤢ ZOOM");
     if (sp.visible) modeBadges.push(sp.focused ? "▣ SCRATCH*" : "▢ SCRATCH");
     if (focusedVm && (!sp.visible || !sp.focused)) {
@@ -11890,7 +11975,6 @@
     if (STATE.tagged.size > 0) modeBadges.push(`🏷 ${STATE.tagged.size}`);
     if (STATE.shaded.size > 0) modeBadges.push(`▬ ${STATE.shaded.size}`);
     if (STATE.pseudotiled.size > 0) modeBadges.push(`◰ ${STATE.pseudotiled.size}`);
-    if (STATE.floating.size > 0) modeBadges.push(`⧉ ${STATE.floating.size}`);
     const wsMinimizedCount = STATE.minimized.filter(
       (m) => m.screenId === ss.screenId && (sp.visible && sp.focused ? m.isScratchpad : !m.isScratchpad && m.wsIndex === ws.index)
     ).length;
@@ -12031,7 +12115,7 @@
     const sp = ss.scratchpad;
     const spFocused = Boolean(sp.visible && sp.focused);
     const physWs = ss.workspaces[ss.activeWsIndex];
-    if (STATE.desktopBg && STATE.headerType === "top_bar") {
+    if (STATE.desktopBg && STATE.headerType !== "hud_bar") {
       hideAllPooledFrameBars(0);
       return;
     }
@@ -14995,7 +15079,7 @@
         return () => {
           STATE.desktopBg = a === "on" ? true : a === "off" ? false : !STATE.desktopBg;
           if (!STATE.headerTypeExplicit) {
-            STATE.headerType = STATE.desktopBg ? "top_bar" : "hud_bar";
+            STATE.headerType = STATE.desktopBg ? "top_bar_active" : "hud_bar";
           }
           if (STATE.fakeNotionWM) {
             CONFIG.SHOW_FRAME_TAB_BARS = !STATE.desktopBg;
@@ -15015,22 +15099,22 @@
     },
     {
       name: "header_type",
-      options: "<top_bar|hud_bar|toggle|auto>",
+      options: "<top_bar_active|top_bar_floating_above|top_bar_floating_below|top_bar_overwrite|ws_bar|hud_bar|auto>",
       defaultKeys: "none",
-      desc: "Tab header placement when desktop_bg is visible (top_bar default vs hud_bar)",
+      desc: "Tab header placement: active-only, floating band above/below tiling, overwrite (superimposed), workspace bar, or hud bar",
       resolve: (arg) => {
-        const a = (arg || "toggle").trim().toLowerCase();
-        if (a !== "top_bar" && a !== "hud_bar" && a !== "toggle" && a !== "auto" && a !== "") return null;
+        const raw = (arg || "").trim().toLowerCase();
+        const a = raw === "top_bar" ? "top_bar_active" : raw === "top_bar_floating" ? "top_bar_floating_above" : raw;
+        if (a !== "top_bar_active" && a !== "top_bar_floating_above" && a !== "top_bar_floating_below" && a !== "top_bar_overwrite" && a !== "ws_bar" && a !== "hud_bar" && a !== "auto" && a !== "") {
+          return null;
+        }
         return () => {
           if (a === "auto") {
             STATE.headerTypeExplicit = false;
-            STATE.headerType = STATE.desktopBg ? "top_bar" : "hud_bar";
-          } else if (a === "top_bar" || a === "hud_bar") {
+            STATE.headerType = STATE.desktopBg ? "top_bar_active" : "hud_bar";
+          } else if (a === "top_bar_active" || a === "top_bar_floating_above" || a === "top_bar_floating_below" || a === "top_bar_overwrite" || a === "ws_bar" || a === "hud_bar") {
             STATE.headerTypeExplicit = true;
             STATE.headerType = a;
-          } else {
-            STATE.headerTypeExplicit = true;
-            STATE.headerType = STATE.headerType === "top_bar" ? "hud_bar" : "top_bar";
           }
           saveUserPrefs();
           const scr = currentScreen();

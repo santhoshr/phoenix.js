@@ -56,6 +56,19 @@ public sealed class LiveHudHeaderTabs
     [JsonPropertyName("pseudoTabs")] public List<bool>? PseudoTabs { get; set; }
 }
 
+public sealed class LiveHudFloatingBar
+{
+    [JsonPropertyName("label")] public string Label { get; set; } = string.Empty;
+    [JsonPropertyName("active")] public bool Active { get; set; }
+    [JsonPropertyName("activeTab")] public int ActiveTab { get; set; }
+    [JsonPropertyName("tabs")] public List<string>? Tabs { get; set; }
+    [JsonPropertyName("taggedTabs")] public List<bool>? TaggedTabs { get; set; }
+    [JsonPropertyName("urgentTabs")] public List<bool>? UrgentTabs { get; set; }
+    [JsonPropertyName("pseudoTabs")] public List<bool>? PseudoTabs { get; set; }
+    [JsonPropertyName("x")] public double X { get; set; }
+    [JsonPropertyName("w")] public double W { get; set; }
+}
+
 public sealed class LiveHudSnapshot
 {
     [JsonPropertyName("screen")] public string Screen { get; set; } = string.Empty;
@@ -64,6 +77,7 @@ public sealed class LiveHudSnapshot
     [JsonPropertyName("headerType")] public string HeaderType { get; set; } = string.Empty;
     [JsonPropertyName("hideTilingHeaders")] public bool HideTilingHeaders { get; set; }
     [JsonPropertyName("headerTabs")] public LiveHudHeaderTabs? HeaderTabs { get; set; }
+    [JsonPropertyName("floatingBars")] public List<LiveHudFloatingBar> FloatingBars { get; set; } = [];
     [JsonPropertyName("activeWsIndex")] public int ActiveWsIndex { get; set; }
     [JsonPropertyName("activeWsName")] public string ActiveWsName { get; set; } = string.Empty;
     [JsonPropertyName("activeTitle")] public string ActiveTitle { get; set; } = string.Empty;
@@ -180,6 +194,13 @@ public sealed class LiveHudSnapshot
             AppendHeaderTabsKey(sb);
             sb.Append('|');
         }
+        // Floating indicator (before clock) and ws_bar buttons need float data
+        // in every mode.
+        AppendFloatingBarsKey(sb);
+        foreach (var f in Frames)
+        {
+            sb.Append(CultureInfo.InvariantCulture, $"{f.Id}:{f.Count};");
+        }
         foreach (var w in Workspaces)
         {
             sb.Append(CultureInfo.InvariantCulture,
@@ -188,13 +209,104 @@ public sealed class LiveHudSnapshot
         return sb.ToString();
     }
 
+    public bool IsLayeredHeaderMode =>
+        string.Equals(HeaderType, "top_bar_overwrite", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(HeaderType, "top_bar_floating_above", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(HeaderType, "top_bar_floating_below", StringComparison.OrdinalIgnoreCase);
+
+    public bool IsFloatingBandHeaderMode =>
+        string.Equals(HeaderType, "top_bar_floating_above", StringComparison.OrdinalIgnoreCase);
+
+    public bool IsFloatingBelowHeaderMode =>
+        string.Equals(HeaderType, "top_bar_floating_below", StringComparison.OrdinalIgnoreCase);
+
+    public bool IsWsBarHeaderMode =>
+        string.Equals(HeaderType, "ws_bar", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Header bar rows: `top_bar_floating_above` uses a dedicated 2-row band,
+    /// all other styles use a single 18px row.
+    /// </summary>
+    public int HeaderBarRows => IsFloatingBandHeaderMode ? 2 : 1;
+
+    public void AppendFloatingBarsKey(StringBuilder sb)
+    {
+        foreach (var b in FloatingBars)
+        {
+            sb.Append(CultureInfo.InvariantCulture, $"|fb:{b.Label}:{b.X:F3},{b.W:F3},{(b.Active ? 1 : 0)},{b.ActiveTab},");
+            if (b.Tabs is not null)
+            {
+                for (int i = 0; i < b.Tabs.Count; i++)
+                {
+                    if (i > 0) sb.Append('\u001f');
+                    sb.Append(b.Tabs[i]);
+                }
+            }
+            sb.Append(':');
+            if (b.UrgentTabs is not null) foreach (bool v in b.UrgentTabs) sb.Append(v ? '1' : '0');
+            sb.Append(';');
+        }
+    }
+
+    public void AppendPositionedFramesKey(StringBuilder sb)
+    {
+        foreach (var f in Frames)
+        {
+            sb.Append(CultureInfo.InvariantCulture, $"{f.Id}:{f.X:F3},{f.W:F3},{(f.Active ? 1 : 0)},{f.ActiveTab},");
+            if (f.Tabs is not null)
+            {
+                for (int i = 0; i < f.Tabs.Count; i++)
+                {
+                    if (i > 0) sb.Append('\u001f');
+                    sb.Append(f.Tabs[i]);
+                }
+            }
+            sb.Append(':');
+            if (f.UrgentTabs is not null) foreach (bool v in f.UrgentTabs) sb.Append(v ? '1' : '0');
+            sb.Append(';');
+        }
+    }
+
     public string ComputeHeaderBarRenderKey()
     {
-        if (!IsNotionMode || string.Equals(HeaderType, "hud_bar", StringComparison.OrdinalIgnoreCase) || HeaderTabs is null)
+        if (!IsNotionMode
+            || string.Equals(HeaderType, "hud_bar", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(HeaderType, "ws_bar", StringComparison.OrdinalIgnoreCase))
         {
             return string.Empty;
         }
-        return AppendHeaderTabsKey(new StringBuilder(128));
+        // Below mode shows tiling rows only (floating rows live in the separate band).
+        if (IsFloatingBelowHeaderMode)
+        {
+            var fsb = new StringBuilder(256);
+            AppendPositionedFramesKey(fsb);
+            return fsb.ToString();
+        }
+        var sb = new StringBuilder(256);
+        AppendHeaderTabsKey(sb);
+        // Active mode paints headerTabs only; floating bars must not keep an
+        // empty bar visible when nothing is painted from them.
+        if (string.Equals(HeaderType, "top_bar_overwrite", StringComparison.OrdinalIgnoreCase)
+            || IsFloatingBandHeaderMode)
+        {
+            AppendFloatingBarsKey(sb);
+            AppendPositionedFramesKey(sb);
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// Render key for the separate floating band (`top_bar_floating_below`).
+    /// </summary>
+    public string ComputeHeaderBandRenderKey()
+    {
+        if (!IsNotionMode || !IsFloatingBelowHeaderMode)
+        {
+            return string.Empty;
+        }
+        var sb = new StringBuilder(256);
+        AppendFloatingBarsKey(sb);
+        return sb.ToString();
     }
 }
 
@@ -214,9 +326,11 @@ public sealed class DesktopBgService : IDisposable
         public DesktopBgForm Bg { get; } = new();
         public TopBarForm Bar { get; } = new();
         public TopBarForm HeaderBar { get; } = new() { HeaderOnly = true };
+        public TopBarForm HeaderBand { get; } = new() { HeaderOnly = true, BandOnly = true };
         public string LastFramesKey { get; set; } = string.Empty;
         public string LastBarKey { get; set; } = string.Empty;
         public string LastHeaderBarKey { get; set; } = string.Empty;
+        public string LastHeaderBandKey { get; set; } = string.Empty;
         public Rectangle LastWorkArea { get; set; }
         public uint LastDpi { get; set; }
         public bool HiddenByFullscreen { get; set; }
@@ -227,9 +341,11 @@ public sealed class DesktopBgService : IDisposable
             if (Bg.Visible) Bg.Hide();
             if (Bar.Visible) Bar.Hide();
             if (HeaderBar.Visible) HeaderBar.Hide();
+            if (HeaderBand.Visible) HeaderBand.Hide();
             LastFramesKey = string.Empty;
             LastBarKey = string.Empty;
             LastHeaderBarKey = string.Empty;
+            LastHeaderBandKey = string.Empty;
             HiddenByFullscreen = false;
         }
 
@@ -238,6 +354,7 @@ public sealed class DesktopBgService : IDisposable
             Bg.Dispose();
             Bar.Dispose();
             HeaderBar.Dispose();
+            HeaderBand.Dispose();
         }
     }
 
@@ -340,6 +457,19 @@ public sealed class DesktopBgService : IDisposable
             surf.HeaderBar.UpdateSnapshot(snap, target.WorkArea, target.Dpi, hiddenByFullscreen: false);
         }
 
+        string bandKey = snap.ComputeHeaderBandRenderKey();
+        bool showHeaderBand = !isFullscreen && bandKey.Length > 0;
+        if (!showHeaderBand)
+        {
+            surf.LastHeaderBandKey = string.Empty;
+            surf.HeaderBand.HideIfVisible();
+        }
+        else if (!surf.HeaderBand.Visible || fullscreenChanged || geometryChanged || !string.Equals(bandKey, surf.LastHeaderBandKey, StringComparison.Ordinal))
+        {
+            surf.LastHeaderBandKey = bandKey;
+            surf.HeaderBand.UpdateSnapshot(snap, target.WorkArea, target.Dpi, hiddenByFullscreen: false);
+        }
+
         if (framesChanged || barChanged)
         {
             DiagnosticLog?.Invoke(
@@ -380,6 +510,14 @@ public sealed class DesktopBgService : IDisposable
             {
                 surf.HeaderBar.HideIfVisible();
             }
+            if (!isFs && surf.LastSnapshot.ComputeHeaderBandRenderKey().Length > 0)
+            {
+                surf.HeaderBand.UpdateSnapshot(surf.LastSnapshot, disp.WorkArea, disp.Dpi, hiddenByFullscreen: false, forceRepaint: true);
+            }
+            else
+            {
+                surf.HeaderBand.HideIfVisible();
+            }
         }
     }
 
@@ -404,6 +542,7 @@ public sealed class DesktopBgService : IDisposable
             {
                 surf.Bar.HideIfVisible();
                 surf.HeaderBar.HideIfVisible();
+                surf.HeaderBand.HideIfVisible();
             }
             else
             {
@@ -414,6 +553,12 @@ public sealed class DesktopBgService : IDisposable
                 {
                     surf.LastHeaderBarKey = hk;
                     surf.HeaderBar.UpdateSnapshot(surf.LastSnapshot, disp.WorkArea, disp.Dpi, hiddenByFullscreen: false, forceRepaint: true);
+                }
+                string bk = surf.LastSnapshot.ComputeHeaderBandRenderKey();
+                if (bk.Length > 0)
+                {
+                    surf.LastHeaderBandKey = bk;
+                    surf.HeaderBand.UpdateSnapshot(surf.LastSnapshot, disp.WorkArea, disp.Dpi, hiddenByFullscreen: false, forceRepaint: true);
                 }
             }
         }
@@ -436,6 +581,10 @@ public sealed class DesktopBgService : IDisposable
                 if (surf.LastHeaderBarKey.Length > 0)
                 {
                     surf.HeaderBar.ReassertVisible();
+                }
+                if (surf.LastHeaderBandKey.Length > 0)
+                {
+                    surf.HeaderBand.ReassertVisible();
                 }
             }
         }

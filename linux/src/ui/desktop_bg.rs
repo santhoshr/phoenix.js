@@ -72,6 +72,28 @@ pub struct LiveHudHeaderTabs {
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct LiveHudFloatingBar {
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub active: bool,
+    #[serde(rename = "activeTab", default)]
+    pub active_tab: usize,
+    #[serde(default)]
+    pub tabs: Vec<String>,
+    #[serde(rename = "taggedTabs", default)]
+    pub tagged_tabs: Vec<bool>,
+    #[serde(rename = "urgentTabs", default)]
+    pub urgent_tabs: Vec<bool>,
+    #[serde(rename = "pseudoTabs", default)]
+    pub pseudo_tabs: Vec<bool>,
+    #[serde(default)]
+    pub x: f64,
+    #[serde(default)]
+    pub w: f64,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct LiveHudSnapshot {
     #[serde(default)]
     pub screen: String,
@@ -85,6 +107,8 @@ pub struct LiveHudSnapshot {
     pub hide_tiling_headers: bool,
     #[serde(rename = "headerTabs", default)]
     pub header_tabs: Option<LiveHudHeaderTabs>,
+    #[serde(rename = "floatingBars", default)]
+    pub floating_bars: Vec<LiveHudFloatingBar>,
     #[serde(default)]
     pub active_title: String,
     #[serde(rename = "activeTitle", default)]
@@ -224,6 +248,12 @@ impl LiveHudSnapshot {
                 s.push('|');
             }
         }
+        // Floating indicator (before clock) and ws_bar buttons need float data
+        // in every mode.
+        s.push_str(&self.floating_bars_key());
+        for f in &self.frames {
+            s.push_str(&format!("{}:{};", f.id, f.count));
+        }
         for w in &self.workspaces {
             s.push_str(&format!(
                 "{}:{}:{}:{}:{};",
@@ -237,12 +267,98 @@ impl LiveHudSnapshot {
         s
     }
 
-    /// Key capturing ONLY momentary Notion top-bar headerTabs content.
+    pub fn is_layered_header_mode(&self) -> bool {
+        self.header_type.eq_ignore_ascii_case("top_bar_overwrite")
+            || self.header_type.eq_ignore_ascii_case("top_bar_floating_above")
+            || self.header_type.eq_ignore_ascii_case("top_bar_floating_below")
+    }
+
+    /// Header bar rows: `top_bar_floating_above` uses a dedicated 2-row band,
+    /// all other styles use a single 18px row.
+    pub fn header_bar_rows(&self) -> u32 {
+        if self.header_type.eq_ignore_ascii_case("top_bar_floating_above") {
+            2
+        } else {
+            1
+        }
+    }
+
+    pub fn header_bar_logical_height(&self) -> u32 {
+        TOP_BAR_LOGICAL_HEIGHT * self.header_bar_rows().max(1)
+    }
+
+    pub fn floating_bars_key(&self) -> String {
+        let mut s = String::new();
+        for b in &self.floating_bars {
+            let tab_list = b.tabs.join("\u{1f}");
+            let urg_bits: String =
+                b.urgent_tabs.iter().map(|&v| if v { '1' } else { '0' }).collect();
+            s.push_str(&format!(
+                "|fb:{}:{:.3},{:.3},{},{},{}:{};",
+                b.label,
+                b.x,
+                b.w,
+                u8::from(b.active),
+                b.active_tab,
+                tab_list,
+                urg_bits
+            ));
+        }
+        s
+    }
+
+    pub fn positioned_frames_key(&self) -> String {
+        let mut s = String::new();
+        for f in &self.frames {
+            let tab_list = f.tabs.join("\u{1f}");
+            let urg_bits: String =
+                f.urgent_tabs.iter().map(|&v| if v { '1' } else { '0' }).collect();
+            s.push_str(&format!(
+                "{}:{:.3},{:.3},{},{},{}:{};",
+                f.id,
+                f.x,
+                f.w,
+                u8::from(f.active),
+                f.active_tab,
+                tab_list,
+                urg_bits
+            ));
+        }
+        s
+    }
+
+    /// Key capturing ONLY momentary Notion top-bar content (headerTabs,
+    /// positioned floating rows, and positioned tiling rows in layered modes).
     pub fn header_bar_render_key(&self) -> String {
-        if !self.is_notion() {
+        if !self.is_notion()
+            || self.header_type.eq_ignore_ascii_case("hud_bar")
+            || self.header_type.eq_ignore_ascii_case("ws_bar")
+        {
             return String::new();
         }
-        self.header_tabs_key()
+        // Below mode shows tiling rows only (floating rows live in the separate band).
+        if self.header_type.eq_ignore_ascii_case("top_bar_floating_below") {
+            return self.positioned_frames_key();
+        }
+        let mut s = self.header_tabs_key();
+        // Active mode paints headerTabs only; floating bars must not keep an
+        // empty bar visible when nothing is painted from them.
+        if self.header_type.eq_ignore_ascii_case("top_bar_overwrite")
+            || self.header_type.eq_ignore_ascii_case("top_bar_floating_above")
+        {
+            s.push_str(&self.floating_bars_key());
+            s.push_str(&self.positioned_frames_key());
+        }
+        s
+    }
+
+    /// Render key for the separate floating band (`top_bar_floating_below`).
+    pub fn header_band_render_key(&self) -> String {
+        if !self.is_notion() || !self.header_type.eq_ignore_ascii_case("top_bar_floating_below")
+        {
+            return String::new();
+        }
+        self.floating_bars_key()
     }
 }
 
@@ -913,6 +1029,12 @@ impl TopBarRenderer {
 
             let show_inline_header_tabs =
                 !is_notion && !s.header_type.eq_ignore_ascii_case("hud_bar") && s.header_tabs.is_some();
+            // ws_bar: floating buttons after the title and a divider,
+            // position-matched and clipped to the leftover title zone.
+            let show_ws_bars = is_notion
+                && s.header_type.eq_ignore_ascii_case("ws_bar")
+                && !s.floating_bars.is_empty();
+            let mut ws_region_min = cursor_x;
             if !show_inline_header_tabs {
                 let title = s.title().trim();
                 if !title.is_empty() {
@@ -934,8 +1056,37 @@ impl TopBarRenderer {
                             line_h,
                             title_fg,
                         );
+                        ws_region_min =
+                            cursor_x + self.measure_text_width(&clipped, font_size, line_h).min(max_title_w);
                     }
                 }
+            }
+            if show_ws_bars {
+                if ws_region_min > cursor_x {
+                    let div = "| ";
+                    let div_w = self.measure_text_width(div, font_size, line_h);
+                    self.draw_text(
+                        &mut pixmap,
+                        div,
+                        (ws_region_min + 4.0 * scale).round() as i32,
+                        text_y,
+                        font_size,
+                        line_h,
+                        sep_color,
+                    );
+                    ws_region_min += 4.0 * scale + div_w;
+                }
+                let region_max = (ws_region_min + 24.0).max((px_w as f32) - (180.0 * scale));
+                self.draw_floating_rows(
+                    &mut pixmap,
+                    s,
+                    px_w as f32,
+                    0.0,
+                    bar_h,
+                    scale,
+                    ws_region_min,
+                    Some(region_max),
+                );
             }
         }
 
@@ -953,6 +1104,29 @@ impl TopBarRenderer {
             let total_w = w_sep_l + w_hm + w_mid + w_dd + w_sep_r;
             clock_x = ((px_w as f32) - total_w - (6.0 * scale)).max(cursor_x + 8.0);
             let mut rx = clock_x;
+
+            // Single floating indicator before the clock: visible floating
+            // clients, plus tiled tabs when the workspace itself floats.
+            if let Some(s) = snap {
+                let mut float_count: usize =
+                    s.floating_bars.iter().map(|b| b.tabs.len()).sum();
+                if s.floating {
+                    float_count += s.frames.iter().map(|f| f.count).sum::<usize>();
+                }
+                if float_count > 0 {
+                    let ind = format!("⧉{}", float_count);
+                    let ind_w = self.measure_text_width(&ind, font_size, line_h);
+                    self.draw_text(
+                        &mut pixmap,
+                        &ind,
+                        (clock_x - ind_w - 8.0 * scale).round() as i32,
+                        text_y,
+                        font_size,
+                        line_h,
+                        title_fg,
+                    );
+                }
+            }
 
             self.draw_text(&mut pixmap, sep_l, rx.round() as i32, text_y, font_size, line_h, sep_color);
             rx += w_sep_l;
@@ -1013,38 +1187,60 @@ impl TopBarRenderer {
         Some((px_w, px_h, dst))
     }
 
-    /// Render the momentary top bar in Notion mode showing centered `headerTabs` only.
+    /// Render the momentary top bar in Notion mode. `top_bar_active` shows centered
+    /// `headerTabs`; `top_bar_overwrite` superimposes floating rows over
+    /// position-matched tiling rows; `top_bar_floating_above` stacks floating
+    /// rows in an upper band and tiling rows in a lower band (2 rows tall);
+    /// `top_bar_floating_below` shows tiling rows only (floating rows live in
+    /// the separate band rendered by `render_header_band_argb8888`).
     pub fn render_header_bar_argb8888(
         &mut self,
         logical_w: u32,
         scale: f32,
         snap: &LiveHudSnapshot,
     ) -> Option<(u32, u32, Vec<u8>)> {
-        let ht = snap.header_tabs.as_ref()?;
         let scale = scale.max(1.0);
+        let logical_h = snap.header_bar_logical_height();
         let px_w = ((logical_w as f32) * scale).ceil().max(1.0) as u32;
-        let px_h = ((TOP_BAR_LOGICAL_HEIGHT as f32) * scale).ceil().max(16.0) as u32;
+        let px_h = ((logical_h as f32) * scale).ceil().max(16.0) as u32;
         let mut pixmap = Pixmap::new(px_w, px_h)?;
         pixmap.fill(Color::from_rgba8(0x1c, 0x1c, 0x22, 0xff));
 
         let bar_h = px_h as f32;
-        let font_size = (11.0 * scale).clamp(9.0, 44.0);
-        let line_h = (font_size * 1.2).ceil();
-        let text_y = ((bar_h - line_h) * 0.5).round().max(0.0) as i32;
-
-        self.draw_centered_header_tabs(
-            &mut pixmap,
-            ht,
-            true,
-            scale,
-            px_w as f32,
-            bar_h,
-            8.0 * scale,
-            (px_w as f32) - (8.0 * scale),
-            text_y,
-            font_size,
-            line_h,
-        );
+        if snap.header_type.eq_ignore_ascii_case("top_bar_overwrite") {
+            self.draw_overwrite_bar(&mut pixmap, snap, px_w as f32, bar_h, scale);
+        } else if snap.header_type.eq_ignore_ascii_case("top_bar_floating_above") {
+            self.draw_floating_band_bar(&mut pixmap, snap, px_w as f32, bar_h, scale);
+        } else if snap.header_type.eq_ignore_ascii_case("top_bar_floating_below") {
+            let any_ff_active = snap.floating_bars.iter().any(|b| b.active);
+            self.draw_tiling_rows(
+                &mut pixmap,
+                snap,
+                px_w as f32,
+                0.0,
+                bar_h,
+                scale,
+                any_ff_active,
+            );
+        } else {
+            let ht = snap.header_tabs.as_ref()?;
+            let font_size = (11.0 * scale).clamp(9.0, 44.0);
+            let line_h = (font_size * 1.2).ceil();
+            let text_y = ((bar_h - line_h) * 0.5).round().max(0.0) as i32;
+            self.draw_centered_header_tabs(
+                &mut pixmap,
+                ht,
+                true,
+                scale,
+                px_w as f32,
+                bar_h,
+                8.0 * scale,
+                (px_w as f32) - (8.0 * scale),
+                text_y,
+                font_size,
+                line_h,
+            );
+        }
 
         let src = pixmap.data();
         let mut dst = Vec::with_capacity(src.len());
@@ -1055,6 +1251,331 @@ impl TopBarRenderer {
             dst.push(px[3]);
         }
         Some((px_w, px_h, dst))
+    }
+
+    /// Render the separate single-row floating band (`top_bar_floating_below`),
+    /// stacked directly beneath the header bar. Floating rows only.
+    pub fn render_header_band_argb8888(
+        &mut self,
+        logical_w: u32,
+        scale: f32,
+        snap: &LiveHudSnapshot,
+    ) -> Option<(u32, u32, Vec<u8>)> {
+        if snap.floating_bars.is_empty() {
+            return None;
+        }
+        let scale = scale.max(1.0);
+        let px_w = ((logical_w as f32) * scale).ceil().max(1.0) as u32;
+        let px_h = ((TOP_BAR_LOGICAL_HEIGHT as f32) * scale).ceil().max(16.0) as u32;
+        let mut pixmap = Pixmap::new(px_w, px_h)?;
+        pixmap.fill(Color::from_rgba8(0x1c, 0x1c, 0x22, 0xff));
+
+        let bar_h = px_h as f32;
+        self.draw_floating_rows(&mut pixmap, snap, px_w as f32, 0.0, bar_h, scale, 0.0, None);
+
+        let src = pixmap.data();
+        let mut dst = Vec::with_capacity(src.len());
+        for px in src.chunks_exact(4) {
+            dst.push(px[2]);
+            dst.push(px[1]);
+            dst.push(px[0]);
+            dst.push(px[3]);
+        }
+        Some((px_w, px_h, dst))
+    }
+
+    /// `top_bar_overwrite`: tiling segments position-matched along the band with
+    /// floating rows superimposed (x-offset cascade on overlap). Focus flips both
+    /// emphasis and z-order: the focused group paints front and bright, the other
+    /// paints behind and muted.
+    fn draw_overwrite_bar(
+        &mut self,
+        pixmap: &mut Pixmap,
+        snap: &LiveHudSnapshot,
+        bar_w: f32,
+        bar_h: f32,
+        scale: f32,
+    ) {
+        let any_ff_active = snap.floating_bars.iter().any(|b| b.active);
+        if any_ff_active {
+            self.draw_tiling_rows(pixmap, snap, bar_w, 0.0, bar_h, scale, true);
+            self.draw_floating_rows(pixmap, snap, bar_w, 0.0, bar_h, scale, 0.0, None);
+        } else {
+            self.draw_floating_rows(pixmap, snap, bar_w, 0.0, bar_h, scale, 0.0, None);
+            self.draw_tiling_rows(pixmap, snap, bar_w, 0.0, bar_h, scale, false);
+        }
+    }
+
+    /// `top_bar_floating_above`: dedicated top-most band. Upper row holds floating
+    /// rows, lower row holds tiling segments; same focus-driven emphasis flip.
+    fn draw_floating_band_bar(
+        &mut self,
+        pixmap: &mut Pixmap,
+        snap: &LiveHudSnapshot,
+        bar_w: f32,
+        bar_h: f32,
+        scale: f32,
+    ) {
+        let any_ff_active = snap.floating_bars.iter().any(|b| b.active);
+        let row_h = bar_h * 0.5;
+        self.draw_floating_rows(pixmap, snap, bar_w, 0.0, row_h, scale, 0.0, None);
+        self.draw_tiling_rows(pixmap, snap, bar_w, row_h, row_h, scale, any_ff_active);
+    }
+
+    fn draw_tiling_rows(
+        &mut self,
+        pixmap: &mut Pixmap,
+        snap: &LiveHudSnapshot,
+        bar_w: f32,
+        y: f32,
+        h: f32,
+        scale: f32,
+        muted: bool,
+    ) {
+        for f in &snap.frames {
+            self.draw_positioned_row(
+                pixmap,
+                &f.tabs,
+                f.active_tab,
+                f.active,
+                &f.tagged_tabs,
+                &f.urgent_tabs,
+                &[],
+                (f.x as f32) * bar_w,
+                (f.w as f32) * bar_w,
+                y,
+                h,
+                bar_w,
+                scale,
+                muted,
+            );
+        }
+    }
+
+    fn draw_floating_rows(
+        &mut self,
+        pixmap: &mut Pixmap,
+        snap: &LiveHudSnapshot,
+        bar_w: f32,
+        y: f32,
+        h: f32,
+        scale: f32,
+        region_min: f32,
+        region_max: Option<f32>,
+    ) {
+        let r_max = region_max.unwrap_or(bar_w);
+        // Cascade geometry in payload order (stable under focus changes), then
+        // paint inactive rows first so an active row always lands in front.
+        let mut placed: Vec<(f32, f32)> = Vec::new();
+        let mut draws: Vec<(&LiveHudFloatingBar, f32, f32)> = Vec::new();
+        for b in &snap.floating_bars {
+            let bx = (b.x as f32) * bar_w;
+            let bw = (b.w as f32) * bar_w;
+            let overlaps = placed.iter().filter(|&&(l, r)| l < bx + bw && bx < r).count();
+            placed.push((bx, bx + bw));
+            let cx = (bx + (overlaps as f32) * 10.0 * scale).max(region_min);
+            let cw = (bx + bw).min(r_max) - cx;
+            if cw <= 24.0 {
+                continue;
+            }
+            draws.push((b, cx, cw));
+        }
+        for paint_active in [false, true] {
+            for (b, cx, cw) in draws.iter().filter(|(b, _, _)| b.active == paint_active) {
+                self.draw_positioned_row(
+                    pixmap,
+                    &b.tabs,
+                    b.active_tab,
+                    b.active,
+                    &b.tagged_tabs,
+                    &b.urgent_tabs,
+                    &b.pseudo_tabs,
+                    *cx,
+                    *cw,
+                    y,
+                    h,
+                    bar_w,
+                    scale,
+                    !b.active,
+                );
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_positioned_row(
+        &mut self,
+        pixmap: &mut Pixmap,
+        tabs: &[String],
+        active_idx: usize,
+        group_active: bool,
+        tagged: &[bool],
+        urgent: &[bool],
+        pseudo: &[bool],
+        x: f32,
+        width: f32,
+        y: f32,
+        h: f32,
+        bar_w: f32,
+        scale: f32,
+        muted: bool,
+    ) {
+        let x0 = x.max(0.0).round();
+        let avail_w = (x + width).min(bar_w) - x0;
+        if avail_w <= 24.0 || h < 8.0 {
+            return;
+        }
+        let bevel = (1.0 * scale).round().max(1.0);
+        let text_pad = (6.0 * scale).round().max(4.0);
+        let tab_font_size = (11.0 * scale).clamp(9.0, 44.0);
+        let tab_line_h = (tab_font_size * 1.2).ceil();
+        let tab_text_y = (y + (h - tab_line_h) * 0.5).round().max(0.0) as i32;
+
+        let empty = tabs.is_empty();
+        let names: Vec<String> = if empty {
+            vec!["<empty>".to_string()]
+        } else {
+            tabs.iter()
+                .enumerate()
+                .map(|(i, t)| {
+                    if pseudo.get(i).copied().unwrap_or(false) {
+                        format!("{} ◰", t)
+                    } else {
+                        t.clone()
+                    }
+                })
+                .collect()
+        };
+        let sel: Option<usize> = if empty {
+            None
+        } else {
+            Some(active_idx.min(tabs.len() - 1))
+        };
+        let seg_gap = if names.len() > 1 { bevel } else { 0.0 };
+        let mut widths: Vec<f32> = Vec::with_capacity(names.len());
+        for n in &names {
+            widths.push(
+                (self.measure_text_width(n, tab_font_size, tab_line_h) + 24.0 * scale)
+                    .clamp(96.0 * scale, 220.0 * scale),
+            );
+        }
+        let total_gap = seg_gap * (names.len().saturating_sub(1) as f32);
+        let raw_sum: f32 = widths.iter().sum();
+        let scale_down = if raw_sum + total_gap > avail_w {
+            ((avail_w - total_gap) / raw_sum.max(1.0)).max(0.1)
+        } else {
+            1.0
+        };
+
+        let mut gx = x0;
+        for (i, text) in names.iter().enumerate() {
+            let w = (widths[i] * scale_down).round();
+            if w < 8.0 {
+                continue;
+            }
+            let seg_w = w.min(x0 + avail_w - gx);
+            if seg_w < 8.0 {
+                break;
+            }
+            let is_sel = Some(i) == sel;
+            let is_tag = tagged.get(i).copied().unwrap_or(false);
+            let is_urg = urgent.get(i).copied().unwrap_or(false);
+            let (bg, hi, lo, fg) = if is_urg {
+                let sel_bg = Color::from_rgba8(0xb0, 0x30, 0x30, 0xff);
+                let unsel_bg = Color::from_rgba8(0x90, 0x10, 0x10, 0xff);
+                let border = Color::from_rgba8(0xc0, 0x40, 0x40, 0xff);
+                (
+                    if is_sel { sel_bg } else { unsel_bg },
+                    border,
+                    border,
+                    TextColor::rgb(0xff, 0xff, 0xff),
+                )
+            } else if muted || empty {
+                (
+                    Color::from_rgba8(0x28, 0x28, 0x32, 0xff),
+                    Color::from_rgba8(0x3e, 0x3e, 0x4e, 0xff),
+                    Color::from_rgba8(0x18, 0x18, 0x20, 0xff),
+                    TextColor::rgb(0x8a, 0x8a, 0x9e),
+                )
+            } else if group_active && is_sel {
+                (
+                    Color::from_rgba8(0x66, 0x66, 0x99, 0xff),
+                    Color::from_rgba8(0x99, 0x99, 0xcc, 0xff),
+                    Color::from_rgba8(0x33, 0x33, 0x66, 0xff),
+                    TextColor::rgb(0xff, 0xff, 0xff),
+                )
+            } else if group_active {
+                (
+                    Color::from_rgba8(0x3f, 0x3f, 0x52, 0xff),
+                    Color::from_rgba8(0x5c, 0x5c, 0x78, 0xff),
+                    Color::from_rgba8(0x26, 0x26, 0x33, 0xff),
+                    TextColor::rgb(0xc8, 0xc8, 0xdc),
+                )
+            } else if is_sel {
+                (
+                    Color::from_rgba8(0x46, 0x46, 0x5c, 0xff),
+                    Color::from_rgba8(0x66, 0x66, 0x80, 0xff),
+                    Color::from_rgba8(0x2a, 0x2a, 0x38, 0xff),
+                    TextColor::rgb(0xe0, 0xe0, 0xf0),
+                )
+            } else {
+                (
+                    Color::from_rgba8(0x28, 0x28, 0x32, 0xff),
+                    Color::from_rgba8(0x3e, 0x3e, 0x4e, 0xff),
+                    Color::from_rgba8(0x18, 0x18, 0x20, 0xff),
+                    TextColor::rgb(0x8a, 0x8a, 0x9e),
+                )
+            };
+            fill_rect(pixmap, gx, y, seg_w, h, bg);
+            fill_rect(pixmap, gx, y, seg_w, bevel.min(h), hi);
+            fill_rect(pixmap, gx, y, bevel.min(seg_w), h, hi);
+            fill_rect(pixmap, gx, (y + h - bevel).max(y), seg_w, bevel.min(h), lo);
+            fill_rect(pixmap, (gx + seg_w - bevel).max(gx), y, bevel.min(seg_w), h, lo);
+
+            if is_tag {
+                let inset = bevel + (1.5 * scale).round().max(1.0);
+                let arm = (6.0 * scale).round().max(4.0);
+                let stroke = (2.0 * scale).round().max(1.0);
+                if seg_w > inset * 2.0 + arm && h > inset + arm {
+                    let mc = Color::from_rgba8(0xff, 0xff, 0xff, 0xff);
+                    fill_rect(pixmap, gx + seg_w - inset - arm, y + inset, arm, stroke, mc);
+                    fill_rect(pixmap, gx + seg_w - inset - stroke, y + inset, stroke, arm, mc);
+                }
+            }
+
+            let inner_w = (seg_w - text_pad * 2.0).max(0.0);
+            if inner_w > 6.0 {
+                let mut label = text.trim().to_string();
+                let mut tw = self.measure_text_width(&label, tab_font_size, tab_line_h);
+                if tw > inner_w {
+                    let max_chars =
+                        (inner_w / (tab_font_size * 0.62)).floor().max(1.0) as usize;
+                    if label.chars().count() > max_chars {
+                        let mut c: String =
+                            label.chars().take(max_chars.saturating_sub(1)).collect();
+                        c.push('~');
+                        label = c;
+                        tw = self.measure_text_width(&label, tab_font_size, tab_line_h);
+                    }
+                }
+                let tx = (gx + text_pad + ((inner_w - tw).max(0.0) * 0.5)).round() as i32;
+                let clip_r = (gx + seg_w - text_pad).round() as i32;
+                self.draw_text_in_bounds(
+                    pixmap,
+                    &label,
+                    tx,
+                    tab_text_y,
+                    Some(clip_r),
+                    tab_font_size,
+                    tab_line_h,
+                    fg,
+                );
+            }
+            gx += seg_w + seg_gap;
+            if gx >= x0 + avail_w {
+                break;
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
