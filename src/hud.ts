@@ -808,6 +808,30 @@ function publishLiveHudSnapshot(scr: Screen, ss: ReturnType<typeof getScreenStat
 
     const overlayState = getVisibleFloatingOverlayInfo(ss, visibleWsIndices);
     const floatingBars = buildFloatingBarsPayload(ss, visibleWsIndices, svf);
+    // Total visible floating clients for the bar indicator. Floating workspaces
+    // keep windows in leaf frames (excluded from both frames[] and floatingBars),
+    // so count those directly.
+    let floatCount = floatingBars.reduce((acc, b) => acc + b.tabs.length, 0);
+    const countFloatingWsTabs = (w: (typeof ss.workspaces)[number] | undefined): void => {
+      if (!w || !w.floating) return;
+      for (const f of getLeafFrames(w.root)) {
+        for (const h of f.tabs) {
+          if (STATE.windows[h] && STATE.windows[h].win) floatCount++;
+        }
+      }
+    };
+    countFloatingWsTabs(ss.workspaces[ss.activeWsIndex]);
+    for (const vm of ss.virtualMonitors) {
+      if (!isVirtualMonitorActiveForCurrentWs(vm, ss)) continue;
+      countFloatingWsTabs(ss.workspaces[vm.wsIndex]);
+    }
+    if (sp.visible && sp.floating) {
+      for (const f of getLeafFrames(sp.root)) {
+        for (const h of f.tabs) {
+          if (STATE.windows[h] && STATE.windows[h].win) floatCount++;
+        }
+      }
+    }
 
     const payload = {
       screen: scr.identifier(),
@@ -818,6 +842,7 @@ function publishLiveHudSnapshot(scr: Screen, ss: ReturnType<typeof getScreenStat
         STATE.headerType === 'top_bar_active' && overlayState.hasVisibleOverlayHeader,
       headerTabs: STATE.headerType !== 'hud_bar' ? overlayState.headerTabs : null,
       floatingBars,
+      floatCount,
       activeWsIndex: ss.activeWsIndex,
       activeWsName: ws.name,
       activeTitle,
@@ -883,6 +908,7 @@ export function renderPersistentHUD(screen?: Screen): void {
   if (STATE.hotkeysPassthrough) modeBadges.push(`⌨ PASSTHRU(${ALTMETA_SYM}F12)`);
   if (STATE.resizeMode) modeBadges.push('⇄ RESIZE');
   if (STATE.monitorLayoutMode) modeBadges.push('◫ MONITOR-MODE');
+  if (!STATE.fakeNotionWM && ws.floating) modeBadges.push('☁ FLOAT-WS');
   if (sp.visible && sp.focused ? sp.zoomed : ws.zoomed) modeBadges.push('⤢ ZOOM');
   if (sp.visible) modeBadges.push(sp.focused ? '▣ SCRATCH*' : '▢ SCRATCH');
   if (focusedVm && (!sp.visible || !sp.focused)) {
@@ -899,6 +925,7 @@ export function renderPersistentHUD(screen?: Screen): void {
   if (STATE.tagged.size > 0) modeBadges.push(`🏷 ${STATE.tagged.size}`);
   if (STATE.shaded.size > 0) modeBadges.push(`▬ ${STATE.shaded.size}`);
   if (STATE.pseudotiled.size > 0) modeBadges.push(`◰ ${STATE.pseudotiled.size}`);
+  if (!STATE.fakeNotionWM && STATE.floating.size > 0) modeBadges.push(`⧉ ${STATE.floating.size}`);
   const wsMinimizedCount = STATE.minimized.filter((m) =>
     m.screenId === ss.screenId &&
     (sp.visible && sp.focused ? m.isScratchpad : !m.isScratchpad && m.wsIndex === ws.index)

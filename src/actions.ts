@@ -48,6 +48,7 @@ import {
   computeReducedFloatRect,
   detachWindowEverywhere,
   ensureFloatingClientPseudotileDefault,
+  findExistingRegisteredHash,
   findWindowLocation,
   getWindowShortName,
   isManageableWindow,
@@ -561,7 +562,7 @@ export function getActiveContextWindow(): Window | undefined {
   return Window.focused();
 }
 
-function getContextFloatingHashes(ctx: TreeContext): number[] {
+export function getContextFloatingHashes(ctx: TreeContext): number[] {
   const out: number[] = [];
   const groupedHashes = new Set<number>();
   for (const ff of getContextFloatingFrames(ctx)) {
@@ -629,7 +630,7 @@ function focusResolvedFrame(
   }
 }
 
-function focusResolvedFloatingWindow(ctx: TreeContext, targetHash: number): void {
+export function focusResolvedFloatingWindow(ctx: TreeContext, targetHash: number): void {
   const meta = STATE.windows[targetHash];
   if (!meta || !meta.win) return;
   const loc = findWindowLocation(targetHash);
@@ -852,57 +853,40 @@ export function notionCycleVerticalSubLevel(delta: number): void {
 }
 
 export function cycleFrameFocus(delta: number): void {
-  const ctx = getActiveTreeContext();
-  if (
-    (!ctx.isScratchpad && ctx.workspace && ctx.workspace.floating) ||
-    (ctx.isScratchpad && ctx.screenState.scratchpad.floating)
-  ) {
-    switchTabInActiveFrame(delta, true);
-    return;
-  }
+  // Faithful herbstluftwm cycle_frame: leaf frames only, tree-traversal order,
+  // modulo wrap; never touches floats, never changes within-frame selection.
+  // (Float-inclusive ordered cycling lives in cycle_all.)
+  let ctx = getActiveTreeContext();
+  try {
+    const fw = Window.focused();
+    const fscr = fw ? fw.screen() : null;
+    if (fscr) ctx = getActiveTreeContext(fscr);
+  } catch (e) {}
   const frames = getLeafFrames(ctx.root);
-  const floatingHashes = getContextFloatingHashes(ctx);
-  if (frames.length === 0 && floatingHashes.length === 0) return;
+  if (frames.length === 0) return;
 
-  const currentWin = Window.focused() || getActiveContextWindow();
-  const originWinHash = currentWin ? registerWindow(currentWin) : null;
-  if (originWinHash) recordWindowFocus(originWinHash);
-
-  type CycleTarget = { type: 'frame'; frame: FrameNode } | { type: 'float'; hash: number };
-  const targets: CycleTarget[] = [];
-  for (const f of frames) {
-    targets.push({ type: 'frame', frame: f });
-  }
-  for (const h of floatingHashes) {
-    targets.push({ type: 'float', hash: h });
-  }
-  if (targets.length === 0) return;
-
-  const isArmedEmpty = Boolean(
-    STATE.armedEmptyFrame && STATE.armedEmptyFrame.frameId === ctx.activeFrameId
-  );
-  const activeFf = findFocusedFloatingFrameInContext(ctx);
-  let curIdx = -1;
-  if (activeFf && activeFf.tabs.length > 0) {
-    curIdx = targets.findIndex((t) => t.type === 'float' && t.hash === activeFf.tabs[activeFf.activeTab]);
-  } else if (!isArmedEmpty && !activeFf && originWinHash !== null && floatingHashes.includes(originWinHash)) {
-    const loc = findWindowLocation(originWinHash);
-    if (!loc || loc.type === 'floating') {
-      curIdx = targets.findIndex((t) => t.type === 'float' && t.hash === originWinHash);
+  let curIdx = frames.findIndex((f) => f.id === ctx.activeFrameId);
+  try {
+    const fw = Window.focused();
+    const fh = fw ? findExistingRegisteredHash(fw) : null;
+    const floc = fh !== null ? findWindowLocation(fh) : null;
+    if (
+      floc &&
+      (floc.type === 'workspace' || floc.type === 'scratchpad') &&
+      floc.screenState === ctx.screenState
+    ) {
+      const oi = frames.findIndex((f) => f.id === floc.frame.id);
+      if (oi >= 0) curIdx = oi;
     }
-  }
-  if (curIdx < 0) {
-    curIdx = targets.findIndex((t) => t.type === 'frame' && t.frame.id === ctx.activeFrameId);
-  }
+  } catch (e) {}
   if (curIdx < 0) curIdx = 0;
-
-  const nextTarget = targets[(curIdx + delta + targets.length) % targets.length];
-  if (nextTarget.type === 'float') {
-    focusResolvedFloatingWindow(ctx, nextTarget.hash);
-    return;
-  }
-
-  focusResolvedFrame(ctx, nextTarget.frame, originWinHash);
+  const next = frames[(((curIdx + delta) % frames.length) + frames.length) % frames.length];
+  let originWinHash: number | null = null;
+  try {
+    const fw = Window.focused();
+    if (fw) originWinHash = findExistingRegisteredHash(fw);
+  } catch (e) {}
+  focusResolvedFrame(ctx, next, originWinHash);
 }
 
 /**

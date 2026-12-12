@@ -1,4 +1,4 @@
-import { destroyActiveFrame, getActiveContextWindow, resolveActiveActionFrame, switchTabInActiveFrame } from './actions';
+import { destroyActiveFrame, focusResolvedFloatingWindow, getActiveContextWindow, getContextFloatingHashes, resolveActiveActionFrame, switchTabInActiveFrame } from './actions';
 import { CONFIG } from './config';
 import { notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
 import { applyLayout, cancelPendingFocusAssert, focusWindowReliably, parkWindow, unparkWindow } from './layout';
@@ -39,6 +39,7 @@ import {
   attachWindowToTargetContainer,
   convertFloatingContainerTabsToFrames,
   detachWindowEverywhere,
+  findExistingRegisteredHash,
   findWindowLocation,
   getWindowShortName,
   registerWindow,
@@ -877,6 +878,102 @@ function hlwmFocusFromFloating(dir: CardinalDirection): boolean {
     }
     return true;
   }
+  if (!STATE.fakeNotionWM) {
+    // herbstluftwm only: no floating neighbor in that direction — drop spatially
+    // onto tiled frames from the float's own rect, so single-frame workspaces
+    // never strand directional keys on the float. fakeNotionWM keeps the legacy
+    // fallthrough (return false → activeFrameId-based tiled logic).
+    const ctx = getActiveTreeContext(fl.screen);
+    const frames = getLeafFrames(ctx.root);
+    if (frames.length > 0) {
+      const rects = computeFrameRects(ctx.root, ctx.bounds, CONFIG.GAP);
+      const scoreFrame = (r: Rectangle): number | null => {
+        const cx = r.x + r.width / 2;
+        const cy = r.y + r.height / 2;
+        let primary = 0;
+        let secondary = 0;
+        if (dir === 'left') {
+          if (cx >= curCx - 4) return null;
+          primary = curCx - cx;
+          secondary = Math.abs(cy - curCy);
+        } else if (dir === 'right') {
+          if (cx <= curCx + 4) return null;
+          primary = cx - curCx;
+          secondary = Math.abs(cy - curCy);
+        } else if (dir === 'up') {
+          if (cy >= curCy - 4) return null;
+          primary = curCy - cy;
+          secondary = Math.abs(cx - curCx);
+        } else {
+          if (cy <= curCy + 4) return null;
+          primary = cy - curCy;
+          secondary = Math.abs(cx - curCx);
+        }
+        return primary + secondary * 2;
+      };
+      let bestFrame: FrameNode | null = null;
+      let bestScore = Infinity;
+      for (const f of frames) {
+        const r = rects[f.id];
+        if (!r) continue;
+        const s = scoreFrame(r);
+        if (s !== null && s < bestScore) {
+          bestScore = s;
+          bestFrame = f;
+        }
+      }
+      if (!bestFrame) {
+        // Float centered over tiling (or nothing strictly in that direction):
+        // land on the frame under the float, else the nearest frame.
+        let nearest: FrameNode | null = null;
+        let nearestDist = Infinity;
+        for (const f of frames) {
+          const r = rects[f.id];
+          if (!r) continue;
+          if (curCx >= r.x && curCx <= r.x + r.width && curCy >= r.y && curCy <= r.y + r.height) {
+            bestFrame = f;
+            break;
+          }
+          const dx = r.x + r.width / 2 - curCx;
+          const dy = r.y + r.height / 2 - curCy;
+          const d = dx * dx + dy * dy;
+          if (d < nearestDist) {
+            nearestDist = d;
+            nearest = f;
+          }
+        }
+        if (!bestFrame) bestFrame = nearest;
+      }
+      if (bestFrame) {
+        clearContextZoom(ctx);
+        recordWindowFocus(fl.hash);
+        ctx.activeFrameId = bestFrame.id;
+        ctx.activeFloatingFrameId = null;
+        normalizeFrameTabsAndScroll(bestFrame);
+        if (bestFrame.tabs.length === 0) {
+          STATE.armedEmptyFrame = {
+            frameId: bestFrame.id,
+            originWinHash: fl.hash,
+            timestamp: nowMs(),
+          };
+          applyLayout(ctx.screen, { forceResize: false, raiseActive: false, focusActive: false });
+          return true;
+        }
+        const nextTabHash = bestFrame.tabs[bestFrame.activeTab];
+        if (nextTabHash) recordWindowFocus(nextTabHash);
+        applyLayout(ctx.screen, { forceResize: false, raiseActive: true, focusActive: true });
+        // Layout restacks floats above tiling: raise the tile we just focused
+        // last, or it stays covered and the switch looks dead.
+        const tm = nextTabHash ? STATE.windows[nextTabHash] : null;
+        if (tm && tm.win) {
+          try {
+            tm.win.raise();
+          } catch (e) {}
+        }
+        return true;
+      }
+    }
+  }
   return false;
 }
 
@@ -1144,10 +1241,42 @@ export function hlwmResizeDirection(dir: CardinalDirection, step?: number): void
 /**
  * herbstluftwm `cycle_all +1/-1`: cycles through all windows across all frames in the active workspace.
  */
+export function hlwmCycle(delta: number): void {
+  // Faithful herbstluftwm cycle: stays on the current layer with modulo wrap —
+  // within the visible float list when a float is focused, else within the
+  // current frame's selection (switchTabInActiveFrame covers tiled frames and
+  // floating workspaces).
+  let ctx = getActiveTreeContext();
+  let h: number | null = null;
+  try {
+    const fw = Window.focused();
+    if (fw) {
+      h = findExistingRegisteredHash(fw);
+      const fscr = fw.screen();
+      if (fscr) ctx = getActiveTreeContext(fscr);
+    }
+  } catch (e) {}
+  const loc = h !== null ? findWindowLocation(h) : null;
+  if (loc && (loc.type === 'floating_frame' || loc.type === 'floating')) {
+    const list = getContextFloatingHashes(ctx);
+    if (list.length === 0) return;
+    const at = list.indexOf(h as number);
+    const pick =
+      at < 0
+        ? delta > 0
+          ? 0
+          : list.length - 1
+        : (((at + delta) % list.length) + list.length) % list.length;
+    focusResolvedFloatingWindow(ctx, list[pick]);
+    return;
+  }
+  switchTabInActiveFrame(delta, true);
+}
+
 export function hlwmCycleAllWindows(delta: number): void {
   const ctx = getActiveTreeContext();
   const frames = getLeafFrames(ctx.root);
-  const allEntries: { frame: FrameNode; tabIdx: number; hash: number }[] = [];
+  const allEntries: { frame: FrameNode | null; tabIdx: number; hash: number }[] = [];
 
   for (const f of frames) {
     normalizeFrameTabsAndScroll(f, undefined, false);
@@ -1155,21 +1284,108 @@ export function hlwmCycleAllWindows(delta: number): void {
       allEntries.push({ frame: f, tabIdx: i, hash: f.tabs[i] });
     }
   }
+  if (!STATE.fakeNotionWM) {
+    // herbstluftwm only: cycle across floating windows too (fakeNotionWM keeps
+    // the tiled-only entries when invoked via the command panel).
+    for (const h of getContextFloatingHashes(ctx)) {
+      if (!allEntries.some((e) => e.hash === h)) {
+        allEntries.push({ frame: null, tabIdx: 0, hash: h });
+      }
+    }
+    // Pinned floats are visible here but filtered out of the context query.
+    for (const h of STATE.pinnedWindows) {
+      const meta = STATE.windows[h];
+      if (!meta || !meta.win || STATE.parked.has(h)) continue;
+      try {
+        const wscr = meta.win.screen();
+        if (!wscr || wscr.identifier() !== ctx.screenState.screenId) continue;
+      } catch (e) {
+        continue;
+      }
+      if (!allEntries.some((e) => e.hash === h)) {
+        allEntries.push({ frame: null, tabIdx: 0, hash: h });
+      }
+    }
+  }
   if (allEntries.length <= 1) return;
 
-  const curFrame = findFrameById(ctx.root, ctx.activeFrameId);
-  const curIdx = curFrame
-    ? allEntries.findIndex((e) => e.frame.id === curFrame.id && e.tabIdx === curFrame.activeTab)
-    : -1;
-  const nextIdx = curIdx === -1 ? 0 : (curIdx + delta + allEntries.length) % allEntries.length;
+  let curIdx: number;
+  let curHash: number | null = null;
+  let originWasFloat = false;
+  if (!STATE.fakeNotionWM) {
+    // Resolve the current position from live OS focus so cycling from a float
+    // (where activeFrameId points at stale tiling) still advances correctly.
+    try {
+      const fw = Window.focused();
+      if (fw) curHash = registerWindow(fw);
+    } catch (e) {}
+    curIdx = curHash === null ? -1 : allEntries.findIndex((e) => e.hash === curHash);
+    // Float origin independent of list membership (pinned/cross-ws floats may
+    // be absent from entries): it drives the post-layout raise that keeps the
+    // float→tiled switch visible.
+    if (curHash !== null) {
+      const oloc = findWindowLocation(curHash);
+      originWasFloat =
+        STATE.floating.has(curHash) || (oloc !== null && oloc.type === 'floating_frame');
+    }
+  } else {
+    const curFrame = findFrameById(ctx.root, ctx.activeFrameId);
+    curIdx = curFrame
+      ? allEntries.findIndex(
+          (e) => e.frame !== null && e.frame.id === curFrame.id && e.tabIdx === curFrame.activeTab
+        )
+      : -1;
+  }
+  // Unknown position wraps directionally (Begin forward, End backward); never
+  // self-target a lone entry match. fakeNotionWM keeps the legacy wrap-to-first.
+  let nextIdx: number;
+  if (!STATE.fakeNotionWM) {
+    nextIdx =
+      curIdx === -1
+        ? delta > 0
+          ? 0
+          : allEntries.length - 1
+        : (curIdx + delta + allEntries.length) % allEntries.length;
+    if (curHash !== null) {
+      for (let guard = 0; guard < allEntries.length; guard++) {
+        if (allEntries[nextIdx].hash !== curHash) break;
+        nextIdx = (nextIdx + delta + allEntries.length) % allEntries.length;
+      }
+    }
+  } else {
+    nextIdx = curIdx === -1 ? 0 : (curIdx + delta + allEntries.length) % allEntries.length;
+  }
   const target = allEntries[nextIdx];
 
-  if (curIdx !== -1) recordWindowFocus(allEntries[curIdx].hash);
+  if (!STATE.fakeNotionWM) {
+    // Record the TARGET (not the source): getWorkspacePreferredFocusHash()
+    // ranks the most recently focused float above the tile, so recording the
+    // float we came from makes applyLayout snap focus straight back and the
+    // float→tile wrap looks dead. (focusResolvedFrame uses this target-first
+    // pattern for the same reason.)
+    recordWindowFocus(target.hash);
+  } else if (curIdx !== -1) {
+    recordWindowFocus(allEntries[curIdx].hash);
+  }
+  if (!target.frame) {
+    focusResolvedFloatingWindow(ctx, target.hash);
+    return;
+  }
   ctx.activeFrameId = target.frame.id;
   target.frame.activeTab = target.tabIdx;
   normalizeFrameTabsAndScroll(target.frame);
   STATE.armedEmptyFrame = null;
   applyLayout(ctx.screen, { forceResize: false, raiseActive: true, focusActive: true });
+  if (!STATE.fakeNotionWM && originWasFloat) {
+    // Layout restacks floats above tiling: raise the tile we just focused
+    // last, or it stays covered and the switch looks dead.
+    const tm = STATE.windows[target.hash];
+    if (tm && tm.win) {
+      try {
+        tm.win.raise();
+      } catch (e) {}
+    }
+  }
 }
 
 /**

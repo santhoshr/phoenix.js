@@ -78,6 +78,7 @@ public sealed class LiveHudSnapshot
     [JsonPropertyName("hideTilingHeaders")] public bool HideTilingHeaders { get; set; }
     [JsonPropertyName("headerTabs")] public LiveHudHeaderTabs? HeaderTabs { get; set; }
     [JsonPropertyName("floatingBars")] public List<LiveHudFloatingBar> FloatingBars { get; set; } = [];
+    [JsonPropertyName("floatCount")] public int FloatCount { get; set; }
     [JsonPropertyName("activeWsIndex")] public int ActiveWsIndex { get; set; }
     [JsonPropertyName("activeWsName")] public string ActiveWsName { get; set; } = string.Empty;
     [JsonPropertyName("activeTitle")] public string ActiveTitle { get; set; } = string.Empty;
@@ -197,10 +198,7 @@ public sealed class LiveHudSnapshot
         // Floating indicator (before clock) and ws_bar buttons need float data
         // in every mode.
         AppendFloatingBarsKey(sb);
-        foreach (var f in Frames)
-        {
-            sb.Append(CultureInfo.InvariantCulture, $"{f.Id}:{f.Count};");
-        }
+        sb.Append(CultureInfo.InvariantCulture, $"fc:{FloatCount}|");
         foreach (var w in Workspaces)
         {
             sb.Append(CultureInfo.InvariantCulture,

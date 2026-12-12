@@ -109,6 +109,8 @@ pub struct LiveHudSnapshot {
     pub header_tabs: Option<LiveHudHeaderTabs>,
     #[serde(rename = "floatingBars", default)]
     pub floating_bars: Vec<LiveHudFloatingBar>,
+    #[serde(rename = "floatCount", default)]
+    pub float_count: usize,
     #[serde(default)]
     pub active_title: String,
     #[serde(rename = "activeTitle", default)]
@@ -251,9 +253,7 @@ impl LiveHudSnapshot {
         // Floating indicator (before clock) and ws_bar buttons need float data
         // in every mode.
         s.push_str(&self.floating_bars_key());
-        for f in &self.frames {
-            s.push_str(&format!("{}:{};", f.id, f.count));
-        }
+        s.push_str(&format!("fc:{}|", self.float_count));
         for w in &self.workspaces {
             s.push_str(&format!(
                 "{}:{}:{}:{}:{};",
@@ -1105,27 +1105,22 @@ impl TopBarRenderer {
             clock_x = ((px_w as f32) - total_w - (6.0 * scale)).max(cursor_x + 8.0);
             let mut rx = clock_x;
 
-            // Single floating indicator before the clock: visible floating
-            // clients, plus tiled tabs when the workspace itself floats.
-            if let Some(s) = snap {
-                let mut float_count: usize =
-                    s.floating_bars.iter().map(|b| b.tabs.len()).sum();
-                if s.floating {
-                    float_count += s.frames.iter().map(|f| f.count).sum::<usize>();
-                }
-                if float_count > 0 {
-                    let ind = format!("⧉{}", float_count);
-                    let ind_w = self.measure_text_width(&ind, font_size, line_h);
-                    self.draw_text(
-                        &mut pixmap,
-                        &ind,
-                        (clock_x - ind_w - 8.0 * scale).round() as i32,
-                        text_y,
-                        font_size,
-                        line_h,
-                        title_fg,
-                    );
-                }
+            // Single floating indicator before the clock (covers floating
+            // workspaces too, whose windows stay in leaf frames).
+            if let Some(s) = snap
+                && s.float_count > 0
+            {
+                let ind = format!("⧉{}", s.float_count);
+                let ind_w = self.measure_text_width(&ind, font_size, line_h);
+                self.draw_text(
+                    &mut pixmap,
+                    &ind,
+                    (clock_x - ind_w - 8.0 * scale).round() as i32,
+                    text_y,
+                    font_size,
+                    line_h,
+                    title_fg,
+                );
             }
 
             self.draw_text(&mut pixmap, sep_l, rx.round() as i32, text_y, font_size, line_h, sep_color);

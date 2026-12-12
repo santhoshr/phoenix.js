@@ -172,22 +172,11 @@ final class TopBarView: NSView {
             clockX = max(cursorX + 8.0, barW - totalW - 6.0)
             var rx = clockX
 
-            // Single floating indicator before the clock: visible floating
-            // clients, plus tiled tabs when the workspace itself floats.
-            if let snap = snapshot {
-                var floatCount = 0
-                for b in snap.resolvedFloatingBars {
-                    floatCount += b.tabs?.count ?? 0
-                }
-                if snap.floating ?? false {
-                    for f in snap.resolvedFrames {
-                        floatCount += f.count
-                    }
-                }
-                if floatCount > 0 {
-                    let ind = "⧉\(floatCount)"
-                    drawText(ind, x: clockX - measure(ind).width - 8.0, y: textY, color: titleFg)
-                }
+            // Single floating indicator before the clock (covers floating
+            // workspaces too, whose windows stay in leaf frames).
+            if let snap = snapshot, snap.floatCount > 0 {
+                let ind = "⧉\(snap.floatCount)"
+                drawText(ind, x: clockX - measure(ind).width - 8.0, y: textY, color: titleFg)
             }
 
             drawText(sepL, x: rx, y: textY, color: sepFg)

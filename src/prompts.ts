@@ -1908,7 +1908,7 @@ export const HLWM_HELP_KEYBINDING_LINES: string[] = [
   'META+R / ALTMETA+R     : Remove active frame (merge to sibling) / Interactive Resize mode',
   'META+Space             : Cycle frame layout (vertical -> horizontal -> max -> grid)',
   'META+Tab / ALTMETA+Tab : Cycle all windows forward / backward in current workspace',
-  'META+C / ALTMETA+C     : Cycle windows in active frame / Close focused window',
+  'META+C / ALTMETA+C     : Cycle within current layer (frame tabs / floats) / Close focused window',
   'META+F / ALTMETA+F     : Toggle tmux-style Workspace Zoom / Toggle native full-screen',
   'CTRL+META+F            : Toggle client window floating ↔ tiled',
   'META+P / ALTMETA+P     : Toggle client pseudotile / Cycle frame pseudotile (on->off->toggle)',

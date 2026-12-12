@@ -409,19 +409,13 @@ public sealed class TopBarForm : Form
         int clockX = Math.Max(cursorX + 8, Width - totalW - (int)Math.Round(6.0f * scale));
         int rx = clockX;
 
-        // Single floating indicator before the clock: visible floating
-        // clients, plus tiled tabs when the workspace itself floats.
-        if (snap is not null)
+        // Single floating indicator before the clock (covers floating
+        // workspaces too, whose windows stay in leaf frames).
+        if (snap is not null && snap.FloatCount > 0)
         {
-            int floatCount = 0;
-            foreach (var b in snap.FloatingBars) floatCount += b.Tabs?.Count ?? 0;
-            if (snap.Floating) foreach (var f in snap.Frames) floatCount += f.Count;
-            if (floatCount > 0)
-            {
-                string ind = $"⧉{floatCount}";
-                int indW = MeasureWidth(g, ind);
-                DrawSegment(g, ind, clockX - indW - (int)Math.Round(8.0f * scale), indW, titleFg);
-            }
+            string ind = $"⧉{snap.FloatCount}";
+            int indW = MeasureWidth(g, ind);
+            DrawSegment(g, ind, clockX - indW - (int)Math.Round(8.0f * scale), indW, titleFg);
         }
 
         DrawSegment(g, sepL, rx, wSepL, sepColor); rx += wSepL;

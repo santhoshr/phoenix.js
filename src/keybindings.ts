@@ -36,6 +36,7 @@ import {
   hlwmCloseAndRemove,
   hlwmCloseOrKill,
   hlwmCloseOrRemove,
+  hlwmCycle,
   hlwmCycleAllWindows,
   hlwmCycleFramePseudotile,
   hlwmCycleLayout,
@@ -191,6 +192,7 @@ export const NAV_ACTION_NAMES = new Set<string>([
   'cycle_all',
   'cycle_tab',
   'cycle_frame',
+  'cycle',
   'jump_urgent',
   'notion_tab',
   'notion_sub',
@@ -718,7 +720,7 @@ function registerHerbstluftWMKeybindings(): void {
   // Cycle windows & workspaces (navigation — ignored by repeat_last)
   bindNavKey('tab', MOD, () => hlwmCycleAllWindows(1), 'cycle_all next');
   bindNavKey('tab', ALTMOD, () => hlwmCycleAllWindows(-1), 'cycle_all prev');
-  bindNavKey('c', MOD, () => switchTabInActiveFrame(1, true), 'cycle_tab next');
+  bindNavKey('c', MOD, () => hlwmCycle(1), 'cycle next');
   bindKey(
     'c',
     ALTMOD,
@@ -1353,7 +1355,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
   {
     name: 'cycle_tab',
     options: '<next|prev>',
-    defaultKeys: 'META+C (next)',
+    defaultKeys: 'none',
     fakeNotionKeys: 'META+. (next), META+, (prev)',
     desc: 'Cycle next / previous tab within active frame',
     resolve: (arg) => {
@@ -1365,10 +1367,20 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     name: 'cycle_frame',
     options: '<next|prev>',
     defaultKeys: 'none',
-    desc: 'Cycle focus across split frames & floating windows in workspace',
+    desc: 'Cycle focus across split frames in traversal order (wraps, frames only)',
     resolve: (arg) => {
       const step = resolveStepArg(arg);
       return step ? () => cycleFrameFocus(step) : null;
+    },
+  },
+  {
+    name: 'cycle',
+    options: '<next|prev>',
+    defaultKeys: 'META+C (next)',
+    desc: 'Cycle within current layer: frame selection when tiled, float list when floating (wraps)',
+    resolve: (arg) => {
+      const step = resolveStepArg(arg);
+      return step ? () => hlwmCycle(step) : null;
     },
   },
   {

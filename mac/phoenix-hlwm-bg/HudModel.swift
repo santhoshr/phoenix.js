@@ -73,6 +73,7 @@ struct LiveHudSnapshot: Codable, Equatable {
     var hideTilingHeaders: Bool?
     var headerTabs: LiveHudHeaderTabs?
     var floatingBars: [LiveHudFloatingBar]?
+    var floatCount: Int = 0
     var activeWsIndex: Int?
     var activeWsName: String?
     var activeTitle: String?
@@ -159,9 +160,7 @@ struct LiveHudSnapshot: Codable, Equatable {
         // in every mode.
         var s = "\(prefix)htype:\(hType)|m:\(minuteBucket)|t:\(resolvedTitle)|f:\((floating ?? false) ? 1 : 0)|p:\((paused ?? false) ? 1 : 0)\(htKey)|"
         s += floatingBarsKey()
-        for f in resolvedFrames {
-            s += "\(f.id):\(f.count);"
-        }
+        s += "fc:\(floatCount)|"
         for w in resolvedWorkspaces {
             s += "\(w.index):\(w.isActive ? 1 : 0):\(w.isVisible ? 1 : 0):\(w.isUrgent ? 1 : 0):\(w.safeCount);"
         }

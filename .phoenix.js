@@ -3621,6 +3621,95 @@
       }
       return true;
     }
+    if (!STATE.fakeNotionWM) {
+      const ctx = getActiveTreeContext(fl.screen);
+      const frames = getLeafFrames(ctx.root);
+      if (frames.length > 0) {
+        const rects = computeFrameRects(ctx.root, ctx.bounds, CONFIG.GAP);
+        const scoreFrame = (r) => {
+          const cx = r.x + r.width / 2;
+          const cy = r.y + r.height / 2;
+          let primary = 0;
+          let secondary = 0;
+          if (dir === "left") {
+            if (cx >= curCx - 4) return null;
+            primary = curCx - cx;
+            secondary = Math.abs(cy - curCy);
+          } else if (dir === "right") {
+            if (cx <= curCx + 4) return null;
+            primary = cx - curCx;
+            secondary = Math.abs(cy - curCy);
+          } else if (dir === "up") {
+            if (cy >= curCy - 4) return null;
+            primary = curCy - cy;
+            secondary = Math.abs(cx - curCx);
+          } else {
+            if (cy <= curCy + 4) return null;
+            primary = cy - curCy;
+            secondary = Math.abs(cx - curCx);
+          }
+          return primary + secondary * 2;
+        };
+        let bestFrame = null;
+        let bestScore = Infinity;
+        for (const f of frames) {
+          const r = rects[f.id];
+          if (!r) continue;
+          const s = scoreFrame(r);
+          if (s !== null && s < bestScore) {
+            bestScore = s;
+            bestFrame = f;
+          }
+        }
+        if (!bestFrame) {
+          let nearest = null;
+          let nearestDist = Infinity;
+          for (const f of frames) {
+            const r = rects[f.id];
+            if (!r) continue;
+            if (curCx >= r.x && curCx <= r.x + r.width && curCy >= r.y && curCy <= r.y + r.height) {
+              bestFrame = f;
+              break;
+            }
+            const dx = r.x + r.width / 2 - curCx;
+            const dy = r.y + r.height / 2 - curCy;
+            const d = dx * dx + dy * dy;
+            if (d < nearestDist) {
+              nearestDist = d;
+              nearest = f;
+            }
+          }
+          if (!bestFrame) bestFrame = nearest;
+        }
+        if (bestFrame) {
+          clearContextZoom(ctx);
+          recordWindowFocus(fl.hash);
+          ctx.activeFrameId = bestFrame.id;
+          ctx.activeFloatingFrameId = null;
+          normalizeFrameTabsAndScroll(bestFrame);
+          if (bestFrame.tabs.length === 0) {
+            STATE.armedEmptyFrame = {
+              frameId: bestFrame.id,
+              originWinHash: fl.hash,
+              timestamp: nowMs()
+            };
+            applyLayout(ctx.screen, { forceResize: false, raiseActive: false, focusActive: false });
+            return true;
+          }
+          const nextTabHash = bestFrame.tabs[bestFrame.activeTab];
+          if (nextTabHash) recordWindowFocus(nextTabHash);
+          applyLayout(ctx.screen, { forceResize: false, raiseActive: true, focusActive: true });
+          const tm = nextTabHash ? STATE.windows[nextTabHash] : null;
+          if (tm && tm.win) {
+            try {
+              tm.win.raise();
+            } catch (e) {
+            }
+          }
+          return true;
+        }
+      }
+    }
     return false;
   }
   function tryFocusAdjacentMonitorInDirection(ctx, dir) {
@@ -3816,6 +3905,29 @@
       applyLayout(ctx.screen, { forceResize: true, focusActive: false });
     }
   }
+  function hlwmCycle(delta) {
+    let ctx = getActiveTreeContext();
+    let h = null;
+    try {
+      const fw = Window.focused();
+      if (fw) {
+        h = findExistingRegisteredHash(fw);
+        const fscr = fw.screen();
+        if (fscr) ctx = getActiveTreeContext(fscr);
+      }
+    } catch (e) {
+    }
+    const loc = h !== null ? findWindowLocation(h) : null;
+    if (loc && (loc.type === "floating_frame" || loc.type === "floating")) {
+      const list = getContextFloatingHashes(ctx);
+      if (list.length === 0) return;
+      const at = list.indexOf(h);
+      const pick = at < 0 ? delta > 0 ? 0 : list.length - 1 : ((at + delta) % list.length + list.length) % list.length;
+      focusResolvedFloatingWindow(ctx, list[pick]);
+      return;
+    }
+    switchTabInActiveFrame(delta, true);
+  }
   function hlwmCycleAllWindows(delta) {
     const ctx = getActiveTreeContext();
     const frames = getLeafFrames(ctx.root);
@@ -3826,17 +3938,83 @@
         allEntries.push({ frame: f, tabIdx: i, hash: f.tabs[i] });
       }
     }
+    if (!STATE.fakeNotionWM) {
+      for (const h of getContextFloatingHashes(ctx)) {
+        if (!allEntries.some((e) => e.hash === h)) {
+          allEntries.push({ frame: null, tabIdx: 0, hash: h });
+        }
+      }
+      for (const h of STATE.pinnedWindows) {
+        const meta = STATE.windows[h];
+        if (!meta || !meta.win || STATE.parked.has(h)) continue;
+        try {
+          const wscr = meta.win.screen();
+          if (!wscr || wscr.identifier() !== ctx.screenState.screenId) continue;
+        } catch (e) {
+          continue;
+        }
+        if (!allEntries.some((e) => e.hash === h)) {
+          allEntries.push({ frame: null, tabIdx: 0, hash: h });
+        }
+      }
+    }
     if (allEntries.length <= 1) return;
-    const curFrame = findFrameById(ctx.root, ctx.activeFrameId);
-    const curIdx = curFrame ? allEntries.findIndex((e) => e.frame.id === curFrame.id && e.tabIdx === curFrame.activeTab) : -1;
-    const nextIdx = curIdx === -1 ? 0 : (curIdx + delta + allEntries.length) % allEntries.length;
+    let curIdx;
+    let curHash = null;
+    let originWasFloat = false;
+    if (!STATE.fakeNotionWM) {
+      try {
+        const fw = Window.focused();
+        if (fw) curHash = registerWindow(fw);
+      } catch (e) {
+      }
+      curIdx = curHash === null ? -1 : allEntries.findIndex((e) => e.hash === curHash);
+      if (curHash !== null) {
+        const oloc = findWindowLocation(curHash);
+        originWasFloat = STATE.floating.has(curHash) || oloc !== null && oloc.type === "floating_frame";
+      }
+    } else {
+      const curFrame = findFrameById(ctx.root, ctx.activeFrameId);
+      curIdx = curFrame ? allEntries.findIndex(
+        (e) => e.frame !== null && e.frame.id === curFrame.id && e.tabIdx === curFrame.activeTab
+      ) : -1;
+    }
+    let nextIdx;
+    if (!STATE.fakeNotionWM) {
+      nextIdx = curIdx === -1 ? delta > 0 ? 0 : allEntries.length - 1 : (curIdx + delta + allEntries.length) % allEntries.length;
+      if (curHash !== null) {
+        for (let guard = 0; guard < allEntries.length; guard++) {
+          if (allEntries[nextIdx].hash !== curHash) break;
+          nextIdx = (nextIdx + delta + allEntries.length) % allEntries.length;
+        }
+      }
+    } else {
+      nextIdx = curIdx === -1 ? 0 : (curIdx + delta + allEntries.length) % allEntries.length;
+    }
     const target = allEntries[nextIdx];
-    if (curIdx !== -1) recordWindowFocus(allEntries[curIdx].hash);
+    if (!STATE.fakeNotionWM) {
+      recordWindowFocus(target.hash);
+    } else if (curIdx !== -1) {
+      recordWindowFocus(allEntries[curIdx].hash);
+    }
+    if (!target.frame) {
+      focusResolvedFloatingWindow(ctx, target.hash);
+      return;
+    }
     ctx.activeFrameId = target.frame.id;
     target.frame.activeTab = target.tabIdx;
     normalizeFrameTabsAndScroll(target.frame);
     STATE.armedEmptyFrame = null;
     applyLayout(ctx.screen, { forceResize: false, raiseActive: true, focusActive: true });
+    if (!STATE.fakeNotionWM && originWasFloat) {
+      const tm = STATE.windows[target.hash];
+      if (tm && tm.win) {
+        try {
+          tm.win.raise();
+        } catch (e) {
+        }
+      }
+    }
   }
   function hlwmMoveFocusedWindowToWorkspace(wsIndex) {
     const scr = currentScreen();
@@ -5867,48 +6045,35 @@
     }
   }
   function cycleFrameFocus(delta) {
-    const ctx = getActiveTreeContext();
-    if (!ctx.isScratchpad && ctx.workspace && ctx.workspace.floating || ctx.isScratchpad && ctx.screenState.scratchpad.floating) {
-      switchTabInActiveFrame(delta, true);
-      return;
+    let ctx = getActiveTreeContext();
+    try {
+      const fw = Window.focused();
+      const fscr = fw ? fw.screen() : null;
+      if (fscr) ctx = getActiveTreeContext(fscr);
+    } catch (e) {
     }
     const frames = getLeafFrames(ctx.root);
-    const floatingHashes = getContextFloatingHashes(ctx);
-    if (frames.length === 0 && floatingHashes.length === 0) return;
-    const currentWin = Window.focused() || getActiveContextWindow();
-    const originWinHash = currentWin ? registerWindow(currentWin) : null;
-    if (originWinHash) recordWindowFocus(originWinHash);
-    const targets = [];
-    for (const f of frames) {
-      targets.push({ type: "frame", frame: f });
-    }
-    for (const h of floatingHashes) {
-      targets.push({ type: "float", hash: h });
-    }
-    if (targets.length === 0) return;
-    const isArmedEmpty = Boolean(
-      STATE.armedEmptyFrame && STATE.armedEmptyFrame.frameId === ctx.activeFrameId
-    );
-    const activeFf = findFocusedFloatingFrameInContext(ctx);
-    let curIdx = -1;
-    if (activeFf && activeFf.tabs.length > 0) {
-      curIdx = targets.findIndex((t) => t.type === "float" && t.hash === activeFf.tabs[activeFf.activeTab]);
-    } else if (!isArmedEmpty && !activeFf && originWinHash !== null && floatingHashes.includes(originWinHash)) {
-      const loc = findWindowLocation(originWinHash);
-      if (!loc || loc.type === "floating") {
-        curIdx = targets.findIndex((t) => t.type === "float" && t.hash === originWinHash);
+    if (frames.length === 0) return;
+    let curIdx = frames.findIndex((f) => f.id === ctx.activeFrameId);
+    try {
+      const fw = Window.focused();
+      const fh = fw ? findExistingRegisteredHash(fw) : null;
+      const floc = fh !== null ? findWindowLocation(fh) : null;
+      if (floc && (floc.type === "workspace" || floc.type === "scratchpad") && floc.screenState === ctx.screenState) {
+        const oi = frames.findIndex((f) => f.id === floc.frame.id);
+        if (oi >= 0) curIdx = oi;
       }
-    }
-    if (curIdx < 0) {
-      curIdx = targets.findIndex((t) => t.type === "frame" && t.frame.id === ctx.activeFrameId);
+    } catch (e) {
     }
     if (curIdx < 0) curIdx = 0;
-    const nextTarget = targets[(curIdx + delta + targets.length) % targets.length];
-    if (nextTarget.type === "float") {
-      focusResolvedFloatingWindow(ctx, nextTarget.hash);
-      return;
+    const next = frames[((curIdx + delta) % frames.length + frames.length) % frames.length];
+    let originWinHash = null;
+    try {
+      const fw = Window.focused();
+      if (fw) originWinHash = findExistingRegisteredHash(fw);
+    } catch (e) {
     }
-    focusResolvedFrame(ctx, nextTarget.frame, originWinHash);
+    focusResolvedFrame(ctx, next, originWinHash);
   }
   function switchTabInActiveFrame(indexOrDelta, isRelative) {
     const ctx = getActiveTreeContext();
@@ -11892,6 +12057,27 @@
       if (STATE.lastActionLabel) statusParts.push(STATE.lastActionLabel);
       const overlayState = getVisibleFloatingOverlayInfo(ss, visibleWsIndices);
       const floatingBars = buildFloatingBarsPayload(ss, visibleWsIndices, svf);
+      let floatCount = floatingBars.reduce((acc, b) => acc + b.tabs.length, 0);
+      const countFloatingWsTabs = (w) => {
+        if (!w || !w.floating) return;
+        for (const f of getLeafFrames(w.root)) {
+          for (const h of f.tabs) {
+            if (STATE.windows[h] && STATE.windows[h].win) floatCount++;
+          }
+        }
+      };
+      countFloatingWsTabs(ss.workspaces[ss.activeWsIndex]);
+      for (const vm of ss.virtualMonitors) {
+        if (!isVirtualMonitorActiveForCurrentWs(vm, ss)) continue;
+        countFloatingWsTabs(ss.workspaces[vm.wsIndex]);
+      }
+      if (sp.visible && sp.floating) {
+        for (const f of getLeafFrames(sp.root)) {
+          for (const h of f.tabs) {
+            if (STATE.windows[h] && STATE.windows[h].win) floatCount++;
+          }
+        }
+      }
       const payload = {
         screen: scr.identifier(),
         mode: isNotion ? "notion" : "hlwm",
@@ -11900,6 +12086,7 @@
         hideTilingHeaders: STATE.headerType === "top_bar_active" && overlayState.hasVisibleOverlayHeader,
         headerTabs: STATE.headerType !== "hud_bar" ? overlayState.headerTabs : null,
         floatingBars,
+        floatCount,
         activeWsIndex: ss.activeWsIndex,
         activeWsName: ws.name,
         activeTitle,
@@ -11962,6 +12149,7 @@
     if (STATE.hotkeysPassthrough) modeBadges.push(`⌨ PASSTHRU(${ALTMETA_SYM}F12)`);
     if (STATE.resizeMode) modeBadges.push("⇄ RESIZE");
     if (STATE.monitorLayoutMode) modeBadges.push("◫ MONITOR-MODE");
+    if (!STATE.fakeNotionWM && ws.floating) modeBadges.push("☁ FLOAT-WS");
     if (sp.visible && sp.focused ? sp.zoomed : ws.zoomed) modeBadges.push("⤢ ZOOM");
     if (sp.visible) modeBadges.push(sp.focused ? "▣ SCRATCH*" : "▢ SCRATCH");
     if (focusedVm && (!sp.visible || !sp.focused)) {
@@ -11975,6 +12163,7 @@
     if (STATE.tagged.size > 0) modeBadges.push(`🏷 ${STATE.tagged.size}`);
     if (STATE.shaded.size > 0) modeBadges.push(`▬ ${STATE.shaded.size}`);
     if (STATE.pseudotiled.size > 0) modeBadges.push(`◰ ${STATE.pseudotiled.size}`);
+    if (!STATE.fakeNotionWM && STATE.floating.size > 0) modeBadges.push(`⧉ ${STATE.floating.size}`);
     const wsMinimizedCount = STATE.minimized.filter(
       (m) => m.screenId === ss.screenId && (sp.visible && sp.focused ? m.isScratchpad : !m.isScratchpad && m.wsIndex === ws.index)
     ).length;
@@ -13628,6 +13817,7 @@
     "cycle_all",
     "cycle_tab",
     "cycle_frame",
+    "cycle",
     "jump_urgent",
     "notion_tab",
     "notion_sub",
@@ -14070,7 +14260,7 @@
     bindKey("m", CTRLMOD, () => hlwmUnminimizeLastWindow(), "unminimize");
     bindNavKey("tab", MOD, () => hlwmCycleAllWindows(1), "cycle_all next");
     bindNavKey("tab", ALTMOD, () => hlwmCycleAllWindows(-1), "cycle_all prev");
-    bindNavKey("c", MOD, () => switchTabInActiveFrame(1, true), "cycle_tab next");
+    bindNavKey("c", MOD, () => hlwmCycle(1), "cycle next");
     bindKey(
       "c",
       ALTMOD,
@@ -14661,7 +14851,7 @@
     {
       name: "cycle_tab",
       options: "<next|prev>",
-      defaultKeys: "META+C (next)",
+      defaultKeys: "none",
       fakeNotionKeys: "META+. (next), META+, (prev)",
       desc: "Cycle next / previous tab within active frame",
       resolve: (arg) => {
@@ -14673,10 +14863,20 @@
       name: "cycle_frame",
       options: "<next|prev>",
       defaultKeys: "none",
-      desc: "Cycle focus across split frames & floating windows in workspace",
+      desc: "Cycle focus across split frames in traversal order (wraps, frames only)",
       resolve: (arg) => {
         const step = resolveStepArg(arg);
         return step ? () => cycleFrameFocus(step) : null;
+      }
+    },
+    {
+      name: "cycle",
+      options: "<next|prev>",
+      defaultKeys: "META+C (next)",
+      desc: "Cycle within current layer: frame selection when tiled, float list when floating (wraps)",
+      resolve: (arg) => {
+        const step = resolveStepArg(arg);
+        return step ? () => hlwmCycle(step) : null;
       }
     },
     {
