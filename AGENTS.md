@@ -38,6 +38,7 @@ This project is a **modular TypeScript** codebase that compiles and bundles into
 
 ## Key Architecture & Technical Notes
 
+- **Mode separation with overlap**: Keep each mode's unique core features separate — `fakeNotionWM` stays true to NotionWM ideology (tabbed frames, tiling-first with floating frames as the overlap) and `herbstluftwm` stays true to herbstluftwm ideology (manual splits, per-frame layouts, floating as first-class) — but allow the implementations to overlap and share machinery. Functionally both modes stay unique to their ideologies while remaining overlapping, with generally all functionality available in either mode. When fidelity and sharing conflict, match the mode's original program behavior first (vendored sources: `t/notion/`, `herbstluftwm/`), then share code behind it.
 - **Two-Layer Storage**:
   - **Auto-saved / Auto-loaded (`hlwm_user_prefs_v1`)**: `META`/`ALTMETA`, `keyOverrides`, `windowKeybinds`, `windowRules`, `workspaceRules`, `rulesAutoApply`, HUD/tab-bar toggles, `gap`, `fakeNotionWM`, `commandHistory`.
   - **Manual Session Snapshots (per mode)**: `hlwm_saved_layout_v1` / `hlwm_saved_windows_v1` (herbstluftwm) and `fakenotion_saved_layout_v1` / `fakenotion_saved_windows_v1` (fakeNotionWM), saved via `ALTMETA + F5` and restored via `META + F5..F7` or `r` in `ALTMETA + /`.
