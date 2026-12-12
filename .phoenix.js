@@ -19457,6 +19457,41 @@ ${pct}${padLine}`;
       });
     }
   }
+  function resolveModelActiveHash(ss) {
+    if (!ss) return null;
+    const sp = ss.scratchpad;
+    if (sp.visible && sp.focused) {
+      if (sp.activeFloatingFrameId) {
+        const ff = getContainerFloatingFrames(sp).find((f3) => f3.id === sp.activeFloatingFrameId);
+        if (ff && ff.tabs.length > 0) {
+          return ff.tabs[Math.min(ff.activeTab, ff.tabs.length - 1)] ?? null;
+        }
+      }
+      const f2 = findFrameById(sp.root, sp.activeFrameId);
+      return f2 && f2.tabs.length > 0 ? f2.tabs[Math.min(f2.activeTab, f2.tabs.length - 1)] ?? null : null;
+    }
+    const ws = getActiveWorkspace(ss);
+    if (!ws) return null;
+    if (ws.activeFloatingFrameId) {
+      const ff = getContainerFloatingFrames(ws).find((f2) => f2.id === ws.activeFloatingFrameId);
+      if (ff && ff.tabs.length > 0) {
+        return ff.tabs[Math.min(ff.activeTab, ff.tabs.length - 1)] ?? null;
+      }
+    }
+    const f = findFrameById(ws.root, ws.activeFrameId);
+    return f && f.tabs.length > 0 ? f.tabs[Math.min(f.activeTab, f.tabs.length - 1)] ?? null : null;
+  }
+  function healContainerFocusToWorkspace(ss, ws) {
+    const matchingVm = ss.virtualMonitors.find((v) => v.visible && v.wsIndex === ws.index);
+    if (matchingVm) {
+      ss.scratchpad.focused = false;
+      ss.activeVirtualMonitorId = matchingVm.id;
+      ss.lastVirtualMonitorId = matchingVm.id;
+    } else if (ws.index === ss.activeWsIndex) {
+      ss.scratchpad.focused = false;
+      ss.activeVirtualMonitorId = null;
+    }
+  }
   function handleClosedWindow(win) {
     if (STATE.wmPaused || !win) return;
     let h = null;
@@ -19487,6 +19522,7 @@ ${pct}${padLine}`;
       }
     }
     const loc = findWindowLocation(h);
+    const closedTabIndex = loc && loc.type !== "floating" && typeof loc.tabIndex === "number" ? loc.tabIndex : -1;
     STATE.lastWindowCloseAt = nowMs();
     clearWindowUrgent(h, true);
     detachWindowEverywhere(h);
@@ -19533,9 +19569,42 @@ ${pct}${padLine}`;
           }
         }
       }
+      let shouldPinToCloseLoc = false;
+      if (loc.type !== "floating") {
+        let osHash = null;
+        try {
+          const fw = Window.focused();
+          if (fw) osHash = Number(fw.hash()) || null;
+        } catch (e) {
+        }
+        if (osHash === h) osHash = null;
+        if (!osHash) {
+          shouldPinToCloseLoc = STATE.focusHistory.length > 0 && STATE.focusHistory[0] === h;
+        } else {
+          const osLoc = findWindowLocation(osHash);
+          if (!osLoc) {
+            shouldPinToCloseLoc = false;
+          } else if (osLoc.type !== "floating" && osLoc.frame === loc.frame && loc.frame.tabs.includes(osHash)) {
+            shouldPinToCloseLoc = true;
+          } else {
+            shouldPinToCloseLoc = osHash !== resolveModelActiveHash(ss);
+          }
+        }
+      }
+      const pinnedTabIdx = closedTabIndex <= 0 ? 0 : closedTabIndex - 1;
       if (loc.type === "floating_frame") {
         normalizeFrameTabsAndScroll(loc.frame);
-        if (loc.frame.tabs.length > 0 && wasInFocusedContainer) {
+        if (loc.frame.tabs.length > 0 && (wasInFocusedContainer || shouldPinToCloseLoc)) {
+          if (shouldPinToCloseLoc) {
+            if (loc.isScratchpad) {
+              loc.screenState.scratchpad.focused = true;
+              loc.screenState.scratchpad.activeFloatingFrameId = loc.frame.id;
+            } else if (loc.workspace) {
+              healContainerFocusToWorkspace(loc.screenState, loc.workspace);
+              loc.workspace.activeFloatingFrameId = loc.frame.id;
+            }
+            loc.frame.activeTab = Math.max(0, Math.min(loc.frame.tabs.length - 1, pinnedTabIdx));
+          }
           const nextHash = loc.frame.tabs[loc.frame.activeTab];
           if (nextHash) recordWindowFocus(nextHash);
         }
@@ -19559,12 +19628,26 @@ ${pct}${padLine}`;
             });
             return;
           }
+        } else if (shouldPinToCloseLoc) {
+          if (loc.type === "scratchpad") {
+            loc.screenState.scratchpad.focused = true;
+            loc.screenState.scratchpad.activeFrameId = loc.frame.id;
+            loc.screenState.scratchpad.activeFloatingFrameId = null;
+          } else if (loc.workspace) {
+            healContainerFocusToWorkspace(loc.screenState, loc.workspace);
+            loc.workspace.activeFrameId = loc.frame.id;
+            loc.workspace.activeFloatingFrameId = null;
+          }
+          loc.frame.activeTab = Math.max(0, Math.min(loc.frame.tabs.length - 1, pinnedTabIdx));
+          const survivor = loc.frame.tabs[loc.frame.activeTab];
+          if (survivor) recordWindowFocus(survivor);
         }
       }
+      const assertFocus = wasInFocusedContainer || shouldPinToCloseLoc;
       applyLayout(scr, {
         forceResize: false,
-        raiseActive: wasInFocusedContainer,
-        focusActive: wasInFocusedContainer
+        raiseActive: assertFocus,
+        focusActive: assertFocus
       });
     } else {
       renderPersistentHUD();
