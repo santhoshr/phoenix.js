@@ -1,4 +1,6 @@
 import { CONFIG } from './config';
+import { dlog, fmtRect, fmtWin } from './debug';
+import { routeWindowToActiveSplit } from './events';
 import { isNonMac } from './platform';
 import {
   STATE,
@@ -142,8 +144,24 @@ export function appUsesNativeMacOSTabs(app: App | null | undefined): boolean {
  * (within 6px on x, y, width, height). Real Cmd+N windows open at default/cascaded geometry,
  * whereas native macOS tabs share the exact NSWindowTabGroup frame pixel-for-pixel.
  */
+/**
+ * Raw hashes of windows proven to be distinct OS windows by adopt verification
+ * (two visible windows sharing one entry). Exempt for life: without this the
+ * split re-route re-adopts instantly (rects unchanged) and no tile is created.
+ */
+const adoptExemptHashes = new Set<number>();
+
+export function clearAdoptExemption(hash: number | null | undefined): void {
+  if (!hash) return;
+  adoptExemptHashes.delete(Number(hash));
+}
+
 export function findNativeTabGroupOwnerHash(win: Window | null | undefined): number | null {
   if (!win) return null;
+  try {
+    const rawHash = Number(win.hash());
+    if (rawHash && adoptExemptHashes.has(rawHash)) return null;
+  } catch (e) {}
   try {
     const app = win.app();
     if (!appUsesNativeMacOSTabs(app)) return null;
@@ -198,12 +216,223 @@ export function adoptNativeTabIntoExistingEntry(existingHash: number, win: Windo
   const meta = STATE.windows[existingHash];
   if (!meta || !win) return false;
   try {
+    const oldWin = meta.win;
+    dlog('focus', () => {
+      let oldRect = '<no-rect>';
+      try {
+        const f = meta.win.frame();
+        if (f) oldRect = fmtRect(f);
+      } catch (e) {}
+      return `HANDLE-SWAP #${existingHash} "${meta.title || '?'}" ${oldRect} → ${fmtWin(win)}`;
+    });
     meta.win = win;
     meta.rawTitle = (win.title() || '').trim();
     meta.title = safeWindowTitle(win);
+    // Rect proximity alone cannot prove a shared NSWindowTabGroup: any app that
+    // restores its last window size (Ghostty, browsers) opens distinct windows
+    // near-identical to the tiled one. Verify after AX settles and split proven
+    // misfires back into two entries instead of orphaning one window forever.
+    armAdoptVerify(existingHash, oldWin, win);
     return true;
   } catch (e) {
     return false;
+  }
+}
+
+type AdoptVerifyRecord = { oldWin: Window; newWin: Window; seq: number };
+const pendingAdoptVerify = new Map<number, AdoptVerifyRecord>();
+let adoptVerifySeq = 0;
+
+function armAdoptVerify(existingHash: number, oldWin: Window, newWin: Window): void {
+  if (!oldWin || !newWin) return;
+  adoptVerifySeq += 1;
+  const mySeq = adoptVerifySeq;
+  pendingAdoptVerify.set(existingHash, { oldWin, newWin, seq: mySeq });
+  try {
+    Timer.after(0.5, () => verifyAdoptedTabEntry(existingHash, mySeq));
+  } catch (e) {}
+}
+
+function winTestsVisible(win: Window | null | undefined): boolean {
+  if (!win) return false;
+  try {
+    if (!win.isVisible()) return false;
+  } catch (e) {
+    return false;
+  }
+  try {
+    const f = win.frame();
+    if (!f || f.width < 20 || f.height < 20) return false;
+  } catch (e) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Splits a proven adoption misfire: when the adopted handle AND the replaced
+ * handle are two distinct, both-visible windows, they cannot be one tab group
+ * (a background native tab is hidden by definition). Restores the entry to the
+ * old window and routes the new one to its own tile. Every re-adoption re-arms,
+ * so a pair hidden at verify time (other Space) heals on the next refocus.
+ */
+function verifyAdoptedTabEntry(existingHash: number, mySeq: number): void {
+  const rec = pendingAdoptVerify.get(existingHash);
+  if (!rec || rec.seq !== mySeq) return;
+  pendingAdoptVerify.delete(existingHash);
+  if (STATE.wmPaused) return;
+  const meta = STATE.windows[existingHash];
+  if (!meta || !meta.win) return;
+  const liveNew = meta.win;
+  let stillOurs = false;
+  try {
+    stillOurs = liveNew.isEqual(rec.newWin);
+  } catch (e) {}
+  if (!stillOurs) return;
+  let distinct = false;
+  try {
+    distinct = !liveNew.isEqual(rec.oldWin);
+  } catch (e) {
+    return;
+  }
+  if (!distinct) return;
+  if (!winTestsVisible(rec.oldWin) || !winTestsVisible(liveNew)) return;
+  dlog('focus', () => `ADOPT-SPLIT #${existingHash}: two visible windows, restoring old + tiling ${fmtWin(liveNew)}`);
+  try {
+    const rawHash = Number(liveNew.hash());
+    if (rawHash) adoptExemptHashes.add(rawHash);
+  } catch (e) {}
+  meta.win = rec.oldWin;
+  try {
+    meta.rawTitle = (rec.oldWin.title() || '').trim();
+    meta.title = safeWindowTitle(rec.oldWin);
+  } catch (e) {}
+  try {
+    routeWindowToActiveSplit(liveNew, { allowUntitled: true, allowMoveExisting: false, src: 'split' });
+  } catch (e) {}
+}
+
+/**
+ * Point-in-time audit: diffs OS-visible windows against the model to name
+ * orphaned windows (manageable + visible + no location) that event logs can
+ * never show because they never trigger routing. Used by `debug audit`.
+ */
+export function auditManagedWindows(): { lines: string[]; osCount: number; managedCount: number; orphanCount: number } {
+  const lines: string[] = [];
+  const perApp = new Map<string, { os: number; managed: number; orphan: number }>();
+  let osCount = 0;
+  let managedCount = 0;
+  let orphanCount = 0;
+  let focusedHash = 0;
+  try {
+    const fw = Window.focused();
+    if (fw) focusedHash = Number(fw.hash()) || 0;
+  } catch (e) {}
+  const bump = (app: string, field: 'os' | 'managed' | 'orphan'): void => {
+    const cur = perApp.get(app) || { os: 0, managed: 0, orphan: 0 };
+    cur[field] += 1;
+    perApp.set(app, cur);
+  };
+  try {
+    const apps = App.all() || [];
+    for (const app of apps) {
+      let wins: Window[] = [];
+      try {
+        wins = app.windows() || [];
+      } catch (e) {
+        continue;
+      }
+      if (wins.length === 0) continue;
+      let appName = '?';
+      try {
+        appName = app.name() || '?';
+      } catch (e) {}
+      for (const w of wins) {
+        let rawHash = 0;
+        try {
+          rawHash = Number(w.hash()) || 0;
+        } catch (e) {}
+        const reg = findExistingRegisteredHash(w);
+        const loc = reg !== null ? findWindowLocation(reg) : null;
+        const manageable = isManageableWindow(w, true);
+        const parked = reg !== null && STATE.parked.has(reg);
+        const focusMark = rawHash !== 0 && rawHash === focusedHash ? '[FOCUSED] ' : '';
+        osCount += 1;
+        bump(appName, 'os');
+        let status: string;
+        if (loc) {
+          managedCount += 1;
+          bump(appName, 'managed');
+          status = describeWindowLocation(loc) + (parked ? ' PARKED' : '');
+        } else if (manageable) {
+          orphanCount += 1;
+          bump(appName, 'orphan');
+          status = `ORPHAN (registered=${reg === null ? 'no' : '#' + reg})`;
+        } else {
+          status = 'unmanaged';
+        }
+        if (lines.length < 150) {
+          lines.push(`${focusMark}${fmtWin(w)} → ${status}`);
+        }
+      }
+    }
+  } catch (e) {}
+  if (lines.length >= 150) lines.push('(... truncated ...)');
+  const summary: string[] = [];
+  for (const [app, c] of perApp) {
+    if (c.orphan > 0 || c.managed > 0) summary.push(`${app}: os=${c.os} managed=${c.managed} orphans=${c.orphan}`);
+  }
+  // Model-side: tabs pointing at dead handles (phantom tabs holding frame
+  // space after a dropped close). OS-side walk above can never see these.
+  const staleLines: string[] = [];
+  const seenTabs = new Set<number>();
+  const checkTab = (h: number, where: string): void => {
+    if (seenTabs.has(h)) return;
+    seenTabs.add(h);
+    const meta = STATE.windows[h];
+    if (!meta || !meta.win) {
+      staleLines.push(`#${h} ${where} → STALE (no handle)`);
+      return;
+    }
+    try {
+      if (!meta.win.frame()) staleLines.push(`#${h} ${where} → STALE (no rect)`);
+    } catch (e) {
+      staleLines.push(`#${h} ${where} → STALE (dead handle)`);
+    }
+  };
+  try {
+    for (const sid of Object.keys(STATE.screens)) {
+      const ss = STATE.screens[sid];
+      for (const ws of ss.workspaces) {
+        for (const f of getLeafFrames(ws.root)) f.tabs.forEach((h, i) => checkTab(h, `ws${ws.index}/${f.id}/tab${i}`));
+        for (const ff of getContainerFloatingFrames(ws)) {
+          ff.tabs.forEach((h, i) => checkTab(h, `ws${ws.index}/FF/${ff.id}/tab${i}`));
+        }
+      }
+      const sp = ss.scratchpad;
+      for (const f of getLeafFrames(sp.root)) f.tabs.forEach((h, i) => checkTab(h, `sp/${f.id}/tab${i}`));
+      for (const ff of getContainerFloatingFrames(sp)) {
+        ff.tabs.forEach((h, i) => checkTab(h, `sp/FF/${ff.id}/tab${i}`));
+      }
+    }
+    for (const h of STATE.floating) checkTab(h, 'float');
+  } catch (e) {}
+  const modelSection =
+    staleLines.length > 0 ? staleLines.slice(0, 30) : [`model tabs: ${seenTabs.size} checked, all handles live`];
+  return { lines: [...summary, ...modelSection, ...lines], osCount, managedCount, orphanCount };
+}
+
+function describeWindowLocation(loc: WindowLocation): string {
+  try {
+    if (loc.type === 'floating') return 'float';
+    if (loc.type === 'scratchpad') return `sp/${loc.frame.id}/tab${loc.tabIndex}`;
+    if (loc.type === 'floating_frame') {
+      const owner = loc.isScratchpad ? 'sp' : `ws${loc.workspace ? loc.workspace.index : '?'}`;
+      return `${owner}/FF/${loc.frame.id}/tab${loc.tabIndex}`;
+    }
+    return `ws${loc.workspace ? loc.workspace.index : '?'}/${loc.frame.id}/tab${loc.tabIndex}`;
+  } catch (e) {
+    return loc.type;
   }
 }
 

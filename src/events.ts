@@ -1,4 +1,5 @@
 import { renderFrameTabBars, renderPersistentHUD, syncMacDesktopBgDaemon } from './hud';
+import { dlog, fmtCtx, fmtRect, fmtWin } from './debug';
 import { isNonMac } from './platform';
 import { applyLayout } from './layout';
 import { syncManagedHotkeysRegistration } from './modes';
@@ -26,9 +27,11 @@ import {
 } from './urgent';
 import { findFrameById, getLeafFrames, normalizeFrameTabsAndScroll } from './tree';
 import {
+  IGNORED_BUNDLE_IDS,
   adoptNativeTabIntoExistingEntry,
   attachWindowToFrame,
   attachWindowToTargetContainer,
+  clearAdoptExemption,
   detachWindowEverywhere,
   findExistingRegisteredHash,
   findNativeTabGroupOwnerHash,
@@ -240,12 +243,17 @@ export function syncExistingWindows(): string {
 export function routeWindowToActiveSplit(win: Window | null | undefined, options?: RouteWindowOptions): boolean {
   if (STATE.wmPaused || !win) return false;
   const opts = options || {};
-  if (!isManageableWindow(win, Boolean(opts.allowUntitled))) return false;
+  dlog('route', () => `route> src=${opts.src || '?'} ${fmtWin(win)}`);
+  if (!isManageableWindow(win, Boolean(opts.allowUntitled))) {
+    dlog('route', () => `REJECT unmanageable ${fmtWin(win)}`);
+    return false;
+  }
 
   // If this is a new native macOS tab (Cmd+T in Ghostty/Finder/Safari) inside an already-tracked
   // NSWindowTabGroup, adopt it into the existing window entry instead of creating a phantom tile!
   const tabOwnerHash = findNativeTabGroupOwnerHash(win);
   if (tabOwnerHash && !findExistingRegisteredHash(win)) {
+    dlog('route', () => `ADOPT native-tab ${fmtWin(win)} into #${tabOwnerHash} (${STATE.windows[tabOwnerHash]?.title || '?'})`);
     adoptNativeTabIntoExistingEntry(tabOwnerHash, win);
     renderPersistentHUD();
     renderFrameTabBars();
@@ -257,6 +265,7 @@ export function routeWindowToActiveSplit(win: Window | null | undefined, options
 
   const existingLoc = findWindowLocation(h);
   if (existingLoc && !opts.allowMoveExisting) {
+    dlog('route', () => `REJECT already-located #${h} (${existingLoc.type}) ${fmtWin(win)}`);
     return false;
   }
 
@@ -320,6 +329,7 @@ export function routeWindowToActiveSplit(win: Window | null | undefined, options
   // Auto-apply declarative window rules to newly opened windows when enabled
   if (!existingLoc && STATE.rulesAutoApply && STATE.windowRules.length > 0) {
     const ruleOutcome = applyRulesToNewWindow(win, h);
+    dlog('route', () => `rules → ${ruleOutcome} #${h} ${fmtWin(win)}`);
     if (ruleOutcome === 'unmanaged') {
       return false;
     }
@@ -344,10 +354,12 @@ export function routeWindowToActiveSplit(win: Window | null | undefined, options
     targetTiledFrame: targetFrame,
   });
   if (attached) {
+    dlog('route', () => `ATTACHED #${h} → ${fmtCtx(ctx)}/${attached.id} tab${attached.activeTab} ${fmtWin(win)}`);
     STATE.armedEmptyFrame = null;
     applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
     return true;
   }
+  dlog('route', () => `attach FAILED #${h} ${fmtWin(win)}`);
   return false;
 }
 
@@ -362,20 +374,42 @@ export function pollAppForNewWindow(app: App | null | undefined): void {
     Timer.after(d, () => {
       if (STATE.wmPaused || STATE.isApplyingLayout) return;
       try {
-        const mw = app.mainWindow() || Window.focused();
-        if (!mw || !isManageableWindow(mw, true)) return;
-        const h = registerWindow(mw);
-        if (!h) return;
-        const loc = findWindowLocation(h);
+        // Sweep every window, not just mainWindow: a missed second window is
+        // never main, so a main-only poll leaves it orphaned forever.
+        const seen = new Set<number>();
+        const candidates: Window[] = [];
+        const pushUnique = (w: Window | null | undefined): void => {
+          if (!w) return;
+          let rh = 0;
+          try {
+            rh = Number(w.hash()) || 0;
+          } catch (e) {}
+          if (rh !== 0) {
+            if (seen.has(rh)) return;
+            seen.add(rh);
+          }
+          candidates.push(w);
+        };
+        pushUnique(app.mainWindow() || Window.focused());
+        try {
+          for (const w of app.windows() || []) pushUnique(w);
+        } catch (e) {}
         const ctx = getActiveTreeContext();
         const isExplicitlyArmed =
           Boolean(STATE.armedEmptyFrame && STATE.armedEmptyFrame.frameId === ctx.activeFrameId);
         const originHash = STATE.armedEmptyFrame ? STATE.armedEmptyFrame.originWinHash : null;
-
-        if (!loc) {
-          routeWindowToActiveSplit(mw, { allowUntitled: true, allowMoveExisting: false });
-        } else if (isExplicitlyArmed && h !== originHash && !STATE.parked.has(h)) {
-          routeWindowToActiveSplit(mw, { allowUntitled: true, allowMoveExisting: true });
+        for (const mw of candidates) {
+          if (!mw || !isManageableWindow(mw, true)) continue;
+          const h = registerWindow(mw);
+          if (!h) continue;
+          const loc = findWindowLocation(h);
+          if (!loc) {
+            dlog('route', () => `poll route unlocated #${h} ${fmtWin(mw)}`);
+            routeWindowToActiveSplit(mw, { allowUntitled: true, allowMoveExisting: false, src: 'poll' });
+          } else if (isExplicitlyArmed && h !== originHash && !STATE.parked.has(h)) {
+            dlog('route', () => `poll armed-move #${h} ${fmtWin(mw)}`);
+            routeWindowToActiveSplit(mw, { allowUntitled: true, allowMoveExisting: true, src: 'poll-armed' });
+          }
         }
       } catch (e) {}
     });
@@ -448,6 +482,7 @@ export function handleClosedWindow(win: Window | null | undefined): void {
               Math.abs(prevRect.width - survRect.width) <= 12 &&
               Math.abs(prevRect.height - survRect.height) <= 12)
           ) {
+            dlog('close', () => `SURVIVOR-SWAP #${h} → ${fmtWin(survivor)} (prevApplied ${fmtRect(prevRect)})`);
             adoptNativeTabIntoExistingEntry(h, survivor);
             renderPersistentHUD();
             renderFrameTabBars();
@@ -464,6 +499,23 @@ export function handleClosedWindow(win: Window | null | undefined): void {
   STATE.lastWindowCloseAt = nowMs();
   clearWindowUrgent(h, true);
   detachWindowEverywhere(h);
+  clearAdoptExemption(h);
+  try {
+    clearAdoptExemption(Number(win.hash()));
+  } catch (e) {}
+  dlog('close', () => {
+    const where =
+      !loc || loc.type === 'floating'
+        ? loc
+          ? loc.type
+          : 'none'
+        : loc.type === 'scratchpad'
+          ? `sp/${loc.frame.id}/tab${loc.tabIndex}`
+          : loc.type === 'floating_frame'
+            ? `${loc.isScratchpad ? 'sp' : `ws${loc.workspace ? loc.workspace.index : '?'}`}/FF/${loc.frame.id}/tab${loc.tabIndex}`
+            : `ws${loc.workspace ? loc.workspace.index : '?'}/${loc.frame.id}/tab${loc.tabIndex}`;
+    return `DETACH #${h} loc=${where} ${closingMeta ? `${closingMeta.appName || '?'}:${closingMeta.title || '?'}` : '(unregistered)'}`;
+  });
   STATE.tagged.delete(h);
   STATE.parked.delete(h);
   STATE.shaded.delete(h);
@@ -616,6 +668,78 @@ export function handleClosedWindow(win: Window | null | undefined): void {
   }
 }
 
+let lastGuardedDeferHash = 0;
+let lastGuardedDeferAt = 0;
+let lastGuardedCloseDeferHash = 0;
+let lastGuardedCloseDeferAt = 0;
+
+/** Runs `fn` once the layout/guard clears (0.6s ticks, max ~3s like open retries). */
+function deferPastGuard(fn: () => void): void {
+  const fire = (attempt: number): void => {
+    if (STATE.wmPaused) return;
+    if ((STATE.isApplyingLayout || isEventGuarded()) && attempt < 4) {
+      try {
+        Timer.after(0.6, () => fire(attempt + 1));
+      } catch (e) {}
+      return;
+    }
+    try {
+      fn();
+    } catch (e) {}
+  };
+  try {
+    Timer.after(0.6, () => fire(0));
+  } catch (e) {}
+}
+
+/**
+ * Focus events arriving inside the event guard were dropped silently, while
+ * windowDidOpen defers through retries — so a window first focused during a
+ * layout stayed orphaned until its next focus (if any). Defer unknown windows
+ * past the guard instead; tracked+located windows still drop as before.
+ */
+function deferGuardedFocusRescue(win: Window | null | undefined): void {
+  if (!win) return;
+  let rawHash = 0;
+  try {
+    rawHash = Number(win.hash()) || 0;
+  } catch (e) {
+    return;
+  }
+  if (!rawHash) return;
+  // Model-only precheck (no isEqual AX scan on this hot path).
+  const reg = STATE.windows[rawHash] ? rawHash : null;
+  if (reg !== null && findWindowLocation(reg)) {
+    dlog('focus', () => `guarded-drop tracked #${rawHash}`);
+    return;
+  }
+  if (rawHash === lastGuardedDeferHash && nowMs() - lastGuardedDeferAt < 800) return;
+  lastGuardedDeferHash = rawHash;
+  lastGuardedDeferAt = nowMs();
+  dlog('focus', () => `guarded-defer untracked #${rawHash} ${fmtWin(win)}`);
+  deferPastGuard(() => routeWindowToActiveSplit(win, { allowUntitled: true, allowMoveExisting: false, src: 'guarded-focus' }));
+}
+
+/**
+ * Closes arriving mid-layout were dropped entirely: no detach, no re-tile —
+ * the dead tab kept its share of the frame and survivors never claimed the
+ * space. Defer past the layout instead.
+ */
+function deferGuardedClose(win: Window | null | undefined): void {
+  if (!win) return;
+  let rawHash = 0;
+  try {
+    rawHash = Number(win.hash()) || 0;
+  } catch (e) {}
+  if (rawHash !== 0 && rawHash === lastGuardedCloseDeferHash && nowMs() - lastGuardedCloseDeferAt < 800) {
+    return;
+  }
+  lastGuardedCloseDeferHash = rawHash;
+  lastGuardedCloseDeferAt = nowMs();
+  dlog('close', () => `close-defer (layout-busy) #${rawHash} ${fmtWin(win)}`);
+  deferPastGuard(() => handleClosedWindow(win));
+}
+
 export function registerEvents(): void {
   Event.on('windowDidOpen', (win: Window) => {
     if (STATE.wmPaused) return;
@@ -625,11 +749,13 @@ export function registerEvents(): void {
     // guard so opens during applyLayout defer instead of dropping silently.
     const attemptRoute = (retriesLeft: number[]): void => {
       if (STATE.wmPaused) return;
+      dlog('route', () => `open attempt (${retriesLeft.length} left) ${fmtWin(win)}${STATE.isApplyingLayout ? ' [layout-busy: defer]' : ''}`);
       if (!STATE.isApplyingLayout) {
         if (
           routeWindowToActiveSplit(win, {
             allowUntitled: true,
             allowMoveExisting: Boolean(STATE.armedEmptyFrame),
+            src: 'open-retry',
           })
         ) {
           return;
@@ -639,7 +765,10 @@ export function registerEvents(): void {
         if (hh && findWindowLocation(hh)) return;
       }
       const next = retriesLeft[0];
-      if (next === undefined) return;
+      if (next === undefined) {
+        dlog('route', () => `open retries exhausted (stays unmanaged) ${fmtWin(win)}`);
+        return;
+      }
       Timer.after(next, () => attemptRoute(retriesLeft.slice(1)));
     };
     if (!STATE.isApplyingLayout) {
@@ -647,6 +776,7 @@ export function registerEvents(): void {
         routeWindowToActiveSplit(win, {
           allowUntitled: true,
           allowMoveExisting: Boolean(STATE.armedEmptyFrame),
+          src: 'open',
         })
       ) {
         return;
@@ -654,6 +784,7 @@ export function registerEvents(): void {
       const hh = findExistingRegisteredHash(win);
       if (hh && findWindowLocation(hh)) return;
     }
+    dlog('route', () => `open first-attempt miss, scheduling retries ${fmtWin(win)}`);
     attemptRoute([0.15, 0.45, 0.9, 1.8]);
   });
 
@@ -724,7 +855,11 @@ export function registerEvents(): void {
   });
 
   Event.on('windowDidClose', (win: Window) => {
-    if (STATE.wmPaused || STATE.isApplyingLayout) return;
+    if (STATE.wmPaused) return;
+    if (STATE.isApplyingLayout) {
+      deferGuardedClose(win);
+      return;
+    }
     handleClosedWindow(win);
   });
 
@@ -733,11 +868,21 @@ export function registerEvents(): void {
   // like windowDidOpen: an interacting window proves itself; phantoms still fail the
   // size/normal/app gates.
   Event.on('windowDidUnminimize', (win: Window) => {
-    if (STATE.wmPaused || STATE.isApplyingLayout || isEventGuarded() || !win) return;
+    if (STATE.wmPaused || !win) return;
+    if (STATE.isApplyingLayout || isEventGuarded()) {
+      dlog('route', () => `unmin-defer (guarded) ${fmtWin(win)}`);
+      deferPastGuard(() => {
+        if (!isManageableWindow(win, true)) return;
+        const h = registerWindow(win);
+        if (!h || findWindowLocation(h)) return;
+        routeWindowToActiveSplit(win, { allowUntitled: true, allowMoveExisting: false, src: 'guarded-unmin' });
+      });
+      return;
+    }
     if (!isManageableWindow(win, true)) return;
     const h = registerWindow(win);
     if (!h || findWindowLocation(h)) return;
-    routeWindowToActiveSplit(win, { allowUntitled: true, allowMoveExisting: false });
+    routeWindowToActiveSplit(win, { allowUntitled: true, allowMoveExisting: false, src: 'unmin' });
   });
 
   Event.on('appDidTerminate', (app: App) => {
@@ -758,6 +903,7 @@ export function registerEvents(): void {
       }
     }
 
+    let wiped = 0;
     for (const hStr of Object.keys(STATE.windows)) {
       const h = Number(hStr);
       const meta = STATE.windows[h];
@@ -773,8 +919,10 @@ export function registerEvents(): void {
         STATE.fullScreenWinHashes.delete(h);
         delete STATE.windows[h];
         anyRemoved = true;
+        wiped += 1;
       }
     }
+    if (wiped > 0) dlog('close', () => `terminate-wipe pid=${pid} removed=${wiped} windows`);
 
     if (anyRemoved && !STATE.wmPaused && !STATE.isApplyingLayout) {
       setEventGuard(450);
@@ -784,6 +932,7 @@ export function registerEvents(): void {
   });
 
   Event.on('spaceDidChange', () => {
+    dlog('cycle', () => 'spaceDidChange (native space switch)');
     STATE.pendingCycleTarget = null;
     const scr = currentScreen();
     if (!scr) return;
@@ -892,6 +1041,7 @@ export function registerEvents(): void {
         renderPersistentHUD();
         renderFrameTabBars();
       }
+      deferGuardedFocusRescue(win);
       return;
     }
     // Lenient on titles like windowDidOpen: a focused window proves itself real, and
@@ -904,6 +1054,7 @@ export function registerEvents(): void {
     const existingDirect = findExistingRegisteredHash(win);
     const tabOwnerHash = existingDirect ? null : findNativeTabGroupOwnerHash(win);
     if (tabOwnerHash) {
+      dlog('focus', () => `ADOPT native-tab ${fmtWin(win)} into #${tabOwnerHash} (${STATE.windows[tabOwnerHash]?.title || '?'})`);
       adoptNativeTabIntoExistingEntry(tabOwnerHash, win);
     }
     const h = tabOwnerHash || registerWindow(win);
@@ -921,8 +1072,10 @@ export function registerEvents(): void {
     // focus rescue below forever, so release it and fall through instead.
     if (STATE.parked.has(h)) {
       if (!findWindowLocation(h)) {
+        dlog('focus', () => `parked flag released (no location) #${h}`);
         STATE.parked.delete(h);
       } else {
+        dlog('focus', () => `parked-block focus #${h}`);
         if (nowMs() - STATE.lastWindowCloseAt > 650) {
           markWindowUrgent(h, 'activate');
         }
@@ -936,7 +1089,8 @@ export function registerEvents(): void {
         return;
       }
       if (h !== originHash) {
-        routeWindowToActiveSplit(win, { allowUntitled: true, allowMoveExisting: true });
+        const ok = routeWindowToActiveSplit(win, { allowUntitled: true, allowMoveExisting: true, src: 'armed' });
+        dlog('focus', () => `armed route ${fmtWin(win)} → ${ok ? 'attached' : 'FAILED'}`);
         return;
       }
       STATE.armedEmptyFrame = null;
@@ -949,7 +1103,8 @@ export function registerEvents(): void {
       // first focus instead of leaving them stuck at OS level forever. Located parked
       // windows already returned above, and route honors manage=off rules, so this
       // only rescues genuinely lost windows.
-      routeWindowToActiveSplit(win, { allowUntitled: true, allowMoveExisting: false });
+      const ok = routeWindowToActiveSplit(win, { allowUntitled: true, allowMoveExisting: false, src: 'rescue' });
+      dlog('focus', () => `RESCUE ${fmtWin(win)} → ${ok ? 'attached' : 'FAILED'}`);
       return;
     }
 
@@ -1072,7 +1227,7 @@ export function registerEvents(): void {
       if (isManageableWindow(win, true)) {
         const nh = registerWindow(win);
         if (nh && !findWindowLocation(nh)) {
-          routeWindowToActiveSplit(win, { allowUntitled: true, allowMoveExisting: false });
+          routeWindowToActiveSplit(win, { allowUntitled: true, allowMoveExisting: false, src: 'move-adopt' });
         }
       }
       return;
@@ -1167,4 +1322,196 @@ export function registerEvents(): void {
   Timer.every(2.0, () => {
     pollHiddenWindowTitles();
   });
+  startOrphanSweep();
+}
+
+const sweepSkipUntil = new Map<number, number>();
+let orphanSweepArmed = false;
+
+/**
+ * Frontmost-app orphan sweep: some windows (rapid Safari/Firefox births) emit
+ * zero Phoenix events — no open, no focus — so no event path can ever route
+ * them. Every 2.5s, check the frontmost app's windows for manageable but
+ * unplaced ones and route them. Steady-state cost is one app.windows() call
+ * plus free hash lookups; launcher apps are skipped so mid-launch typing is
+ * never disturbed, and rejected hashes cool down for 30s to avoid log churn.
+ */
+function sweepFrontmostAppForOrphans(): void {
+  if (STATE.wmPaused || STATE.isApplyingLayout || isEventGuarded()) return;
+  let app: App | null | undefined = null;
+  try {
+    app = App.focused();
+  } catch (e) {
+    return;
+  }
+  if (!app) return;
+  try {
+    const bid = app.bundleIdentifier();
+    if (bid && IGNORED_BUNDLE_IDS.has(bid)) return;
+  } catch (e) {}
+  let wins: Window[] = [];
+  try {
+    wins = app.windows() || [];
+  } catch (e) {
+    return;
+  }
+  const now = nowMs();
+  for (const w of wins) {
+    let rawHash = 0;
+    try {
+      rawHash = Number(w.hash()) || 0;
+    } catch (e) {
+      continue;
+    }
+    if (!rawHash) continue;
+    if ((sweepSkipUntil.get(rawHash) || 0) > now) continue;
+    if (STATE.windows[rawHash] && findWindowLocation(rawHash)) continue;
+    // Visible only: background native tabs are hidden by definition, and
+    // sweeping them would re-adopt (stealing the entry handle) every tick.
+    let vis = false;
+    try {
+      vis = w.isVisible();
+    } catch (e) {
+      continue;
+    }
+    if (!vis) continue;
+    const ok = routeWindowToActiveSplit(w, { allowUntitled: true, allowMoveExisting: false, src: 'sweep' });
+    if (!ok) {
+      if (sweepSkipUntil.size > 300) sweepSkipUntil.clear();
+      sweepSkipUntil.set(rawHash, now + 30000);
+    }
+  }
+  pruneDeadSweepWindows(app, wins);
+}
+
+/**
+ * Collects tab hashes currently shown on screen (active workspace + visible
+ * VMs + visible scratchpad, all screens) so dead-handle pruning covers every
+ * phantom holding visible space, not just the frontmost app's entries.
+ */
+function collectVisibleTabHashes(): Set<number> {
+  const out = new Set<number>();
+  try {
+    for (const screenId of Object.keys(STATE.screens)) {
+      const ss = STATE.screens[screenId];
+      const wsIndices = getVisibleWorkspaceIndices(ss);
+      for (const wi of wsIndices) {
+        const ws = ss.workspaces[wi];
+        if (!ws) continue;
+        for (const f of getLeafFrames(ws.root)) for (const h of f.tabs) out.add(h);
+        for (const ff of getContainerFloatingFrames(ws)) for (const h of ff.tabs) out.add(h);
+      }
+      if (ss.scratchpad.visible) {
+        for (const f of getLeafFrames(ss.scratchpad.root)) for (const h of f.tabs) out.add(h);
+        for (const ff of getContainerFloatingFrames(ss.scratchpad)) for (const h of ff.tabs) out.add(h);
+      }
+    }
+  } catch (e) {}
+  return out;
+}
+
+/**
+ * Mirror of the orphan attach: a broken observer misses deaths as well as
+ * births, so sweep-attached windows leave phantom tabs (holding frame space)
+ * when closed. Prune tracked entries of the frontmost app or any visible
+ * context whose handle is dead AND absent from the live window list (two-step
+ * so transient AX errors and minimized windows never nuke a live tab).
+ */
+function pruneDeadSweepWindows(app: App, liveWins: Window[]): void {
+  let frontPid = 0;
+  try {
+    frontPid = app.processIdentifier();
+  } catch (e) {
+    return;
+  }
+  if (!frontPid) return;
+  const visibleTabs = collectVisibleTabHashes();
+  const appWinsByPid = new Map<number, Window[] | null>();
+  const liveListForPid = (pid: number): Window[] | null => {
+    if (pid === frontPid) return liveWins;
+    if (appWinsByPid.has(pid)) return appWinsByPid.get(pid) || null;
+    let list: Window[] | null = null;
+    try {
+      const apps = App.all() || [];
+      for (const a of apps) {
+        let p = 0;
+        try {
+          p = a.processIdentifier();
+        } catch (e) {
+          continue;
+        }
+        if (p === pid) {
+          try {
+            list = a.windows() || [];
+          } catch (e) {
+            list = null;
+          }
+          break;
+        }
+      }
+    } catch (e) {}
+    appWinsByPid.set(pid, list);
+    return list;
+  };
+  for (const hStr of Object.keys(STATE.windows)) {
+    const h = Number(hStr);
+    const meta = STATE.windows[h];
+    if (!meta || !meta.win) continue;
+    if (meta.pid !== frontPid && !visibleTabs.has(h)) continue;
+    let alive = false;
+    try {
+      alive = Boolean(meta.win.frame());
+    } catch (e) {
+      alive = false;
+    }
+    if (alive) continue;
+    const candidates = meta.pid ? liveListForPid(meta.pid) : null;
+    if (candidates === null) continue;
+    let foundLive = false;
+    for (const w of candidates) {
+      try {
+        if (w.isEqual(meta.win)) {
+          foundLive = true;
+          break;
+        }
+      } catch (e) {}
+    }
+    if (foundLive) continue;
+    detachDeadSweepWindow(h);
+  }
+}
+
+function detachDeadSweepWindow(h: number): void {
+  const meta = STATE.windows[h];
+  if (!meta) return;
+  const loc = findWindowLocation(h);
+  dlog('close', () => `sweep-prune #${h} ${meta.appName || '?'}:${meta.title || '?'} (dead handle, absent from live windows)`);
+  STATE.urgent.delete(h);
+  detachWindowEverywhere(h);
+  STATE.parked.delete(h);
+  STATE.shaded.delete(h);
+  STATE.pseudotiled.delete(h);
+  STATE.minimized = STATE.minimized.filter((m) => m.hash !== h);
+  STATE.fullScreenWinHashes.delete(h);
+  clearAdoptExemption(h);
+  if (STATE.armedEmptyFrame && STATE.armedEmptyFrame.originWinHash === h) {
+    STATE.armedEmptyFrame = null;
+  }
+  delete STATE.windows[h];
+  if (!STATE.wmPaused && !STATE.isApplyingLayout) {
+    const scr = currentScreen();
+    if (loc && scr) {
+      applyLayout(scr, { forceResize: false, raiseActive: true, focusActive: true });
+    }
+  }
+}
+
+function startOrphanSweep(): void {
+  if (orphanSweepArmed) return;
+  orphanSweepArmed = true;
+  try {
+    Timer.every(2.5, sweepFrontmostAppForOrphans);
+  } catch (e) {
+    orphanSweepArmed = false;
+  }
 }

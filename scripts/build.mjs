@@ -23,11 +23,14 @@ function runTypecheck() {
   execFileSync(process.execPath, [tscJs, '--noEmit'], { cwd: rootDir, stdio: 'inherit' });
 }
 
+const buildTime = new Date().toISOString().slice(0, 16).replace('T', ' ');
+
 /** @type {import('esbuild').BuildOptions} */
 const buildOptions = {
   entryPoints: [entryFile],
   outfile: outFile,
   bundle: true,
+  define: { __BUILD_TIME__: JSON.stringify(buildTime) },
   minify,
   sourcemap: sourcemap ? 'inline' : false,
   format: 'iife',

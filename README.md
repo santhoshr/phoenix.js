@@ -288,7 +288,10 @@ Runs any action in `KEYBIND_ACTIONS` or built-in command, with Tab completion an
 - `meta` — remap `META` / `ALTMETA` (Section 11).
 - `rule` / `unrule` / `apply` / `unapply` / `autoapply` — manage rules (Section 9).
 - `rl` / `rv` / `rf` / `r` — restore layouts / VMs / open windows / all.
-- `debug` — inspect startup timing (`Enter` copies to clipboard).
+- `debug` — inspect startup timing + topic trace (`Enter` copies to clipboard).
+- `debug on|off [topic ...]` — toggle diagnostic topics (`route` `focus` `cycle` `float` `close` `layout`, or `all`; default all off, auto-saved). Lines carry `+[secs]s[H|F]` stamps and append to `/tmp/phoenix-hlwm-debug.log` (rotated past 2MB to `.prev`; readable by any process, never locked).
+- `debug status|clear|flush` — show topic flags, clear memory trace + truncate log file, force-flush pending lines.
+- `debug audit` — diff OS-visible windows against the model; names `ORPHAN` windows (manageable + visible + no location) with per-app counts, plus `STALE` model tabs pointing at dead handles. Works with all topics off; always written to the report and log file.
 - `re` / `quit` — reload configuration or quit WM host.
 
 ### Repeat Commands

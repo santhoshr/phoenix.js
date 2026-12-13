@@ -1,4 +1,5 @@
 import { CONFIG, META_LABEL } from './config';
+import { dlog, fmtCtx, fmtWin } from './debug';
 import { applyFloatingRect, getFocusedFloatingWindow } from './herbstluftwm';
 import { notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
 import {
@@ -886,6 +887,7 @@ export function cycleFrameFocus(delta: number): void {
     const fw = Window.focused();
     if (fw) originWinHash = findExistingRegisteredHash(fw);
   } catch (e) {}
+  dlog('cycle', () => `cycle_frame ${fmtCtx(ctx)} ${frames[curIdx].id} → ${next.id} (${curIdx}→${frames.findIndex((f) => f.id === next.id)}/${frames.length})`);
   focusResolvedFrame(ctx, next, originWinHash);
 }
 
@@ -951,6 +953,7 @@ export function switchTabInActiveFrame(indexOrDelta: number, isRelative: boolean
     }
 
     const target = entries[nextIdx];
+    dlog('cycle', () => `cycle_tab ${fmtCtx(ctx)} float-ws #${currentHash} → #${target.hash} (${curIdx}→${nextIdx}/${entries.length})`);
     STATE.armedEmptyFrame = null;
     if (target.frame) {
       ctx.activeFrameId = target.frame.id;
@@ -1052,6 +1055,7 @@ export function switchTabInActiveFrame(indexOrDelta: number, isRelative: boolean
       nextIdx = indexOrDelta;
     }
     const targetHash = floatingHashes[nextIdx];
+    dlog('cycle', () => `cycle_tab ${fmtCtx(ctx)} float #${focusedFloatHash} → #${targetHash} (${curIdx}→${nextIdx}/${floatingHashes.length})`);
     const targetMeta = STATE.windows[targetHash];
     if (targetMeta && targetMeta.win) {
       STATE.armedEmptyFrame = null;
@@ -1106,6 +1110,7 @@ export function switchTabInActiveFrame(indexOrDelta: number, isRelative: boolean
   STATE.armedEmptyFrame = null;
   targetFrame.activeTab = targetTabIdx;
   normalizeFrameTabsAndScroll(targetFrame);
+  dlog('cycle', () => `cycle_tab ${fmtCtx(ctx)}/${targetFrame.id} #${currentHash} → tab${targetTabIdx} (#${targetFrame.tabs[targetTabIdx]})`);
 
   const isZoomed = ctx.isScratchpad
     ? Boolean(ctx.screenState.scratchpad.zoomed)
@@ -1538,6 +1543,7 @@ export function toggleFloatFocusedWindow(): void {
   if (!win) return;
   const h = registerWindow(win);
   if (!h) return;
+  dlog('float', () => `float toggle #${h} (${STATE.floating.has(h) ? 'floating→tile' : 'tiled→float'}) ${fmtWin(win)}`);
   const scr = win.screen() || currentScreen();
   if (!scr) return;
 

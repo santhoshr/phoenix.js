@@ -1,4 +1,5 @@
 import { CONFIG } from './config';
+import { dlog, fmtRect, fmtWin } from './debug';
 import { getScreenScale, isNonMac, parkPoint } from './platform';
 import { renderFrameTabBars, renderPersistentHUD } from './hud';
 import { resolveRulePseudotileRectForHash } from './rules';
@@ -50,6 +51,7 @@ function refreshActiveNativeTabHandle(meta: WindowMeta): Window {
         const wf = win.frame();
         const mf = mainWin.frame();
         if (wf && mf && rectAlmostEqual(wf, mf, 12)) {
+          dlog('focus', () => `HANDLE-SWAP(refresh) #${meta.hash} → mainWin ${fmtWin(mainWin)}`);
           meta.win = mainWin;
           win = mainWin;
         }
@@ -206,6 +208,7 @@ export function parkWindow(winHash: number, screen?: Screen): void {
           const curRect = meta.lastAppliedRect || win.frame();
           const mwRect = mw.frame();
           if (curRect && mwRect && rectAlmostEqual(curRect, mwRect, 12)) {
+            dlog('focus', () => `HANDLE-SWAP(park) #${h} → mainWin ${fmtWin(mw)}`);
             meta.win = mw;
             win = mw;
           }
@@ -432,7 +435,9 @@ function applyWindowFrameIfNeeded(
         meta.lastAppliedRect = { ...targetRect };
         return false;
       }
-    } catch (e) {}
+    } catch (e) {
+      dlog('route', () => `STALE-HANDLE frame-read failed ${fmtWin(meta.win)}`);
+    }
   }
 
   try {
@@ -440,6 +445,7 @@ function applyWindowFrameIfNeeded(
     meta.lastAppliedRect = { ...targetRect };
     return true;
   } catch (e) {
+    dlog('route', () => `STALE-HANDLE setFrame failed ${fmtWin(meta.win)} → ${fmtRect(targetRect)}`);
     return false;
   }
 }
@@ -979,6 +985,13 @@ export function applyLayout(screen?: Screen, options?: ApplyLayoutOptions): void
 
   const ss = getScreenState(scr);
   if (!ss) return;
+  dlog('layout', () => {
+    let sid = '?';
+    try {
+      sid = scr.identifier();
+    } catch (e) {}
+    return `layout> ${sid} force=${Boolean(opts.forceResize)} raise=${Boolean(opts.raiseActive || opts.raiseAll)} focus=${Boolean(opts.focusActive)}`;
+  });
   const svf = scr.flippedVisibleFrame();
 
   STATE.isApplyingLayout = true;
@@ -1340,6 +1353,10 @@ export function applyLayout(screen?: Screen, options?: ApplyLayoutOptions): void
         scheduleFinalFocusAssert(null);
       }
     }
+    dlog('layout', () => `layout< done restack=${didRestackLayers}`);
+  } catch (e) {
+    dlog('layout', () => `layout THREW ${e instanceof Error ? e.message : String(e)}`);
+    throw e;
   } finally {
     STATE.isApplyingLayout = false;
     setEventGuard(didRestackLayers ? 350 : 180);

@@ -1,4 +1,5 @@
 import { CONFIG } from './config';
+import { dlog } from './debug';
 import { desktopFallbackAppName, isNonMac } from './platform';
 import { notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
 import { applyLayout } from './layout';
@@ -457,6 +458,7 @@ export function switchToWorkspace(index: number): void {
   const ss = getScreenState(scr);
   if (!scr || !ss) return;
   if (index < 0 || index >= ss.workspaces.length) return;
+  dlog('cycle', () => `ws switch → ${index} (from ${ss.activeWsIndex})`);
 
   let fromFullScreen = false;
   let fromFsSpaceHash: number | null = null;
@@ -706,6 +708,7 @@ export function cycleWorkspace(delta: number): void {
   const ss = getScreenState(scr);
   if (!ss) return;
   const step = delta >= 0 ? 1 : -1;
+  dlog('cycle', () => `ws cycle ${step > 0 ? '+1' : '-1'} (from ${ss.activeWsIndex})`);
 
   // Option 1 (Host-Workspace Cycling): skip workspaces locked inside ANY content-pinned VM
   // (whether currently visible or hidden) so META+` never pulls a pinned VM's WS onto Physical.

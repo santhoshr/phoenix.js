@@ -1,4 +1,5 @@
 import { copyText, launchNewTerminal, quitHost, runShell, shellPromptTitle } from './platform';
+import { applyDebugCommand, buildDebugReport } from './debug';
 import {
   findPreviousTabInCurrentContext,
   getActiveContextWindow,
@@ -1994,11 +1995,10 @@ const HELP_PALETTE_COMMANDS: HelpPaletteCommand[] = [
   },
   {
     name: 'debug',
-    desc: 'Copy startup timing debug log to clipboard (pbcopy)',
+    desc: 'Copy debug report (startup log + topic trace) to clipboard; debug on|off [topic ...]|status|clear|flush|audit',
     run: () => {
-      const logText = STATE.startupDebugLog || '(No startup debug log captured yet)';
-      copyText(logText);
-      notifyToast('📋 Copied startup debug log to clipboard', 1.8);
+      copyText(buildDebugReport());
+      notifyToast('📋 Copied debug report to clipboard', 1.8);
     },
   },
   {
@@ -3329,7 +3329,7 @@ function renderHelpOverlay(filterQuery?: string): void {
   const baseHeader = isRulesMode
     ? `─── ${wmTitle} Window Rules (CTRL+${META_LABEL}+/) │ ${autoBadge}${tabBadge} ───`
     : isDebugCmd
-    ? `─── ${wmTitle} Startup Debug (Press Enter to copy to clipboard) ───`
+    ? `─── ${wmTitle} Debug Report (Press Enter to copy to clipboard) ───`
     : isKeyCmd
     ? `─── ${wmTitle} Key Overrides (keybind|kb │ unkeybind|ukb)${tabBadge} ───`
     : isMetaCmd
@@ -3342,7 +3342,7 @@ function renderHelpOverlay(filterQuery?: string): void {
   const rawBody = isRulesMode
     ? buildRulesPanelBodyLines(rawCmdText)
     : isDebugCmd
-    ? (STATE.startupDebugLog || '(No startup debug log captured yet)').split('\n')
+    ? buildDebugReport().split('\n')
     : isKeyCmd
     ? buildKeyOverridesHelpLines(keyRest, isUnkeybindCmd)
     : isMetaCmd
@@ -3582,6 +3582,14 @@ function openHelpSearchInput(asCommandMode = false, asRulesMode = false): void {
         closeHelpOverlay();
         const res = applyMetaCommand(metaArgs);
         notifyToast(res.ok ? `⌨ ${res.message}` : `⚠ ${res.message}`, 1.8);
+        return;
+      }
+      if (/^debug\s+/i.test(cmdQuery)) {
+        const debugArgs = cmdQuery.replace(/^debug\s+/i, '');
+        recordCommandHistory(cmdQuery);
+        closeHelpOverlay();
+        const res = applyDebugCommand(debugArgs);
+        notifyToast(res.ok ? `[debug] ${res.message}` : `⚠ ${res.message}`, 2.2);
         return;
       }
       const canonicalPaletteName = (name: string): string => {

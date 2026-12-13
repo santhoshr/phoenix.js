@@ -41,7 +41,7 @@ Timer.after(0.05, () => {
   const tPostSyncScheduled = Date.now();
 
   STATE.startupDebugLog = [
-    `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? 'fakeNotionWM' : 'herbstluftwm'} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length}`,
+    `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? 'fakeNotionWM' : 'herbstluftwm'} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${__BUILD_TIME__}`,
     `scriptLoad=${tScriptMs}ms (registerEvents=${tEvMs}ms, registerKeys=${tKeyMs}ms)`,
     `firstTimerDelay=${tFirstTimerDelayMs}ms (expected ~50ms) | syncExistingWindows=${tSyncMs}ms`,
     syncReport,

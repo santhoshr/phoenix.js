@@ -1,5 +1,6 @@
 import { destroyActiveFrame, focusResolvedFloatingWindow, getActiveContextWindow, getContextFloatingHashes, resolveActiveActionFrame, switchTabInActiveFrame } from './actions';
 import { CONFIG } from './config';
+import { dlog, fmtCtx } from './debug';
 import { notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
 import { applyLayout, cancelPendingFocusAssert, focusWindowReliably, parkWindow, unparkWindow } from './layout';
 import { resolveRuleFloatRectForHash, resolveRulePseudotileRectForHash } from './rules';
@@ -279,10 +280,12 @@ export function hlwmToggleWorkspaceFloating(): void {
         }
       }
       sp.floating = false;
+      dlog('float', () => 'FLOAT-SP off (→tiling)');
       applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
       notifyToast('Scratchpad: Tiling mode', 1.2);
     } else {
       sp.floating = true;
+      dlog('float', () => 'FLOAT-SP on');
       for (const f of spFrames) {
         for (const h of f.tabs) {
           const meta = STATE.windows[h];
@@ -319,10 +322,12 @@ export function hlwmToggleWorkspaceFloating(): void {
       }
     }
     ws.floating = false;
+    dlog('float', () => `FLOAT-WS off (→tiling) ${ws.name}`);
     applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
     notifyToast(`${ws.name}: Tiling mode`, 1.2);
   } else {
     ws.floating = true;
+    dlog('float', () => `FLOAT-WS on ${ws.name}`);
     for (const f of frames) {
       for (const h of f.tabs) {
         const meta = STATE.windows[h];
@@ -1267,6 +1272,7 @@ export function hlwmCycle(delta: number): void {
           ? 0
           : list.length - 1
         : (((at + delta) % list.length) + list.length) % list.length;
+    dlog('cycle', () => `cycle ${fmtCtx(ctx)} float #${h} → #${list[pick]} (${at}→${pick}/${list.length})`);
     focusResolvedFloatingWindow(ctx, list[pick]);
     return;
   }
@@ -1357,6 +1363,9 @@ export function hlwmCycleAllWindows(delta: number): void {
   }
   const target = allEntries[nextIdx];
 
+  dlog('cycle', () =>
+    `cycle_all ${fmtCtx(ctx)} ${curHash === null ? 'origin?' : '#' + curHash}(idx ${curIdx}) → #${target.hash} ${target.frame ? `tile ${target.frame.id}[${target.tabIdx}]` : 'float'} (${allEntries.length} entries)`
+  );
   if (!STATE.fakeNotionWM) {
     // Record the TARGET (not the source): getWorkspacePreferredFocusHash()
     // ranks the most recently focused float above the tile, so recording the

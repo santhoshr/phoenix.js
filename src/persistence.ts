@@ -1,4 +1,5 @@
 import { openApp } from './platform';
+import { dlog } from './debug';
 import {
   ALTMETA_LABEL,
   CONFIG,
@@ -503,6 +504,7 @@ export function saveCurrentLayout(): boolean {
 
 export function restoreSavedVirtualMonitors(): boolean {
   if (typeof Storage === 'undefined') return false;
+  dlog('cycle', () => 'restore VMs start');
   const modeTag = STATE.fakeNotionWM ? 'fakeNotion' : 'hlwm';
   let saved: SavedLayoutPayload | undefined;
   try {
@@ -548,6 +550,7 @@ export function restoreSavedVirtualMonitors(): boolean {
 
 export function restoreSavedLayout(silent?: boolean): boolean {
   if (typeof Storage === 'undefined') return false;
+  dlog('cycle', () => 'restore layout start');
   const modeTag = STATE.fakeNotionWM ? 'fakeNotion' : 'hlwm';
   let saved: SavedLayoutPayload | undefined;
   try {
@@ -819,6 +822,7 @@ function findSavedScreenWindowsEntry(
 
 export function restoreWindowAssignments(silent?: boolean): boolean {
   if (typeof Storage === 'undefined') return false;
+  dlog('cycle', () => 'restore window-assignments start');
   const modeTag = STATE.fakeNotionWM ? 'fakeNotion' : 'hlwm';
   let saved: SavedWindowsPayload | undefined;
   try {
@@ -1084,6 +1088,7 @@ function launchAppForEntry(entry: SavedWindowEntry, onLaunchDone: (ok: boolean) 
 
 export function restoreAndLaunchWindowAssignments(silent?: boolean): boolean {
   if (typeof Storage === 'undefined') return false;
+  dlog('cycle', () => 'restore+launch window-assignments start');
   const modeTag = STATE.fakeNotionWM ? 'fakeNotion' : 'hlwm';
   let saved: SavedWindowsPayload | undefined;
   try {

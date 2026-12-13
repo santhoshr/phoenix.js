@@ -340,6 +340,8 @@ export interface ApplyLayoutOptions {
 export interface RouteWindowOptions {
   allowUntitled?: boolean;
   allowMoveExisting?: boolean;
+  /** Debug label for the routing caller (open, poll, rescue, split, ...). */
+  src?: string;
 }
 
 export interface InputPromptOptions {
@@ -538,6 +540,7 @@ export interface WMState {
   lastWindowCloseAt: number;
   urgent: Map<number, UrgentEntry>;
   demandAutoJump: Set<UrgentReason>;
+  debugTopics: Set<string>;
   restoreProgress: RestoreProgressState | null;
   windowKeybinds: WindowKeybind[];
   windowRules: WindowRule[];

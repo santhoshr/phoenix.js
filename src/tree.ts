@@ -1,4 +1,5 @@
 import { CONFIG } from './config';
+import { dlog } from './debug';
 import { STATE } from './state';
 import type { FrameNode, LayoutNode, SplitDirection, SplitNode } from './types/wm';
 
@@ -73,7 +74,12 @@ export function normalizeFrameTabsAndScroll(
   keepActiveVisible = true
 ): void {
   if (!frame) return;
+  const preLen = frame.tabs.length;
+  const pruned = frame.tabs.filter((h) => !(STATE.windows[h] && STATE.windows[h].win));
   frame.tabs = frame.tabs.filter((h) => Boolean(STATE.windows[h] && STATE.windows[h].win));
+  if (pruned.length > 0) {
+    dlog('route', () => `tabs-pruned ${frame.id}: dropped [${pruned.join(',')}] (${preLen}→${frame.tabs.length})`);
+  }
   const len = frame.tabs.length;
   if (len === 0) {
     frame.activeTab = 0;
