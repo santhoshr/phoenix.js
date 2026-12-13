@@ -2308,7 +2308,7 @@
       sessionHeaderQueued = true;
       const mode = STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm";
       chunk = `
-===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-13 11:27"} =====
+===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-13 11:40"} =====
 ` + chunk;
     }
     const script = [
@@ -17817,13 +17817,48 @@
   }
   function launchTerminal() {
     if (launchNewTerminal()) return;
-    for (const name of CONFIG.TERMINAL_APPS) {
-      const app = App.get(name) || App.launch(name, { focus: true });
-      if (app) {
-        app.focus();
+    if (isNonMac()) {
+      for (const name of CONFIG.TERMINAL_APPS) {
+        const app = App.get(name) || App.launch(name, { focus: true });
+        if (app) {
+          app.focus();
+          return;
+        }
+      }
+      return;
+    }
+    const names = CONFIG.TERMINAL_APPS;
+    const tryIndex = (idx) => {
+      if (idx >= names.length) return;
+      const existing = App.get(names[idx]);
+      if (existing) {
+        try {
+          existing.focus();
+        } catch (e) {
+        }
         return;
       }
-    }
+      let settled = false;
+      const onResult = (app) => {
+        if (settled) return;
+        settled = true;
+        if (app) {
+          try {
+            app.focus();
+          } catch (e) {
+          }
+        } else {
+          tryIndex(idx + 1);
+        }
+      };
+      try {
+        const res = App.launch(names[idx], { focus: true }, onResult);
+        if (res) onResult(res);
+      } catch (e) {
+        tryIndex(idx + 1);
+      }
+    };
+    tryIndex(0);
   }
   function clearHelpKeys() {
     for (const id of STATE.helpKeys) {
@@ -21140,7 +21175,7 @@ ${pct}${padLine}`;
     const tSyncMs = Date.now() - tSync0;
     const tPostSyncScheduled = Date.now();
     STATE.startupDebugLog = [
-      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-13 11:27"}`,
+      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-13 11:40"}`,
       `scriptLoad=${tScriptMs}ms (registerEvents=${tEvMs}ms, registerKeys=${tKeyMs}ms)`,
       `firstTimerDelay=${tFirstTimerDelayMs}ms (expected ~50ms) | syncExistingWindows=${tSyncMs}ms`,
       syncReport

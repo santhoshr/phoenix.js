@@ -1,4 +1,4 @@
-import { copyText, launchNewTerminal, quitHost, runShell, shellPromptTitle } from './platform';
+import { copyText, isNonMac, launchNewTerminal, quitHost, runShell, shellPromptTitle } from './platform';
 import { applyDebugCommand, buildDebugReport } from './debug';
 import {
   findPreviousTabInCurrentContext,
@@ -1848,13 +1848,52 @@ export function queryShellCommand(): void {
 
 export function launchTerminal(): void {
   if (launchNewTerminal()) return;
-  for (const name of CONFIG.TERMINAL_APPS) {
-    const app = App.get(name) || App.launch(name, { focus: true });
-    if (app) {
-      app.focus();
+  if (isNonMac()) {
+    for (const name of CONFIG.TERMINAL_APPS) {
+      const app = App.get(name) || App.launch(name, { focus: true });
+      if (app) {
+        app.focus();
+        return;
+      }
+    }
+    return;
+  }
+  // Phoenix >= 5: App.launch is async (callback, void return). Older Phoenix
+  // returns the app synchronously and ignores the callback — honor both.
+  const names = CONFIG.TERMINAL_APPS;
+  const tryIndex = (idx: number): void => {
+    if (idx >= names.length) return;
+    const existing = App.get(names[idx]);
+    if (existing) {
+      try {
+        existing.focus();
+      } catch (e) {}
       return;
     }
-  }
+    let settled = false;
+    const onResult = (app: App | undefined): void => {
+      if (settled) return;
+      settled = true;
+      if (app) {
+        try {
+          app.focus();
+        } catch (e) {}
+      } else {
+        tryIndex(idx + 1);
+      }
+    };
+    try {
+      // Phoenix <= 4 returns the app synchronously (callback never fires);
+      // Phoenix >= 5 returns void and delivers via callback. A falsy sync
+      // return means either v5-pending or v4-failure: wait for the callback,
+      // which only v5 sends (v4-failure simply ends the chain).
+      const res = App.launch(names[idx], { focus: true }, onResult);
+      if (res) onResult(res);
+    } catch (e) {
+      tryIndex(idx + 1);
+    }
+  };
+  tryIndex(0);
 }
 
 export const HELP_KEYBINDING_LINES: string[] = [
