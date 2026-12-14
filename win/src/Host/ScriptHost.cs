@@ -328,10 +328,11 @@ public sealed class ScriptHost : IDisposable
     var pid = __desktop.FindAppPid(String(name));
     return pid ? new App(pid) : undefined;
   };
-  App.launch = function (name, opts) {
+  App.launch = function (name, opts, callback) {
     var focus = Boolean(opts && opts.focus);
     var pid = __desktop.LaunchApp(String(name), focus);
-    return pid ? new App(pid) : undefined;
+    var app = pid ? new App(pid) : undefined;
+    if (typeof callback === 'function') callback(app);
   };
   App.focused = function () {
     var pid = __desktop.FocusedAppPid();

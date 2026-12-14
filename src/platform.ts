@@ -172,17 +172,23 @@ export function openApp(
       return;
     }
     try {
-      const launched = App.launch(target, { focus: false });
-      if (launched) {
-        if (onDone) onDone(true);
-        return;
-      }
-      if (bundleId && bundleId !== target) {
-        const byId = App.launch(bundleId, { focus: false });
-        if (onDone) onDone(Boolean(byId));
-        return;
-      }
-      if (onDone) onDone(false);
+      App.launch(target, { focus: false }, (launched) => {
+        if (launched) {
+          if (onDone) onDone(true);
+          return;
+        }
+        if (bundleId && bundleId !== target) {
+          try {
+            App.launch(bundleId, { focus: false }, (byId) => {
+              if (onDone) onDone(Boolean(byId));
+            });
+          } catch (e) {
+            if (onDone) onDone(false);
+          }
+          return;
+        }
+        if (onDone) onDone(false);
+      });
     } catch (e) {
       if (onDone) onDone(false);
     }

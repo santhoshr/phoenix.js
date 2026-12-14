@@ -1856,20 +1856,13 @@ export function launchTerminal(): void {
       existing.focus();
       return;
     }
-    let handled = false;
-    const syncApp = App.launch(name, { focus: true }, (asyncApp) => {
-      if (handled) return;
-      handled = true;
-      if (asyncApp) {
-        asyncApp.focus();
+    App.launch(name, { focus: true }, (app) => {
+      if (app) {
+        app.focus();
       } else {
         tryNext(idx + 1);
       }
     });
-    if (syncApp) {
-      handled = true;
-      syncApp.focus();
-    }
   };
   tryNext(0);
 }

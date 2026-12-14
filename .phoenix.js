@@ -142,17 +142,23 @@
         return;
       }
       try {
-        const launched = App.launch(target, { focus: false });
-        if (launched) {
-          if (onDone) onDone(true);
-          return;
-        }
-        if (bundleId && bundleId !== target) {
-          const byId = App.launch(bundleId, { focus: false });
-          if (onDone) onDone(Boolean(byId));
-          return;
-        }
-        if (onDone) onDone(false);
+        App.launch(target, { focus: false }, (launched) => {
+          if (launched) {
+            if (onDone) onDone(true);
+            return;
+          }
+          if (bundleId && bundleId !== target) {
+            try {
+              App.launch(bundleId, { focus: false }, (byId) => {
+                if (onDone) onDone(Boolean(byId));
+              });
+            } catch (e) {
+              if (onDone) onDone(false);
+            }
+            return;
+          }
+          if (onDone) onDone(false);
+        });
       } catch (e) {
         if (onDone) onDone(false);
       }
@@ -2308,7 +2314,7 @@
       sessionHeaderQueued = true;
       const mode = STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm";
       chunk = `
-===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-14 09:41"} =====
+===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-14 10:21"} =====
 ` + chunk;
     }
     const script = [
@@ -17825,20 +17831,13 @@
         existing.focus();
         return;
       }
-      let handled = false;
-      const syncApp = App.launch(name, { focus: true }, (asyncApp) => {
-        if (handled) return;
-        handled = true;
-        if (asyncApp) {
-          asyncApp.focus();
+      App.launch(name, { focus: true }, (app) => {
+        if (app) {
+          app.focus();
         } else {
           tryNext(idx + 1);
         }
       });
-      if (syncApp) {
-        handled = true;
-        syncApp.focus();
-      }
     };
     tryNext(0);
   }
@@ -21229,7 +21228,7 @@ ${pct}${padLine}`;
     const tSyncMs = Date.now() - tSync0;
     const tPostSyncScheduled = Date.now();
     STATE.startupDebugLog = [
-      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-14 09:41"}`,
+      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-14 10:21"}`,
       `scriptLoad=${tScriptMs}ms (registerEvents=${tEvMs}ms, registerKeys=${tKeyMs}ms)`,
       `firstTimerDelay=${tFirstTimerDelayMs}ms (expected ~50ms) | syncExistingWindows=${tSyncMs}ms`,
       syncReport

@@ -303,10 +303,11 @@
     var id = __desktop_find_app(String(name));
     return id ? new App(id) : undefined;
   };
-  App.launch = function (name, opts) {
+  App.launch = function (name, opts, callback) {
     var focus = Boolean(opts && opts.focus);
     var id = __desktop_launch_app(String(name), focus);
-    return id ? new App(id) : undefined;
+    var app = id ? new App(id) : undefined;
+    if (typeof callback === 'function') callback(app);
   };
   App.focused = function () {
     var id = __desktop_focused_app();

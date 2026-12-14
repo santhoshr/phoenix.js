@@ -136,7 +136,7 @@ declare class App {
     appName: string,
     options?: { focus?: boolean },
     callback?: (app?: App) => void
-  ): App | undefined;
+  ): void;
   static focused(): App | undefined;
   static all(): App[];
 }
