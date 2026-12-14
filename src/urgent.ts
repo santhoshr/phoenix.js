@@ -1,3 +1,4 @@
+import { dlog } from './debug';
 import { notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
 import {
   STATE,
@@ -119,6 +120,7 @@ export function markWindowUrgent(
   const isNew = !STATE.urgent.has(h);
   const t = nowMs();
   STATE.urgent.set(h, { hash: h, reason, at: t });
+  dlog('focus', () => `URGENT #${h} reason=${reason} ${meta.appName || '?'}:${meta.title || '?'}`);
 
   const loc = findWindowLocation(h);
   const scr =

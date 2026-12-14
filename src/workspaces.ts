@@ -425,6 +425,7 @@ export function focusFullScreenTarget(target: CycleTargetFullScreen, scr?: Scree
     }
   }
 
+  STATE.lastWorkspaceSwitchAt = nowMs();
   setEventGuard(350);
   let focused = false;
   if (entry.win) {
@@ -458,6 +459,8 @@ export function switchToWorkspace(index: number): void {
   const ss = getScreenState(scr);
   if (!scr || !ss) return;
   if (index < 0 || index >= ss.workspaces.length) return;
+  STATE.lastWorkspaceSwitchAt = nowMs();
+  STATE.armedEmptyFrame = null;
   dlog('cycle', () => `ws switch → ${index} (from ${ss.activeWsIndex})`);
 
   let fromFullScreen = false;

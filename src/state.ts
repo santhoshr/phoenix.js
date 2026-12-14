@@ -107,6 +107,7 @@ export const STATE: WMState = {
   isApplyingLayout: false,
   ignoreEventsUntil: 0,
   lastWindowCloseAt: 0,
+  lastWorkspaceSwitchAt: 0,
   urgent: new Map(),
   demandAutoJump: new Set(),
   debugTopics: new Set(),

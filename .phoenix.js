@@ -439,6 +439,7 @@
     isApplyingLayout: false,
     ignoreEventsUntil: 0,
     lastWindowCloseAt: 0,
+    lastWorkspaceSwitchAt: 0,
     urgent: /* @__PURE__ */ new Map(),
     demandAutoJump: /* @__PURE__ */ new Set(),
     debugTopics: /* @__PURE__ */ new Set(),
@@ -2314,7 +2315,7 @@
       sessionHeaderQueued = true;
       const mode = STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm";
       chunk = `
-===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-14 10:21"} =====
+===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-14 15:03"} =====
 ` + chunk;
     }
     const script = [
@@ -2503,6 +2504,7 @@
     const isNew = !STATE.urgent.has(h);
     const t = nowMs();
     STATE.urgent.set(h, { hash: h, reason, at: t });
+    dlog("focus", () => `URGENT #${h} reason=${reason} ${meta.appName || "?"}:${meta.title || "?"}`);
     const loc = findWindowLocation(h);
     const scr = (loc && loc.type !== "floating" ? Screen.all().find((s) => s.identifier() === loc.screenState.screenId) : null) || void 0;
     renderPersistentHUD(scr);
@@ -2848,6 +2850,7 @@
         fromTarget = { type: "workspace", wsIndex: ss.activeWsIndex };
       }
     }
+    STATE.lastWorkspaceSwitchAt = nowMs();
     setEventGuard(350);
     let focused = false;
     if (entry.win) {
@@ -2882,6 +2885,8 @@
     const ss = getScreenState(scr);
     if (!scr || !ss) return;
     if (index < 0 || index >= ss.workspaces.length) return;
+    STATE.lastWorkspaceSwitchAt = nowMs();
+    STATE.armedEmptyFrame = null;
     dlog("cycle", () => `ws switch → ${index} (from ${ss.activeWsIndex})`);
     let fromFullScreen = false;
     let fromFsSpaceHash = null;
@@ -10998,6 +11003,7 @@
       }
       if (CONFIG.HIDE_STRATEGY === "minimize") {
         if (!win.isMinimized()) win.minimize();
+        if (!STATE.parked.has(h)) STATE.lastWorkspaceSwitchAt = nowMs();
         STATE.parked.add(h);
         meta.lastAppliedRect = null;
         return;
@@ -11005,6 +11011,7 @@
       const scr = screen || win.screen() || Screen.main();
       if (!scr) return;
       win.setTopLeft(parkPoint(scr));
+      if (!STATE.parked.has(h)) STATE.lastWorkspaceSwitchAt = nowMs();
       STATE.parked.add(h);
       meta.lastAppliedRect = null;
     } catch (e) {
@@ -20177,9 +20184,8 @@ ${pct}${padLine}`;
           } catch (e) {
           }
           const ctx = getActiveTreeContext();
-          const isExplicitlyArmed = Boolean(STATE.armedEmptyFrame && STATE.armedEmptyFrame.frameId === ctx.activeFrameId);
-          const originHash = STATE.armedEmptyFrame ? STATE.armedEmptyFrame.originWinHash : null;
-          for (const mw of candidates) {
+          for (let i = 0; i < candidates.length; i++) {
+            const mw = candidates[i];
             if (!mw || !isManageableWindow(mw, true)) continue;
             const h = registerWindow(mw);
             if (!h) continue;
@@ -20187,9 +20193,15 @@ ${pct}${padLine}`;
             if (!loc) {
               dlog("route", () => `poll route unlocated #${h} ${fmtWin(mw)}`);
               routeWindowToActiveSplit(mw, { allowUntitled: true, allowMoveExisting: false, src: "poll" });
-            } else if (isExplicitlyArmed && h !== originHash && !STATE.parked.has(h)) {
-              dlog("route", () => `poll armed-move #${h} ${fmtWin(mw)}`);
-              routeWindowToActiveSplit(mw, { allowUntitled: true, allowMoveExisting: true, src: "poll-armed" });
+            } else {
+              const armed = Boolean(
+                i === 0 && STATE.armedEmptyFrame && STATE.armedEmptyFrame.frameId === ctx.activeFrameId
+              );
+              const originHash = STATE.armedEmptyFrame ? STATE.armedEmptyFrame.originWinHash : null;
+              if (armed && h !== originHash && !STATE.parked.has(h)) {
+                dlog("route", () => `poll armed-move #${h} ${fmtWin(mw)}`);
+                routeWindowToActiveSplit(mw, { allowUntitled: true, allowMoveExisting: true, src: "poll-armed" });
+              }
             }
           }
         } catch (e) {
@@ -20489,7 +20501,7 @@ ${pct}${padLine}`;
         if (!STATE.isApplyingLayout) {
           if (routeWindowToActiveSplit(win, {
             allowUntitled: true,
-            allowMoveExisting: Boolean(STATE.armedEmptyFrame),
+            allowMoveExisting: false,
             src: "open-retry"
           })) {
             return;
@@ -20507,7 +20519,7 @@ ${pct}${padLine}`;
       if (!STATE.isApplyingLayout) {
         if (routeWindowToActiveSplit(win, {
           allowUntitled: true,
-          allowMoveExisting: Boolean(STATE.armedEmptyFrame),
+          allowMoveExisting: false,
           src: "open"
         })) {
           return;
@@ -20540,17 +20552,32 @@ ${pct}${padLine}`;
       );
       if (isExplicitlyArmed) {
         pollAppForNewWindow(app);
-      } else if (nowMs() - STATE.lastWindowCloseAt > 650) {
+      } else if (nowMs() - STATE.lastWindowCloseAt > 650 && nowMs() - STATE.lastWorkspaceSwitchAt > 900) {
         try {
+          const isTrackedHidden = (ch, loc) => Boolean(
+            STATE.parked.has(ch) || loc && loc.type === "workspace" && !getVisibleWorkspaceIndices(loc.screenState).has(loc.workspace.index) || loc && loc.type === "floating_frame" && (loc.isScratchpad ? !loc.screenState.scratchpad.visible : !loc.workspace || !getVisibleWorkspaceIndices(loc.screenState).has(loc.workspace.index)) || loc && loc.type === "scratchpad" && !loc.screenState.scratchpad.visible
+          );
+          const allAppWins = app.windows() || [];
+          let hasVisibleTrackedWindow = false;
+          for (const aw of allAppWins) {
+            const ah = findExistingRegisteredHash(aw);
+            if (!ah) continue;
+            const aloc = findWindowLocation(ah);
+            if (aloc && !isTrackedHidden(ah, aloc)) {
+              hasVisibleTrackedWindow = true;
+              break;
+            }
+          }
           const mw = app.mainWindow();
-          const candidates = mw ? [mw] : app.windows() || [];
+          const candidates = mw ? [mw] : allAppWins;
           for (const w of candidates) {
             const ch = findExistingRegisteredHash(w);
             if (!ch) continue;
             const loc = findWindowLocation(ch);
-            const isHidden = STATE.parked.has(ch) || loc && loc.type === "workspace" && !getVisibleWorkspaceIndices(loc.screenState).has(loc.workspace.index) || loc && loc.type === "floating_frame" && (loc.isScratchpad ? !loc.screenState.scratchpad.visible : !loc.workspace || !getVisibleWorkspaceIndices(loc.screenState).has(loc.workspace.index)) || loc && loc.type === "scratchpad" && !loc.screenState.scratchpad.visible;
-            if (isHidden) {
-              markWindowUrgent(ch, "activate");
+            if (isTrackedHidden(ch, loc)) {
+              if (!hasVisibleTrackedWindow) {
+                markWindowUrgent(ch, "activate");
+              }
               break;
             }
             if (loc && loc.type === "floating_frame") {
@@ -20766,7 +20793,7 @@ ${pct}${padLine}`;
           STATE.parked.delete(h);
         } else {
           dlog("focus", () => `parked-block focus #${h}`);
-          if (nowMs() - STATE.lastWindowCloseAt > 650) {
+          if (nowMs() - STATE.lastWindowCloseAt > 650 && nowMs() - STATE.lastWorkspaceSwitchAt > 900) {
             markWindowUrgent(h, "activate");
           }
           return;
@@ -21228,7 +21255,7 @@ ${pct}${padLine}`;
     const tSyncMs = Date.now() - tSync0;
     const tPostSyncScheduled = Date.now();
     STATE.startupDebugLog = [
-      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-14 10:21"}`,
+      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-14 15:03"}`,
       `scriptLoad=${tScriptMs}ms (registerEvents=${tEvMs}ms, registerKeys=${tKeyMs}ms)`,
       `firstTimerDelay=${tFirstTimerDelayMs}ms (expected ~50ms) | syncExistingWindows=${tSyncMs}ms`,
       syncReport

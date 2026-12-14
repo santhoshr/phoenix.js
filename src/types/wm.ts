@@ -538,6 +538,7 @@ export interface WMState {
   isApplyingLayout: boolean;
   ignoreEventsUntil: number;
   lastWindowCloseAt: number;
+  lastWorkspaceSwitchAt: number;
   urgent: Map<number, UrgentEntry>;
   demandAutoJump: Set<UrgentReason>;
   debugTopics: Set<string>;

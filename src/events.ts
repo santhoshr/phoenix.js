@@ -395,10 +395,8 @@ export function pollAppForNewWindow(app: App | null | undefined): void {
           for (const w of app.windows() || []) pushUnique(w);
         } catch (e) {}
         const ctx = getActiveTreeContext();
-        const isExplicitlyArmed =
-          Boolean(STATE.armedEmptyFrame && STATE.armedEmptyFrame.frameId === ctx.activeFrameId);
-        const originHash = STATE.armedEmptyFrame ? STATE.armedEmptyFrame.originWinHash : null;
-        for (const mw of candidates) {
+        for (let i = 0; i < candidates.length; i++) {
+          const mw = candidates[i];
           if (!mw || !isManageableWindow(mw, true)) continue;
           const h = registerWindow(mw);
           if (!h) continue;
@@ -406,9 +404,17 @@ export function pollAppForNewWindow(app: App | null | undefined): void {
           if (!loc) {
             dlog('route', () => `poll route unlocated #${h} ${fmtWin(mw)}`);
             routeWindowToActiveSplit(mw, { allowUntitled: true, allowMoveExisting: false, src: 'poll' });
-          } else if (isExplicitlyArmed && h !== originHash && !STATE.parked.has(h)) {
-            dlog('route', () => `poll armed-move #${h} ${fmtWin(mw)}`);
-            routeWindowToActiveSplit(mw, { allowUntitled: true, allowMoveExisting: true, src: 'poll-armed' });
+          } else {
+            // Re-check STATE.armedEmptyFrame on every iteration (cleared once a window attaches)
+            // and only pull the app's primary window (i === 0), never all sibling windows.
+            const armed = Boolean(
+              i === 0 && STATE.armedEmptyFrame && STATE.armedEmptyFrame.frameId === ctx.activeFrameId
+            );
+            const originHash = STATE.armedEmptyFrame ? STATE.armedEmptyFrame.originWinHash : null;
+            if (armed && h !== originHash && !STATE.parked.has(h)) {
+              dlog('route', () => `poll armed-move #${h} ${fmtWin(mw)}`);
+              routeWindowToActiveSplit(mw, { allowUntitled: true, allowMoveExisting: true, src: 'poll-armed' });
+            }
           }
         }
       } catch (e) {}
@@ -768,7 +774,7 @@ export function registerEvents(): void {
         if (
           routeWindowToActiveSplit(win, {
             allowUntitled: true,
-            allowMoveExisting: Boolean(STATE.armedEmptyFrame),
+            allowMoveExisting: false,
             src: 'open-retry',
           })
         ) {
@@ -789,7 +795,7 @@ export function registerEvents(): void {
       if (
         routeWindowToActiveSplit(win, {
           allowUntitled: true,
-          allowMoveExisting: Boolean(STATE.armedEmptyFrame),
+          allowMoveExisting: false,
           src: 'open',
         })
       ) {
@@ -826,43 +832,67 @@ export function registerEvents(): void {
 
     if (isExplicitlyArmed) {
       pollAppForNewWindow(app);
-    } else if (nowMs() - STATE.lastWindowCloseAt > 650) {
+    } else if (
+      nowMs() - STATE.lastWindowCloseAt > 650 &&
+      nowMs() - STATE.lastWorkspaceSwitchAt > 900
+    ) {
       try {
+        const isTrackedHidden = (ch: number, loc: ReturnType<typeof findWindowLocation>): boolean =>
+          Boolean(
+            STATE.parked.has(ch) ||
+              (loc &&
+                loc.type === 'workspace' &&
+                !getVisibleWorkspaceIndices(loc.screenState).has(loc.workspace.index)) ||
+              (loc &&
+                loc.type === 'floating_frame' &&
+                (loc.isScratchpad
+                  ? !loc.screenState.scratchpad.visible
+                  : !loc.workspace ||
+                    !getVisibleWorkspaceIndices(loc.screenState).has(loc.workspace.index))) ||
+              (loc && loc.type === 'scratchpad' && !loc.screenState.scratchpad.visible)
+          );
+
+        // If this app already has a visible tracked window on screen (e.g. two Chrome/Terminal
+        // windows on different workspaces), activating the app is focusing its visible window —
+        // never mark its parked sibling on another workspace as urgent/demanding.
+        const allAppWins = app.windows() || [];
+        let hasVisibleTrackedWindow = false;
+        for (const aw of allAppWins) {
+          const ah = findExistingRegisteredHash(aw);
+          if (!ah) continue;
+          const aloc = findWindowLocation(ah);
+          if (aloc && !isTrackedHidden(ah, aloc)) {
+            hasVisibleTrackedWindow = true;
+            break;
+          }
+        }
+
         const mw = app.mainWindow();
-        const candidates: Window[] = mw ? [mw] : app.windows() || [];
+        const candidates: Window[] = mw ? [mw] : allAppWins;
         for (const w of candidates) {
           const ch = findExistingRegisteredHash(w);
           if (!ch) continue;
           const loc = findWindowLocation(ch);
-          const isHidden =
-            STATE.parked.has(ch) ||
-            (loc &&
-              loc.type === 'workspace' &&
-              !getVisibleWorkspaceIndices(loc.screenState).has(loc.workspace.index)) ||
-            (loc &&
-              loc.type === 'floating_frame' &&
-              (loc.isScratchpad
-                ? !loc.screenState.scratchpad.visible
-                : !loc.workspace || !getVisibleWorkspaceIndices(loc.screenState).has(loc.workspace.index))) ||
-            (loc && loc.type === 'scratchpad' && !loc.screenState.scratchpad.visible);
-            if (isHidden) {
+          if (isTrackedHidden(ch, loc)) {
+            if (!hasVisibleTrackedWindow) {
               markWindowUrgent(ch, 'activate');
-              break;
             }
-            if (loc && loc.type === 'floating_frame') {
-              if (loc.isScratchpad) loc.screenState.scratchpad.activeFloatingFrameId = loc.frame.id;
-              else if (loc.workspace) loc.workspace.activeFloatingFrameId = loc.frame.id;
-              renderPersistentHUD();
-              renderFrameTabBars();
-            } else if (loc && loc.type === 'scratchpad') {
-              loc.screenState.scratchpad.activeFloatingFrameId = null;
-              renderPersistentHUD();
-              renderFrameTabBars();
-            } else if (loc && loc.type === 'workspace') {
-              loc.workspace.activeFloatingFrameId = null;
-              renderPersistentHUD();
-              renderFrameTabBars();
-            }
+            break;
+          }
+          if (loc && loc.type === 'floating_frame') {
+            if (loc.isScratchpad) loc.screenState.scratchpad.activeFloatingFrameId = loc.frame.id;
+            else if (loc.workspace) loc.workspace.activeFloatingFrameId = loc.frame.id;
+            renderPersistentHUD();
+            renderFrameTabBars();
+          } else if (loc && loc.type === 'scratchpad') {
+            loc.screenState.scratchpad.activeFloatingFrameId = null;
+            renderPersistentHUD();
+            renderFrameTabBars();
+          } else if (loc && loc.type === 'workspace') {
+            loc.workspace.activeFloatingFrameId = null;
+            renderPersistentHUD();
+            renderFrameTabBars();
+          }
         }
       } catch (e) {}
     }
@@ -1090,7 +1120,10 @@ export function registerEvents(): void {
         STATE.parked.delete(h);
       } else {
         dlog('focus', () => `parked-block focus #${h}`);
-        if (nowMs() - STATE.lastWindowCloseAt > 650) {
+        if (
+          nowMs() - STATE.lastWindowCloseAt > 650 &&
+          nowMs() - STATE.lastWorkspaceSwitchAt > 900
+        ) {
           markWindowUrgent(h, 'activate');
         }
         return;

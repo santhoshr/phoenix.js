@@ -16,6 +16,7 @@ import {
   getWindowLiveOrLastRect,
   isRectSignificantlyOccludedBy,
   isVirtualMonitorActiveForCurrentWs,
+  nowMs,
   recordWindowFocus,
   setEventGuard,
 } from './state';
@@ -218,6 +219,7 @@ export function parkWindow(winHash: number, screen?: Screen): void {
 
     if (CONFIG.HIDE_STRATEGY === 'minimize') {
       if (!win.isMinimized()) win.minimize();
+      if (!STATE.parked.has(h)) STATE.lastWorkspaceSwitchAt = nowMs();
       STATE.parked.add(h);
       meta.lastAppliedRect = null;
       return;
@@ -225,6 +227,7 @@ export function parkWindow(winHash: number, screen?: Screen): void {
     const scr = screen || win.screen() || Screen.main();
     if (!scr) return;
     win.setTopLeft(parkPoint(scr));
+    if (!STATE.parked.has(h)) STATE.lastWorkspaceSwitchAt = nowMs();
     STATE.parked.add(h);
     meta.lastAppliedRect = null;
   } catch (e) {}
