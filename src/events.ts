@@ -737,7 +737,21 @@ function deferGuardedClose(win: Window | null | undefined): void {
   lastGuardedCloseDeferHash = rawHash;
   lastGuardedCloseDeferAt = nowMs();
   dlog('close', () => `close-defer (layout-busy) #${rawHash} ${fmtWin(win)}`);
-  deferPastGuard(() => handleClosedWindow(win));
+  const fire = (attempt: number): void => {
+    if (STATE.wmPaused) return;
+    if (STATE.isApplyingLayout && attempt < 8) {
+      try {
+        Timer.after(0.15, () => fire(attempt + 1));
+      } catch (e) {}
+      return;
+    }
+    try {
+      handleClosedWindow(win);
+    } catch (e) {}
+  };
+  try {
+    Timer.after(0.15, () => fire(0));
+  } catch (e) {}
 }
 
 export function registerEvents(): void {
@@ -1366,6 +1380,10 @@ function sweepFrontmostAppForOrphans(): void {
     if (!rawHash) continue;
     if ((sweepSkipUntil.get(rawHash) || 0) > now) continue;
     if (STATE.windows[rawHash] && findWindowLocation(rawHash)) continue;
+    // Adopted native macOS tabs keep their owning hash in STATE.windows while
+    // swapping meta.win to the active tab handle; check by handle identity too.
+    const existingReg = findExistingRegisteredHash(w);
+    if (existingReg !== null && findWindowLocation(existingReg)) continue;
     // Visible only: background native tabs are hidden by definition, and
     // sweeping them would re-adopt (stealing the entry handle) every tick.
     let vis = false;
@@ -1429,10 +1447,11 @@ function pruneDeadSweepWindows(app: App, liveWins: Window[]): void {
   const appWinsByPid = new Map<number, Window[] | null>();
   const liveListForPid = (pid: number): Window[] | null => {
     if (pid === frontPid) return liveWins;
-    if (appWinsByPid.has(pid)) return appWinsByPid.get(pid) || null;
+    if (appWinsByPid.has(pid)) return appWinsByPid.get(pid) ?? null;
     let list: Window[] | null = null;
     try {
       const apps = App.all() || [];
+      let foundApp = false;
       for (const a of apps) {
         let p = 0;
         try {
@@ -1441,6 +1460,7 @@ function pruneDeadSweepWindows(app: App, liveWins: Window[]): void {
           continue;
         }
         if (p === pid) {
+          foundApp = true;
           try {
             list = a.windows() || [];
           } catch (e) {
@@ -1449,10 +1469,17 @@ function pruneDeadSweepWindows(app: App, liveWins: Window[]): void {
           break;
         }
       }
-    } catch (e) {}
+      // App is no longer running (missed appDidTerminate): its live window list is empty.
+      if (!foundApp) list = [];
+    } catch (e) {
+      list = null;
+    }
     appWinsByPid.set(pid, list);
     return list;
   };
+  let anyPrunedLocated = false;
+  let prunedInFocusedContainer = false;
+  const affectedScreenIds = new Set<string>();
   for (const hStr of Object.keys(STATE.windows)) {
     const h = Number(hStr);
     const meta = STATE.windows[h];
@@ -1477,20 +1504,79 @@ function pruneDeadSweepWindows(app: App, liveWins: Window[]): void {
       } catch (e) {}
     }
     if (foundLive) continue;
-    detachDeadSweepWindow(h);
+    const res = detachDeadSweepWindow(h);
+    if (res.hadLocation) {
+      anyPrunedLocated = true;
+      if (res.screenId) affectedScreenIds.add(res.screenId);
+      if (res.inFocusedContainer) prunedInFocusedContainer = true;
+    }
+  }
+  if (anyPrunedLocated && !STATE.wmPaused && !STATE.isApplyingLayout) {
+    const screens = Screen.all();
+    let appliedAny = false;
+    for (const sid of affectedScreenIds) {
+      const scr = screens.find((s) => s.identifier() === sid);
+      if (!scr) continue;
+      applyLayout(scr, {
+        forceResize: false,
+        raiseActive: prunedInFocusedContainer,
+        focusActive: prunedInFocusedContainer,
+      });
+      appliedAny = true;
+    }
+    if (!appliedAny) {
+      const scr = currentScreen();
+      if (scr) {
+        applyLayout(scr, {
+          forceResize: false,
+          raiseActive: prunedInFocusedContainer,
+          focusActive: prunedInFocusedContainer,
+        });
+      }
+    }
   }
 }
 
-function detachDeadSweepWindow(h: number): void {
+function detachDeadSweepWindow(h: number): {
+  hadLocation: boolean;
+  screenId: string | null;
+  inFocusedContainer: boolean;
+} {
   const meta = STATE.windows[h];
-  if (!meta) return;
+  if (!meta) return { hadLocation: false, screenId: null, inFocusedContainer: false };
   const loc = findWindowLocation(h);
+  let screenId: string | null = null;
+  let inFocusedContainer = false;
+  if (loc && loc.type !== 'floating') {
+    const ss = loc.screenState;
+    screenId = ss.screenId;
+    const focusedVm = getFocusedVirtualMonitor(ss);
+    const spFocused = Boolean(ss.scratchpad.visible && ss.scratchpad.focused);
+    if (loc.type === 'scratchpad') {
+      inFocusedContainer = spFocused;
+    } else if (loc.type === 'floating_frame') {
+      if (loc.isScratchpad) {
+        inFocusedContainer = spFocused;
+      } else if (!spFocused && loc.workspace) {
+        inFocusedContainer = focusedVm
+          ? loc.workspace.index === focusedVm.wsIndex
+          : loc.workspace.index === ss.activeWsIndex;
+      }
+    } else if (loc.type === 'workspace' && !spFocused && loc.workspace) {
+      inFocusedContainer = focusedVm
+        ? loc.workspace.index === focusedVm.wsIndex
+        : loc.workspace.index === ss.activeWsIndex;
+    }
+  }
   dlog('close', () => `sweep-prune #${h} ${meta.appName || '?'}:${meta.title || '?'} (dead handle, absent from live windows)`);
   STATE.urgent.delete(h);
   detachWindowEverywhere(h);
+  STATE.tagged.delete(h);
   STATE.parked.delete(h);
   STATE.shaded.delete(h);
   STATE.pseudotiled.delete(h);
+  STATE.pinnedWindows.delete(h);
+  delete STATE.ruleAppliedSnapshots[h];
   STATE.minimized = STATE.minimized.filter((m) => m.hash !== h);
   STATE.fullScreenWinHashes.delete(h);
   clearAdoptExemption(h);
@@ -1498,12 +1584,7 @@ function detachDeadSweepWindow(h: number): void {
     STATE.armedEmptyFrame = null;
   }
   delete STATE.windows[h];
-  if (!STATE.wmPaused && !STATE.isApplyingLayout) {
-    const scr = currentScreen();
-    if (loc && scr) {
-      applyLayout(scr, { forceResize: false, raiseActive: true, focusActive: true });
-    }
-  }
+  return { hadLocation: Boolean(loc), screenId, inFocusedContainer };
 }
 
 function startOrphanSweep(): void {
