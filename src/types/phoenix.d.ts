@@ -132,7 +132,11 @@ declare class App {
   hide(): boolean;
   terminate(options?: { force?: boolean }): boolean;
   static get(appName: string): App | undefined;
-  static launch(appName: string, options?: { focus?: boolean }): App | undefined;
+  static launch(
+    appName: string,
+    options?: { focus?: boolean },
+    callback?: (app?: App) => void
+  ): App | undefined;
   static focused(): App | undefined;
   static all(): App[];
 }

@@ -2308,7 +2308,7 @@
       sessionHeaderQueued = true;
       const mode = STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm";
       chunk = `
-===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-13 11:27"} =====
+===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-14 08:53"} =====
 ` + chunk;
     }
     const script = [
@@ -17817,13 +17817,30 @@
   }
   function launchTerminal() {
     if (launchNewTerminal()) return;
-    for (const name of CONFIG.TERMINAL_APPS) {
-      const app = App.get(name) || App.launch(name, { focus: true });
-      if (app) {
-        app.focus();
+    const tryNext = (idx) => {
+      if (idx >= CONFIG.TERMINAL_APPS.length) return;
+      const name = CONFIG.TERMINAL_APPS[idx];
+      const existing = App.get(name);
+      if (existing) {
+        existing.focus();
         return;
       }
-    }
+      let handled = false;
+      const syncApp = App.launch(name, { focus: true }, (asyncApp) => {
+        if (handled) return;
+        handled = true;
+        if (asyncApp) {
+          asyncApp.focus();
+        } else {
+          tryNext(idx + 1);
+        }
+      });
+      if (syncApp) {
+        handled = true;
+        syncApp.focus();
+      }
+    };
+    tryNext(0);
   }
   function clearHelpKeys() {
     for (const id of STATE.helpKeys) {
@@ -21140,7 +21157,7 @@ ${pct}${padLine}`;
     const tSyncMs = Date.now() - tSync0;
     const tPostSyncScheduled = Date.now();
     STATE.startupDebugLog = [
-      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-13 11:27"}`,
+      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-14 08:53"}`,
       `scriptLoad=${tScriptMs}ms (registerEvents=${tEvMs}ms, registerKeys=${tKeyMs}ms)`,
       `firstTimerDelay=${tFirstTimerDelayMs}ms (expected ~50ms) | syncExistingWindows=${tSyncMs}ms`,
       syncReport

@@ -1848,13 +1848,30 @@ export function queryShellCommand(): void {
 
 export function launchTerminal(): void {
   if (launchNewTerminal()) return;
-  for (const name of CONFIG.TERMINAL_APPS) {
-    const app = App.get(name) || App.launch(name, { focus: true });
-    if (app) {
-      app.focus();
+  const tryNext = (idx: number): void => {
+    if (idx >= CONFIG.TERMINAL_APPS.length) return;
+    const name = CONFIG.TERMINAL_APPS[idx];
+    const existing = App.get(name);
+    if (existing) {
+      existing.focus();
       return;
     }
-  }
+    let handled = false;
+    const syncApp = App.launch(name, { focus: true }, (asyncApp) => {
+      if (handled) return;
+      handled = true;
+      if (asyncApp) {
+        asyncApp.focus();
+      } else {
+        tryNext(idx + 1);
+      }
+    });
+    if (syncApp) {
+      handled = true;
+      syncApp.focus();
+    }
+  };
+  tryNext(0);
 }
 
 export const HELP_KEYBINDING_LINES: string[] = [
