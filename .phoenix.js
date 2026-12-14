@@ -2315,7 +2315,7 @@
       sessionHeaderQueued = true;
       const mode = STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm";
       chunk = `
-===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-14 15:03"} =====
+===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-14 15:10"} =====
 ` + chunk;
     }
     const script = [
@@ -10978,6 +10978,87 @@
     }
     return tiledHash;
   }
+  var parkedAuxPanels = /* @__PURE__ */ new Map();
+  var newlyParkedPids = /* @__PURE__ */ new Set();
+  function syncAuxiliaryPanelsForScreen(scr) {
+    if (isNonMac()) {
+      newlyParkedPids.clear();
+      return;
+    }
+    if (newlyParkedPids.size === 0 && parkedAuxPanels.size === 0) return;
+    const pidsToCheck = new Set(newlyParkedPids);
+    newlyParkedPids.clear();
+    const screenId = scr.identifier();
+    const visiblePids = /* @__PURE__ */ new Set();
+    for (const hStr of Object.keys(STATE.windows)) {
+      const h = Number(hStr);
+      const meta = STATE.windows[h];
+      if (!meta || !meta.pid) continue;
+      if (!STATE.parked.has(h)) {
+        visiblePids.add(meta.pid);
+      }
+    }
+    for (const [panelHash, entry] of Array.from(parkedAuxPanels.entries())) {
+      if (entry.screenId !== screenId) continue;
+      if (!visiblePids.has(entry.pid)) continue;
+      parkedAuxPanels.delete(panelHash);
+      try {
+        const f = entry.win.frame();
+        if (f) {
+          entry.win.setTopLeft({ x: entry.rect.x, y: entry.rect.y });
+        }
+      } catch (e) {
+      }
+    }
+    if (pidsToCheck.size === 0) return;
+    let scrFrame = null;
+    try {
+      scrFrame = scr.flippedFrame();
+    } catch (e) {
+    }
+    if (!scrFrame) return;
+    const targetPids = /* @__PURE__ */ new Set();
+    for (const pid of pidsToCheck) {
+      if (!visiblePids.has(pid)) targetPids.add(pid);
+    }
+    if (targetPids.size === 0) return;
+    const apps = App.all() || [];
+    const offscreen = parkPoint(scr);
+    for (const app of apps) {
+      let pid = 0;
+      try {
+        pid = app.processIdentifier();
+      } catch (e) {
+        continue;
+      }
+      if (!targetPids.has(pid)) continue;
+      let wins = [];
+      try {
+        wins = app.windows() || [];
+      } catch (e) {
+        continue;
+      }
+      for (const w of wins) {
+        try {
+          if (w.isNormal() || w.isMinimized() || w.isFullScreen()) continue;
+          const f = w.frame();
+          if (!f || f.width < 100 || f.height < 60) continue;
+          const onScreen = f.x + f.width > scrFrame.x + 10 && f.x < scrFrame.x + scrFrame.width - 10 && f.y + f.height > scrFrame.y + 10 && f.y < scrFrame.y + scrFrame.height - 10;
+          if (!onScreen) continue;
+          const panelHash = Number(w.hash()) || 0;
+          if (!panelHash) continue;
+          parkedAuxPanels.set(panelHash, {
+            win: w,
+            pid,
+            screenId,
+            rect: { x: f.x, y: f.y, width: f.width, height: f.height }
+          });
+          w.setTopLeft(offscreen);
+        } catch (e) {
+        }
+      }
+    }
+  }
   function parkWindow(winHash, screen) {
     const h = Number(winHash);
     if (STATE.parked.has(h)) return;
@@ -11003,7 +11084,10 @@
       }
       if (CONFIG.HIDE_STRATEGY === "minimize") {
         if (!win.isMinimized()) win.minimize();
-        if (!STATE.parked.has(h)) STATE.lastWorkspaceSwitchAt = nowMs();
+        if (!STATE.parked.has(h)) {
+          STATE.lastWorkspaceSwitchAt = nowMs();
+          if (meta.pid) newlyParkedPids.add(meta.pid);
+        }
         STATE.parked.add(h);
         meta.lastAppliedRect = null;
         return;
@@ -11011,7 +11095,10 @@
       const scr = screen || win.screen() || Screen.main();
       if (!scr) return;
       win.setTopLeft(parkPoint(scr));
-      if (!STATE.parked.has(h)) STATE.lastWorkspaceSwitchAt = nowMs();
+      if (!STATE.parked.has(h)) {
+        STATE.lastWorkspaceSwitchAt = nowMs();
+        if (meta.pid) newlyParkedPids.add(meta.pid);
+      }
       STATE.parked.add(h);
       meta.lastAppliedRect = null;
     } catch (e) {
@@ -11613,6 +11700,7 @@
     });
     const svf = scr.flippedVisibleFrame();
     STATE.isApplyingLayout = true;
+    newlyParkedPids.clear();
     setEventGuard(220);
     let didRestackLayers = false;
     try {
@@ -11921,6 +12009,7 @@
           scheduleFinalFocusAssert(null);
         }
       }
+      syncAuxiliaryPanelsForScreen(scr);
       dlog("layout", () => `layout< done restack=${didRestackLayers}`);
     } catch (e) {
       dlog("layout", () => `layout THREW ${e instanceof Error ? e.message : String(e)}`);
@@ -21255,7 +21344,7 @@ ${pct}${padLine}`;
     const tSyncMs = Date.now() - tSync0;
     const tPostSyncScheduled = Date.now();
     STATE.startupDebugLog = [
-      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-14 15:03"}`,
+      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-14 15:10"}`,
       `scriptLoad=${tScriptMs}ms (registerEvents=${tEvMs}ms, registerKeys=${tKeyMs}ms)`,
       `firstTimerDelay=${tFirstTimerDelayMs}ms (expected ~50ms) | syncExistingWindows=${tSyncMs}ms`,
       syncReport

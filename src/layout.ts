@@ -190,6 +190,110 @@ function getWorkspacePreferredFocusHash(ws: WorkspaceState, screenId: string): n
   return tiledHash;
 }
 
+interface ParkedAuxPanel {
+  win: Window;
+  pid: number;
+  screenId: string;
+  rect: Rectangle;
+}
+
+// Tracks macOS non-normal auxiliary floating panels (e.g. Finder Quick Look QLPreviewPanel,
+// Get Info panels) parked alongside their owning app when all of that app's managed windows
+// are parked off-screen, so they do not bleed across every virtual workspace.
+const parkedAuxPanels = new Map<number, ParkedAuxPanel>();
+const newlyParkedPids = new Set<number>();
+
+function syncAuxiliaryPanelsForScreen(scr: Screen): void {
+  if (isNonMac()) {
+    newlyParkedPids.clear();
+    return;
+  }
+  if (newlyParkedPids.size === 0 && parkedAuxPanels.size === 0) return;
+
+  const pidsToCheck = new Set(newlyParkedPids);
+  newlyParkedPids.clear();
+
+  const screenId = scr.identifier();
+  const visiblePids = new Set<number>();
+  for (const hStr of Object.keys(STATE.windows)) {
+    const h = Number(hStr);
+    const meta = STATE.windows[h];
+    if (!meta || !meta.pid) continue;
+    if (!STATE.parked.has(h)) {
+      visiblePids.add(meta.pid);
+    }
+  }
+
+  // 1. Restore any parked auxiliary panels whose owning app now has a visible managed window
+  for (const [panelHash, entry] of Array.from(parkedAuxPanels.entries())) {
+    if (entry.screenId !== screenId) continue;
+    if (!visiblePids.has(entry.pid)) continue;
+    parkedAuxPanels.delete(panelHash);
+    try {
+      const f = entry.win.frame();
+      if (f) {
+        entry.win.setTopLeft({ x: entry.rect.x, y: entry.rect.y });
+      }
+    } catch (e) {}
+  }
+
+  // 2. Park on-screen non-normal auxiliary panels for apps that were just parked and have
+  //    no remaining visible managed windows (e.g. Quick Look in Finder)
+  if (pidsToCheck.size === 0) return;
+  let scrFrame: Rectangle | null = null;
+  try {
+    scrFrame = scr.flippedFrame();
+  } catch (e) {}
+  if (!scrFrame) return;
+
+  const targetPids = new Set<number>();
+  for (const pid of pidsToCheck) {
+    if (!visiblePids.has(pid)) targetPids.add(pid);
+  }
+  if (targetPids.size === 0) return;
+
+  const apps = App.all() || [];
+  const offscreen = parkPoint(scr);
+  for (const app of apps) {
+    let pid = 0;
+    try {
+      pid = app.processIdentifier();
+    } catch (e) {
+      continue;
+    }
+    if (!targetPids.has(pid)) continue;
+    let wins: Window[] = [];
+    try {
+      wins = app.windows() || [];
+    } catch (e) {
+      continue;
+    }
+    for (const w of wins) {
+      try {
+        if (w.isNormal() || w.isMinimized() || w.isFullScreen()) continue;
+        const f = w.frame();
+        if (!f || f.width < 100 || f.height < 60) continue;
+        // Skip panels already parked off-screen
+        const onScreen =
+          f.x + f.width > scrFrame.x + 10 &&
+          f.x < scrFrame.x + scrFrame.width - 10 &&
+          f.y + f.height > scrFrame.y + 10 &&
+          f.y < scrFrame.y + scrFrame.height - 10;
+        if (!onScreen) continue;
+        const panelHash = Number(w.hash()) || 0;
+        if (!panelHash) continue;
+        parkedAuxPanels.set(panelHash, {
+          win: w,
+          pid,
+          screenId,
+          rect: { x: f.x, y: f.y, width: f.width, height: f.height },
+        });
+        w.setTopLeft(offscreen);
+      } catch (e) {}
+    }
+  }
+}
+
 export function parkWindow(winHash: number, screen?: Screen): void {
   const h = Number(winHash);
   if (STATE.parked.has(h)) return;
@@ -219,7 +323,10 @@ export function parkWindow(winHash: number, screen?: Screen): void {
 
     if (CONFIG.HIDE_STRATEGY === 'minimize') {
       if (!win.isMinimized()) win.minimize();
-      if (!STATE.parked.has(h)) STATE.lastWorkspaceSwitchAt = nowMs();
+      if (!STATE.parked.has(h)) {
+        STATE.lastWorkspaceSwitchAt = nowMs();
+        if (meta.pid) newlyParkedPids.add(meta.pid);
+      }
       STATE.parked.add(h);
       meta.lastAppliedRect = null;
       return;
@@ -227,7 +334,10 @@ export function parkWindow(winHash: number, screen?: Screen): void {
     const scr = screen || win.screen() || Screen.main();
     if (!scr) return;
     win.setTopLeft(parkPoint(scr));
-    if (!STATE.parked.has(h)) STATE.lastWorkspaceSwitchAt = nowMs();
+    if (!STATE.parked.has(h)) {
+      STATE.lastWorkspaceSwitchAt = nowMs();
+      if (meta.pid) newlyParkedPids.add(meta.pid);
+    }
     STATE.parked.add(h);
     meta.lastAppliedRect = null;
   } catch (e) {}
@@ -998,6 +1108,7 @@ export function applyLayout(screen?: Screen, options?: ApplyLayoutOptions): void
   const svf = scr.flippedVisibleFrame();
 
   STATE.isApplyingLayout = true;
+  newlyParkedPids.clear();
   setEventGuard(220);
 
   let didRestackLayers = false;
@@ -1356,6 +1467,7 @@ export function applyLayout(screen?: Screen, options?: ApplyLayoutOptions): void
         scheduleFinalFocusAssert(null);
       }
     }
+    syncAuxiliaryPanelsForScreen(scr);
     dlog('layout', () => `layout< done restack=${didRestackLayers}`);
   } catch (e) {
     dlog('layout', () => `layout THREW ${e instanceof Error ? e.message : String(e)}`);
