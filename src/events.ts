@@ -29,6 +29,7 @@ import { findFrameById, getLeafFrames, normalizeFrameTabsAndScroll } from './tre
 import {
   IGNORED_BUNDLE_IDS,
   adoptNativeTabIntoExistingEntry,
+  appUsesNativeMacOSTabs,
   attachWindowToFrame,
   attachWindowToTargetContainer,
   clearAdoptExemption,
@@ -475,28 +476,30 @@ export function handleClosedWindow(win: Window | null | undefined): void {
   // NSWindowTabGroup is still open at the same frame, swap meta.win to that surviving tab
   // instead of removing the tile from the workspace!
   const closingMeta = STATE.windows[h];
-  if (closingMeta && closingMeta.pid) {
+  if (closingMeta && closingMeta.pid && !STATE.parked.has(h)) {
     try {
       const app = App.all().find((a) => a.processIdentifier() === closingMeta.pid);
-      const survivor = app ? app.mainWindow() : null;
-      if (survivor && !survivor.isEqual(win) && survivor.isVisible()) {
-        const survHash = findExistingRegisteredHash(survivor);
-        if (!survHash || survHash === h) {
-          const prevRect = closingMeta.lastAppliedRect;
-          const survRect = survivor.frame();
-          if (
-            !prevRect ||
-            !survRect ||
-            (Math.abs(prevRect.x - survRect.x) <= 12 &&
+      if (app && appUsesNativeMacOSTabs(app)) {
+        const survivor = app.mainWindow();
+        if (survivor && !survivor.isEqual(win) && survivor.isVisible()) {
+          const survHash = findExistingRegisteredHash(survivor);
+          if (!survHash || survHash === h) {
+            const prevRect = closingMeta.lastAppliedRect;
+            const survRect = survivor.frame();
+            if (
+              prevRect &&
+              survRect &&
+              Math.abs(prevRect.x - survRect.x) <= 12 &&
               Math.abs(prevRect.y - survRect.y) <= 12 &&
               Math.abs(prevRect.width - survRect.width) <= 12 &&
-              Math.abs(prevRect.height - survRect.height) <= 12)
-          ) {
-            dlog('close', () => `SURVIVOR-SWAP #${h} → ${fmtWin(survivor)} (prevApplied ${fmtRect(prevRect)})`);
-            adoptNativeTabIntoExistingEntry(h, survivor);
-            renderPersistentHUD();
-            renderFrameTabBars();
-            return;
+              Math.abs(prevRect.height - survRect.height) <= 12
+            ) {
+              dlog('close', () => `SURVIVOR-SWAP #${h} → ${fmtWin(survivor)} (prevApplied ${fmtRect(prevRect)})`);
+              adoptNativeTabIntoExistingEntry(h, survivor);
+              renderPersistentHUD();
+              renderFrameTabBars();
+              return;
+            }
           }
         }
       }
@@ -506,8 +509,16 @@ export function handleClosedWindow(win: Window | null | undefined): void {
   const loc = findWindowLocation(h);
   const closedTabIndex =
     loc && loc.type !== 'floating' && typeof loc.tabIndex === 'number' ? loc.tabIndex : -1;
-  STATE.lastWindowCloseAt = nowMs();
+  const closeNow = nowMs();
+  STATE.lastWindowCloseAt = closeNow;
   clearWindowUrgent(h, true);
+  // macOS often focuses a sibling (parked) window 15-50ms BEFORE delivering windowDidClose,
+  // triggering a false parked-block `activate` urgent flag before lastWindowCloseAt is stamped.
+  for (const [uh, entry] of Array.from(STATE.urgent.entries())) {
+    if (entry.reason === 'activate' && closeNow - entry.at <= 250) {
+      STATE.urgent.delete(uh);
+    }
+  }
   detachWindowEverywhere(h);
   clearAdoptExemption(h);
   try {

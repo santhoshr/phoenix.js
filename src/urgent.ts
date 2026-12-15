@@ -160,8 +160,14 @@ export function pollHiddenWindowTitles(): void {
     if (!meta || !meta.win) continue;
     if (!findWindowLocation(h)) continue;
 
+    let rawTitle = '';
     let curTitle = '';
     try {
+      rawTitle = (meta.win.title() || '').trim();
+      // During screen lock / display sleep / transient AX errors, win.title() returns ''
+      // and safeWindowTitle() falls back to app.name(). Ignore empty raw titles so lock/wake
+      // never flips every workspace's title to appName and back (marking all workspaces urgent).
+      if (!rawTitle) continue;
       curTitle = safeWindowTitle(meta.win);
     } catch (e) {
       continue;

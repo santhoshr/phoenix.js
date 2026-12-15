@@ -2333,7 +2333,7 @@
       sessionHeaderQueued = true;
       const mode = STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm";
       chunk = `
-===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-15 08:01"} =====
+===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-15 14:16"} =====
 ` + chunk;
     }
     const script = [
@@ -2544,8 +2544,11 @@
       const meta = STATE.windows[h];
       if (!meta || !meta.win) continue;
       if (!findWindowLocation(h)) continue;
+      let rawTitle = "";
       let curTitle = "";
       try {
+        rawTitle = (meta.win.title() || "").trim();
+        if (!rawTitle) continue;
         curTitle = safeWindowTitle(meta.win);
       } catch (e) {
         continue;
@@ -20367,21 +20370,23 @@ ${pct}${padLine}`;
     }
     if (!h) return;
     const closingMeta = STATE.windows[h];
-    if (closingMeta && closingMeta.pid) {
+    if (closingMeta && closingMeta.pid && !STATE.parked.has(h)) {
       try {
         const app = App.all().find((a) => a.processIdentifier() === closingMeta.pid);
-        const survivor = app ? app.mainWindow() : null;
-        if (survivor && !survivor.isEqual(win) && survivor.isVisible()) {
-          const survHash = findExistingRegisteredHash(survivor);
-          if (!survHash || survHash === h) {
-            const prevRect = closingMeta.lastAppliedRect;
-            const survRect = survivor.frame();
-            if (!prevRect || !survRect || Math.abs(prevRect.x - survRect.x) <= 12 && Math.abs(prevRect.y - survRect.y) <= 12 && Math.abs(prevRect.width - survRect.width) <= 12 && Math.abs(prevRect.height - survRect.height) <= 12) {
-              dlog("close", () => `SURVIVOR-SWAP #${h} → ${fmtWin(survivor)} (prevApplied ${fmtRect(prevRect)})`);
-              adoptNativeTabIntoExistingEntry(h, survivor);
-              renderPersistentHUD();
-              renderFrameTabBars();
-              return;
+        if (app && appUsesNativeMacOSTabs(app)) {
+          const survivor = app.mainWindow();
+          if (survivor && !survivor.isEqual(win) && survivor.isVisible()) {
+            const survHash = findExistingRegisteredHash(survivor);
+            if (!survHash || survHash === h) {
+              const prevRect = closingMeta.lastAppliedRect;
+              const survRect = survivor.frame();
+              if (prevRect && survRect && Math.abs(prevRect.x - survRect.x) <= 12 && Math.abs(prevRect.y - survRect.y) <= 12 && Math.abs(prevRect.width - survRect.width) <= 12 && Math.abs(prevRect.height - survRect.height) <= 12) {
+                dlog("close", () => `SURVIVOR-SWAP #${h} → ${fmtWin(survivor)} (prevApplied ${fmtRect(prevRect)})`);
+                adoptNativeTabIntoExistingEntry(h, survivor);
+                renderPersistentHUD();
+                renderFrameTabBars();
+                return;
+              }
             }
           }
         }
@@ -20390,8 +20395,14 @@ ${pct}${padLine}`;
     }
     const loc = findWindowLocation(h);
     const closedTabIndex = loc && loc.type !== "floating" && typeof loc.tabIndex === "number" ? loc.tabIndex : -1;
-    STATE.lastWindowCloseAt = nowMs();
+    const closeNow = nowMs();
+    STATE.lastWindowCloseAt = closeNow;
     clearWindowUrgent(h, true);
+    for (const [uh, entry] of Array.from(STATE.urgent.entries())) {
+      if (entry.reason === "activate" && closeNow - entry.at <= 250) {
+        STATE.urgent.delete(uh);
+      }
+    }
     detachWindowEverywhere(h);
     clearAdoptExemption(h);
     try {
@@ -21393,7 +21404,7 @@ ${pct}${padLine}`;
     const tSyncMs = Date.now() - tSync0;
     const tPostSyncScheduled = Date.now();
     STATE.startupDebugLog = [
-      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-15 08:01"}`,
+      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-15 14:16"}`,
       `scriptLoad=${tScriptMs}ms (registerEvents=${tEvMs}ms, registerKeys=${tKeyMs}ms)`,
       `firstTimerDelay=${tFirstTimerDelayMs}ms (expected ~50ms) | syncExistingWindows=${tSyncMs}ms`,
       syncReport
