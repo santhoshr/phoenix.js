@@ -326,6 +326,7 @@ export function parkWindow(winHash: number, screen?: Screen): void {
       if (!STATE.parked.has(h)) {
         STATE.lastWorkspaceSwitchAt = nowMs();
         if (meta.pid) newlyParkedPids.add(meta.pid);
+        dlog('layout', () => `PARK(min) #${h} ${meta.appName || '?'}:${meta.title || '?'}`);
       }
       STATE.parked.add(h);
       meta.lastAppliedRect = null;
@@ -337,6 +338,7 @@ export function parkWindow(winHash: number, screen?: Screen): void {
     if (!STATE.parked.has(h)) {
       STATE.lastWorkspaceSwitchAt = nowMs();
       if (meta.pid) newlyParkedPids.add(meta.pid);
+      dlog('layout', () => `PARK #${h} ${meta.appName || '?'}:${meta.title || '?'}`);
     }
     STATE.parked.add(h);
     meta.lastAppliedRect = null;
@@ -356,6 +358,7 @@ export function unparkWindow(winHash: number): boolean {
     }
   }
   STATE.parked.delete(h);
+  dlog('layout', () => `UNPARK #${h} ${meta ? `${meta.appName || '?'}:${meta.title || '?'}` : '?'}`);
   return true;
 }
 
@@ -556,6 +559,7 @@ function applyWindowFrameIfNeeded(
   try {
     meta.win.setFrame(targetRect);
     meta.lastAppliedRect = { ...targetRect };
+    dlog('layout', () => `SETFRAME ${fmtWin(meta.win)} → ${fmtRect(targetRect)}`);
     return true;
   } catch (e) {
     dlog('route', () => `STALE-HANDLE setFrame failed ${fmtWin(meta.win)} → ${fmtRect(targetRect)}`);
@@ -1099,11 +1103,14 @@ export function applyLayout(screen?: Screen, options?: ApplyLayoutOptions): void
   const ss = getScreenState(scr);
   if (!ss) return;
   dlog('layout', () => {
-    let sid = '?';
-    try {
-      sid = scr.identifier();
-    } catch (e) {}
-    return `layout> ${sid} force=${Boolean(opts.forceResize)} raise=${Boolean(opts.raiseActive || opts.raiseAll)} focus=${Boolean(opts.focusActive)}`;
+    const ws = ss.workspaces[ss.activeWsIndex];
+    const af = ws ? findFrameById(ws.root, ws.activeFrameId) : null;
+    const afDesc = af ? `${af.id}[${af.layout || 'vertical'}](${af.tabs.length}t)` : 'none';
+    const vms = ss.virtualMonitors
+      .filter((v) => isVirtualMonitorActiveForCurrentWs(v, ss))
+      .map((v) => `${v.name}:ws${v.wsIndex}`)
+      .join(',');
+    return `layout> ws${ss.activeWsIndex}/${afDesc}${vms ? ` vms=[${vms}]` : ''}${ss.scratchpad.visible ? ' sp=vis' : ''} force=${Boolean(opts.forceResize)} raise=${Boolean(opts.raiseActive || opts.raiseAll)} focus=${Boolean(opts.focusActive)}`;
   });
   const svf = scr.flippedVisibleFrame();
 

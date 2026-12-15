@@ -189,7 +189,9 @@ export function findNativeTabGroupOwnerHash(win: Window | null | undefined): num
           return h;
         }
         // Also catch tab-group switches where the old tab handle disappeared from visibleAppWins
-        if (
+        // (including newly created Safari/Ghostty tabs whose initial AX origin is 0,0 while
+        // width/height already match the tab group pixel-for-pixel).
+        const oldHiddenFromVisible =
           visibleAppWins &&
           !visibleAppWins.some((vw) => {
             try {
@@ -197,11 +199,21 @@ export function findNativeTabGroupOwnerHash(win: Window | null | undefined): num
             } catch (e) {
               return false;
             }
-          }) &&
-          ((oldLive && rectAlmostEqual(oldLive, newRect, 14)) ||
-            (oldApplied && rectAlmostEqual(oldApplied, newRect, 14)))
-        ) {
-          return h;
+          });
+        if (oldHiddenFromVisible) {
+          const sameSize = (ref: Rectangle | null | undefined): boolean =>
+            Boolean(
+              ref &&
+                Math.abs(ref.width - newRect.width) <= 14 &&
+                Math.abs(ref.height - newRect.height) <= 14
+            );
+          if (
+            (oldLive && rectAlmostEqual(oldLive, newRect, 14)) ||
+            (oldApplied && rectAlmostEqual(oldApplied, newRect, 14)) ||
+            (newRect.x === 0 && newRect.y === 0 && (sameSize(oldLive) || sameSize(oldApplied)))
+          ) {
+            return h;
+          }
         }
       } catch (e) {}
     }
@@ -443,6 +455,10 @@ export function registerWindow(win: Window | null | undefined): number | null {
     const h = existingHash || Number(win.hash());
     if (!h || h === 0) return null;
     const app = win.app();
+    const bid = app ? app.bundleIdentifier() : null;
+    if (bid && IGNORED_BUNDLE_IDS.has(bid)) return null;
+    const appName = app ? app.name() : '';
+    if (appName && appName.trim().toLowerCase() === 'phoenix-hlwm-bg') return null;
     const rawTitle = (win.title() || '').trim();
     if (!STATE.windows[h]) {
       const safeT = safeWindowTitle(win);
@@ -652,6 +668,21 @@ function detachHashFromFloatingFrames(
 
 export function detachWindowEverywhere(winHash: number, preserveFrameId?: string): void {
   const h = Number(winHash);
+  const prevLoc = findWindowLocation(h);
+  if (prevLoc) {
+    dlog('route', () => {
+      const m = STATE.windows[h];
+      const where =
+        prevLoc.type === 'floating'
+          ? 'float'
+          : prevLoc.type === 'scratchpad'
+          ? `sp/${prevLoc.frame.id}`
+          : prevLoc.type === 'floating_frame'
+          ? `${prevLoc.isScratchpad ? 'sp' : `ws${prevLoc.workspace?.index ?? '?'}`}/FF/${prevLoc.frame.id}`
+          : `ws${prevLoc.workspace?.index ?? '?'}/${prevLoc.frame.id}`;
+      return `DETACH-EVERYWHERE #${h} from=${where} ${m ? `${m.appName || '?'}:${(m.title || '?').slice(0, 24)}` : '?'}`;
+    });
+  }
   // Remove ALL occurrences across every workspace and scratchpad frame so duplicates never linger
   for (const screenId of Object.keys(STATE.screens)) {
     const ss = STATE.screens[screenId];

@@ -1435,14 +1435,20 @@
           if (sameLive || sameApplied) {
             return h;
           }
-          if (visibleAppWins && !visibleAppWins.some((vw) => {
+          const oldHiddenFromVisible = visibleAppWins && !visibleAppWins.some((vw) => {
             try {
               return vw.isEqual(meta.win);
             } catch (e) {
               return false;
             }
-          }) && (oldLive && rectAlmostEqual(oldLive, newRect, 14) || oldApplied && rectAlmostEqual(oldApplied, newRect, 14))) {
-            return h;
+          });
+          if (oldHiddenFromVisible) {
+            const sameSize = (ref) => Boolean(
+              ref && Math.abs(ref.width - newRect.width) <= 14 && Math.abs(ref.height - newRect.height) <= 14
+            );
+            if (oldLive && rectAlmostEqual(oldLive, newRect, 14) || oldApplied && rectAlmostEqual(oldApplied, newRect, 14) || newRect.x === 0 && newRect.y === 0 && (sameSize(oldLive) || sameSize(oldApplied))) {
+              return h;
+            }
           }
         } catch (e) {
         }
@@ -1666,6 +1672,10 @@
       const h = existingHash || Number(win.hash());
       if (!h || h === 0) return null;
       const app = win.app();
+      const bid = app ? app.bundleIdentifier() : null;
+      if (bid && IGNORED_BUNDLE_IDS.has(bid)) return null;
+      const appName = app ? app.name() : "";
+      if (appName && appName.trim().toLowerCase() === "phoenix-hlwm-bg") return null;
       const rawTitle = (win.title() || "").trim();
       if (!STATE.windows[h]) {
         const safeT = safeWindowTitle(win);
@@ -1846,6 +1856,14 @@
   }
   function detachWindowEverywhere(winHash, preserveFrameId) {
     const h = Number(winHash);
+    const prevLoc = findWindowLocation(h);
+    if (prevLoc) {
+      dlog("route", () => {
+        const m = STATE.windows[h];
+        const where = prevLoc.type === "floating" ? "float" : prevLoc.type === "scratchpad" ? `sp/${prevLoc.frame.id}` : prevLoc.type === "floating_frame" ? `${prevLoc.isScratchpad ? "sp" : `ws${prevLoc.workspace?.index ?? "?"}`}/FF/${prevLoc.frame.id}` : `ws${prevLoc.workspace?.index ?? "?"}/${prevLoc.frame.id}`;
+        return `DETACH-EVERYWHERE #${h} from=${where} ${m ? `${m.appName || "?"}:${(m.title || "?").slice(0, 24)}` : "?"}`;
+      });
+    }
     for (const screenId of Object.keys(STATE.screens)) {
       const ss = STATE.screens[screenId];
       for (const frame of getLeafFrames(ss.scratchpad.root)) {
@@ -2315,7 +2333,7 @@
       sessionHeaderQueued = true;
       const mode = STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm";
       chunk = `
-===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-14 15:10"} =====
+===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-15 08:01"} =====
 ` + chunk;
     }
     const script = [
@@ -2525,6 +2543,7 @@
       const h = Number(key);
       const meta = STATE.windows[h];
       if (!meta || !meta.win) continue;
+      if (!findWindowLocation(h)) continue;
       let curTitle = "";
       try {
         curTitle = safeWindowTitle(meta.win);
@@ -11087,6 +11106,7 @@
         if (!STATE.parked.has(h)) {
           STATE.lastWorkspaceSwitchAt = nowMs();
           if (meta.pid) newlyParkedPids.add(meta.pid);
+          dlog("layout", () => `PARK(min) #${h} ${meta.appName || "?"}:${meta.title || "?"}`);
         }
         STATE.parked.add(h);
         meta.lastAppliedRect = null;
@@ -11098,6 +11118,7 @@
       if (!STATE.parked.has(h)) {
         STATE.lastWorkspaceSwitchAt = nowMs();
         if (meta.pid) newlyParkedPids.add(meta.pid);
+        dlog("layout", () => `PARK #${h} ${meta.appName || "?"}:${meta.title || "?"}`);
       }
       STATE.parked.add(h);
       meta.lastAppliedRect = null;
@@ -11118,6 +11139,7 @@
       }
     }
     STATE.parked.delete(h);
+    dlog("layout", () => `UNPARK #${h} ${meta ? `${meta.appName || "?"}:${meta.title || "?"}` : "?"}`);
     return true;
   }
   function getWindowTargetRect(winHash, frameRect) {
@@ -11259,6 +11281,7 @@
     try {
       meta.win.setFrame(targetRect);
       meta.lastAppliedRect = { ...targetRect };
+      dlog("layout", () => `SETFRAME ${fmtWin(meta.win)} → ${fmtRect(targetRect)}`);
       return true;
     } catch (e) {
       dlog("route", () => `STALE-HANDLE setFrame failed ${fmtWin(meta.win)} → ${fmtRect(targetRect)}`);
@@ -11691,12 +11714,11 @@
     const ss = getScreenState(scr);
     if (!ss) return;
     dlog("layout", () => {
-      let sid = "?";
-      try {
-        sid = scr.identifier();
-      } catch (e) {
-      }
-      return `layout> ${sid} force=${Boolean(opts.forceResize)} raise=${Boolean(opts.raiseActive || opts.raiseAll)} focus=${Boolean(opts.focusActive)}`;
+      const ws = ss.workspaces[ss.activeWsIndex];
+      const af = ws ? findFrameById(ws.root, ws.activeFrameId) : null;
+      const afDesc = af ? `${af.id}[${af.layout || "vertical"}](${af.tabs.length}t)` : "none";
+      const vms = ss.virtualMonitors.filter((v) => isVirtualMonitorActiveForCurrentWs(v, ss)).map((v) => `${v.name}:ws${v.wsIndex}`).join(",");
+      return `layout> ws${ss.activeWsIndex}/${afDesc}${vms ? ` vms=[${vms}]` : ""}${ss.scratchpad.visible ? " sp=vis" : ""} force=${Boolean(opts.forceResize)} raise=${Boolean(opts.raiseActive || opts.raiseAll)} focus=${Boolean(opts.focusActive)}`;
     });
     const svf = scr.flippedVisibleFrame();
     STATE.isApplyingLayout = true;
@@ -20237,7 +20259,10 @@ ${pct}${padLine}`;
       targetTiledFrame: targetFrame
     });
     if (attached) {
-      dlog("route", () => `ATTACHED #${h} → ${fmtCtx(ctx)}/${attached.id} tab${attached.activeTab} ${fmtWin(win)}`);
+      dlog(
+        "route",
+        () => `ATTACHED #${h} → ${fmtCtx(ctx)}/${attached.id}[${attached.layout || "vertical"}] tab${attached.activeTab}/${attached.tabs.length} ${fmtWin(win)}`
+      );
       STATE.armedEmptyFrame = null;
       applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
       return true;
@@ -20621,6 +20646,16 @@ ${pct}${padLine}`;
     });
     Event.on("appDidLaunch", (app) => {
       if (STATE.wmPaused) return;
+      dlog("route", () => {
+        let nm = "?";
+        let pid = 0;
+        try {
+          nm = app.name() || "?";
+          pid = app.processIdentifier() || 0;
+        } catch (e) {
+        }
+        return `appDidLaunch ${nm}(pid=${pid})`;
+      });
       pollAppForNewWindow(app);
     });
     Event.on("appDidActivate", (app) => {
@@ -21129,9 +21164,10 @@ ${pct}${padLine}`;
       }
       if (!rawHash) continue;
       if ((sweepSkipUntil.get(rawHash) || 0) > now) continue;
+      if (STATE.parked.has(rawHash)) continue;
       if (STATE.windows[rawHash] && findWindowLocation(rawHash)) continue;
       const existingReg = findExistingRegisteredHash(w);
-      if (existingReg !== null && findWindowLocation(existingReg)) continue;
+      if (existingReg !== null && (STATE.parked.has(existingReg) || findWindowLocation(existingReg))) continue;
       let vis = false;
       try {
         vis = w.isVisible();
@@ -21139,6 +21175,19 @@ ${pct}${padLine}`;
         continue;
       }
       if (!vis) continue;
+      try {
+        const wf = w.frame();
+        const wScr = w.screen() || currentScreen();
+        const sf = wScr ? wScr.flippedFrame() : null;
+        if (wf && sf) {
+          const onScreen = wf.x + wf.width > sf.x + 20 && wf.x < sf.x + sf.width - 20 && wf.y + wf.height > sf.y + 20 && wf.y < sf.y + sf.height - 20;
+          if (!onScreen) {
+            dlog("route", () => `sweep-skip offscreen ${fmtWin(w)}`);
+            continue;
+          }
+        }
+      } catch (e) {
+      }
       const ok = routeWindowToActiveSplit(w, { allowUntitled: true, allowMoveExisting: false, src: "sweep" });
       if (!ok) {
         if (sweepSkipUntil.size > 300) sweepSkipUntil.clear();
@@ -21344,7 +21393,7 @@ ${pct}${padLine}`;
     const tSyncMs = Date.now() - tSync0;
     const tPostSyncScheduled = Date.now();
     STATE.startupDebugLog = [
-      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-14 15:10"}`,
+      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-15 08:01"}`,
       `scriptLoad=${tScriptMs}ms (registerEvents=${tEvMs}ms, registerKeys=${tKeyMs}ms)`,
       `firstTimerDelay=${tFirstTimerDelayMs}ms (expected ~50ms) | syncExistingWindows=${tSyncMs}ms`,
       syncReport

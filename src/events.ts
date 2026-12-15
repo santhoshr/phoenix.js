@@ -354,7 +354,11 @@ export function routeWindowToActiveSplit(win: Window | null | undefined, options
     targetTiledFrame: targetFrame,
   });
   if (attached) {
-    dlog('route', () => `ATTACHED #${h} → ${fmtCtx(ctx)}/${attached.id} tab${attached.activeTab} ${fmtWin(win)}`);
+    dlog(
+      'route',
+      () =>
+        `ATTACHED #${h} → ${fmtCtx(ctx)}/${attached.id}[${attached.layout || 'vertical'}] tab${attached.activeTab}/${attached.tabs.length} ${fmtWin(win)}`
+    );
     STATE.armedEmptyFrame = null;
     applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
     return true;
@@ -810,6 +814,15 @@ export function registerEvents(): void {
 
   Event.on('appDidLaunch', (app: App) => {
     if (STATE.wmPaused) return;
+    dlog('route', () => {
+      let nm = '?';
+      let pid = 0;
+      try {
+        nm = app.name() || '?';
+        pid = app.processIdentifier() || 0;
+      } catch (e) {}
+      return `appDidLaunch ${nm}(pid=${pid})`;
+    });
     pollAppForNewWindow(app);
   });
 
@@ -1412,11 +1425,12 @@ function sweepFrontmostAppForOrphans(): void {
     }
     if (!rawHash) continue;
     if ((sweepSkipUntil.get(rawHash) || 0) > now) continue;
+    if (STATE.parked.has(rawHash)) continue;
     if (STATE.windows[rawHash] && findWindowLocation(rawHash)) continue;
     // Adopted native macOS tabs keep their owning hash in STATE.windows while
     // swapping meta.win to the active tab handle; check by handle identity too.
     const existingReg = findExistingRegisteredHash(w);
-    if (existingReg !== null && findWindowLocation(existingReg)) continue;
+    if (existingReg !== null && (STATE.parked.has(existingReg) || findWindowLocation(existingReg))) continue;
     // Visible only: background native tabs are hidden by definition, and
     // sweeping them would re-adopt (stealing the entry handle) every tick.
     let vis = false;
@@ -1426,6 +1440,23 @@ function sweepFrontmostAppForOrphans(): void {
       continue;
     }
     if (!vis) continue;
+    // Never sweep a window parked off-screen (e.g. at parkPoint(scr) from another workspace).
+    try {
+      const wf = w.frame();
+      const wScr = w.screen() || currentScreen();
+      const sf = wScr ? wScr.flippedFrame() : null;
+      if (wf && sf) {
+        const onScreen =
+          wf.x + wf.width > sf.x + 20 &&
+          wf.x < sf.x + sf.width - 20 &&
+          wf.y + wf.height > sf.y + 20 &&
+          wf.y < sf.y + sf.height - 20;
+        if (!onScreen) {
+          dlog('route', () => `sweep-skip offscreen ${fmtWin(w)}`);
+          continue;
+        }
+      }
+    } catch (e) {}
     const ok = routeWindowToActiveSplit(w, { allowUntitled: true, allowMoveExisting: false, src: 'sweep' });
     if (!ok) {
       if (sweepSkipUntil.size > 300) sweepSkipUntil.clear();

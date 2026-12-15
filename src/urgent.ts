@@ -158,6 +158,7 @@ export function pollHiddenWindowTitles(): void {
     const h = Number(key);
     const meta = STATE.windows[h];
     if (!meta || !meta.win) continue;
+    if (!findWindowLocation(h)) continue;
 
     let curTitle = '';
     try {
