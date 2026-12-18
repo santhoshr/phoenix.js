@@ -200,6 +200,8 @@ export function openInputPrompt(
 
   let currentValue = '';
   let settled = false;
+  let programmaticUpdate = false;
+  const userEditListeners: Array<(value: string) => void> = [];
   const finish = (shouldCommit: boolean, value: string, action?: string) => {
     if (settled) return;
     settled = true;
@@ -223,8 +225,21 @@ export function openInputPrompt(
     }
   };
 
+  const setInputText = (next: string) => {
+    programmaticUpdate = true;
+    currentValue = next;
+    try {
+      m.text = next;
+    } catch (e) {}
+    programmaticUpdate = false;
+    updateSubPanel(currentValue);
+  };
+
   m.textDidChange = (value: string) => {
     currentValue = String(value || '');
+    if (!programmaticUpdate) {
+      for (const cb of userEditListeners) cb(currentValue);
+    }
     updateSubPanel(currentValue);
   };
   m.textDidCommit = (value: string, action?: string) => {
@@ -242,6 +257,14 @@ export function openInputPrompt(
     bindPromptTemp('tab', [], () => finish(true, currentValue, 'tab'));
     bindPromptTemp('return', [], () => finish(true, currentValue, 'return'));
     bindPromptTemp('keypadEnter', [], () => finish(true, currentValue, 'return'));
+  }
+  if (opts.onSetup) {
+    opts.onSetup({
+      getText: () => currentValue,
+      setText: setInputText,
+      bindKey: bindPromptTemp,
+      onUserEdit: (cb) => userEditListeners.push(cb),
+    });
   }
 
   m.origin = {
@@ -1836,14 +1859,170 @@ export function queryVirtualMonitor(): void {
   );
 }
 
+function recordShellHistory(rawCmd: string): void {
+  const cmd = rawCmd.trim();
+  if (!cmd) return;
+  const idx = STATE.shellHistory.indexOf(cmd);
+  if (idx >= 0) STATE.shellHistory.splice(idx, 1);
+  STATE.shellHistory.unshift(cmd);
+  if (STATE.shellHistory.length > 80) {
+    STATE.shellHistory.length = 80;
+  }
+  saveUserPrefs();
+}
+
+function matchShellHistory(query: string): { all: string[]; prefix: string[] } {
+  if (!query) {
+    const all = STATE.shellHistory.slice();
+    return { all, prefix: all };
+  }
+  const qLow = query.toLowerCase();
+  const prefix: string[] = [];
+  const substr: string[] = [];
+  for (const entry of STATE.shellHistory) {
+    const eLow = entry.toLowerCase();
+    if (eLow.startsWith(qLow)) {
+      prefix.push(entry);
+    } else if (eLow.includes(qLow)) {
+      substr.push(entry);
+    }
+  }
+  return { all: prefix.concat(substr), prefix };
+}
+
 export function queryShellCommand(): void {
-  openInputPrompt(shellPromptTitle(), (cmd) => {
-    runShell(cmd, (task) => {
-      if (task.output) {
-        notifyToast(task.output.trim().slice(0, 200), 2.5);
-      }
-    });
-  });
+  let historyIndex = -1;
+  let historyDraft = '';
+  let historyMatches: string[] = [];
+  let tabMatches: string[] = [];
+  let tabIndex = -1;
+
+  const renderShellHistoryPanel = (query: string): string => {
+    if (STATE.shellHistory.length === 0) return '';
+    const isHistoryWalk = historyIndex >= 0 && historyMatches.length > 0;
+    const isTabCycle = tabIndex >= 0 && tabMatches.length > 0;
+    const items = isHistoryWalk
+      ? historyMatches
+      : isTabCycle
+      ? tabMatches
+      : matchShellHistory(query).all;
+    const activeIdx = isHistoryWalk ? historyIndex : isTabCycle ? tabIndex : 0;
+
+    const lines: string[] = [];
+    if (isHistoryWalk) {
+      const label = historyDraft ? ` matching "${historyDraft}"` : '';
+      lines.push(`History (${historyIndex + 1}/${items.length})${label}:`);
+    } else if (isTabCycle) {
+      lines.push(`Completions (${tabIndex + 1}/${items.length}):`);
+    } else if (query) {
+      lines.push(
+        items.length > 0
+          ? `Matching history (${items.length}):`
+          : `No history match for "${query}"`
+      );
+    } else {
+      lines.push(`Recent shell commands (${STATE.shellHistory.length}):`);
+    }
+
+    const maxVisible = 8;
+    const start =
+      items.length > maxVisible
+        ? Math.max(0, Math.min(activeIdx - Math.floor(maxVisible / 2), items.length - maxVisible))
+        : 0;
+    const end = Math.min(items.length, start + maxVisible);
+    for (let i = start; i < end; i++) {
+      const marker = i === activeIdx && (isHistoryWalk || isTabCycle || Boolean(query)) ? '> ' : '  ';
+      const entry = items[i].length > 88 ? `${items[i].slice(0, 85)}...` : items[i];
+      lines.push(`${marker}${entry}`);
+    }
+    lines.push('--- Tab: complete  |  Up/Down: history  |  Enter: run  |  Esc: close ---');
+    return lines.join('\n');
+  };
+
+  openInputPrompt(
+    shellPromptTitle(),
+    (cmd) => {
+      recordShellHistory(cmd);
+      runShell(cmd, (task) => {
+        if (task.output) {
+          notifyToast(task.output.trim().slice(0, 200), 2.5);
+        }
+      });
+    },
+    {
+      kind: 'shell',
+      renderSubPanel: renderShellHistoryPanel,
+      onSetup: (api) => {
+        api.onUserEdit(() => {
+          historyIndex = -1;
+          historyDraft = '';
+          historyMatches = [];
+          tabMatches = [];
+          tabIndex = -1;
+        });
+
+        const stepHistory = (delta: 1 | -1) => {
+          tabMatches = [];
+          tabIndex = -1;
+          if (historyIndex === -1) {
+            if (delta < 0) return;
+            historyDraft = api.getText();
+            historyMatches = matchShellHistory(historyDraft).all;
+            if (historyMatches.length === 0) return;
+            historyIndex = 0;
+            api.setText(historyMatches[0]);
+            return;
+          }
+          const next = historyIndex + delta;
+          if (next < 0) {
+            historyIndex = -1;
+            historyMatches = [];
+            api.setText(historyDraft);
+            return;
+          }
+          historyIndex = Math.min(next, historyMatches.length - 1);
+          api.setText(historyMatches[historyIndex]);
+        };
+
+        const completeFromHistory = (dir: 1 | -1) => {
+          historyIndex = -1;
+          historyDraft = '';
+          historyMatches = [];
+          if (tabMatches.length > 0 && tabIndex >= 0) {
+            tabIndex = (tabIndex + dir + tabMatches.length) % tabMatches.length;
+            api.setText(tabMatches[tabIndex]);
+            return;
+          }
+          const cur = api.getText();
+          const { all, prefix } = matchShellHistory(cur);
+          if (all.length === 0) return;
+          if (all.length === 1) {
+            tabMatches = all;
+            tabIndex = 0;
+            api.setText(all[0]);
+            return;
+          }
+          if (dir > 0 && cur.length > 0 && prefix.length > 1) {
+            const lcp = longestCommonPrefix(prefix);
+            if (lcp.length > cur.length && lcp.toLowerCase().startsWith(cur.toLowerCase())) {
+              api.setText(lcp);
+              return;
+            }
+          }
+          tabMatches = all;
+          tabIndex = dir > 0 ? 0 : all.length - 1;
+          api.setText(tabMatches[tabIndex]);
+        };
+
+        api.bindKey('up', [], () => stepHistory(1));
+        api.bindKey('down', [], () => stepHistory(-1));
+        api.bindKey('p', ['ctrl'], () => stepHistory(1));
+        api.bindKey('n', ['ctrl'], () => stepHistory(-1));
+        api.bindKey('tab', [], () => completeFromHistory(1));
+        api.bindKey('tab', ['shift'], () => completeFromHistory(-1));
+      },
+    }
+  );
 }
 
 export function launchTerminal(): void {

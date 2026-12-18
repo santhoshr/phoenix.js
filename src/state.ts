@@ -121,6 +121,7 @@ export const STATE: WMState = {
   pendingSpawnOnTag: null,
   keyOverrides: [],
   commandHistory: [],
+  shellHistory: [],
   lastActionLabel: '',
   lastNavLabel: '',
   startupDebugLog: '',

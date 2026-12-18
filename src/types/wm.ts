@@ -344,12 +344,20 @@ export interface RouteWindowOptions {
   src?: string;
 }
 
+export interface InputPromptSetupApi {
+  getText: () => string;
+  setText: (next: string) => void;
+  bindKey: (key: string, mods: ModifierKey[], fn: () => void) => void;
+  onUserEdit: (cb: (value: string) => void) => void;
+}
+
 export interface InputPromptOptions {
   allowEmptyCommit?: boolean;
   kind?: string;
   renderSubPanel?: (query: string) => string;
   doubleTapKeys?: Array<{ key: string; mods: ModifierKey[] }>;
   onDoubleTap?: () => void;
+  onSetup?: (api: InputPromptSetupApi) => void;
 }
 
 export interface CycleTargetWorkspace {
@@ -552,6 +560,7 @@ export interface WMState {
   pendingSpawnOnTag: { wsIndex: number; isScratchpad?: boolean; expiresAt: number } | null;
   keyOverrides: KeyOverrideEntry[];
   commandHistory: string[];
+  shellHistory: string[];
   lastActionLabel: string;
   lastNavLabel: string;
   startupDebugLog: string;
