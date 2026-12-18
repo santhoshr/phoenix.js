@@ -2333,7 +2333,7 @@
       sessionHeaderQueued = true;
       const mode = STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm";
       chunk = `
-===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-15 14:16"} =====
+===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-18 11:08"} =====
 ` + chunk;
     }
     const script = [
@@ -6280,8 +6280,64 @@
     }
     return null;
   }
+  function isLiveFocusedWindowEligible(fw) {
+    if (!fw) return false;
+    try {
+      if (!fw.isVisible() || fw.isMinimized()) return false;
+      const app = fw.app();
+      if (!app || app.isHidden() || app.isTerminated()) return false;
+      const bid = app.bundleIdentifier();
+      if (bid && IGNORED_BUNDLE_IDS.has(bid)) return false;
+      const appName = app.name();
+      if (appName && appName.trim().toLowerCase() === "phoenix-hlwm-bg") return false;
+      if (fw.isFullScreen()) return true;
+      const fh = findExistingRegisteredHash(fw);
+      if (fh !== null) {
+        if (STATE.parked.has(fh)) return false;
+        const loc = findWindowLocation(fh);
+        if (loc) {
+          if (loc.type === "workspace") {
+            return getVisibleWorkspaceIndices(loc.screenState).has(loc.workspace.index);
+          }
+          if (loc.type === "scratchpad") {
+            return Boolean(loc.screenState.scratchpad.visible);
+          }
+          if (loc.type === "floating_frame") {
+            if (loc.isScratchpad) return Boolean(loc.screenState.scratchpad.visible);
+            return Boolean(
+              loc.workspace && getVisibleWorkspaceIndices(loc.screenState).has(loc.workspace.index)
+            );
+          }
+          return true;
+        }
+        if (STATE.floating.has(fh)) return true;
+      }
+      return Boolean(fw.isNormal());
+    } catch (e) {
+      return false;
+    }
+  }
   function getActiveContextWindow() {
     const ctx = getActiveTreeContext();
+    const isArmedEmpty = Boolean(
+      STATE.armedEmptyFrame && STATE.armedEmptyFrame.frameId === ctx.activeFrameId
+    );
+    const guarded = isEventGuarded();
+    if (!isArmedEmpty && !guarded) {
+      try {
+        const fw = Window.focused();
+        if (fw && isLiveFocusedWindowEligible(fw)) {
+          return fw;
+        }
+      } catch (e) {
+      }
+    }
+    if (!isArmedEmpty && guarded) {
+      const historyTop = STATE.focusHistory.length > 0 ? STATE.focusHistory[0] : null;
+      if (historyTop && STATE.floating.has(historyTop) && !STATE.parked.has(historyTop) && STATE.windows[historyTop]?.win) {
+        return STATE.windows[historyTop].win;
+      }
+    }
     const ff = findFocusedFloatingFrameInContext(ctx);
     if (ff && ff.tabs.length > 0) {
       normalizeFrameTabsAndScroll(ff);
@@ -6290,14 +6346,11 @@
         return STATE.windows[h].win;
       }
     }
-    const isArmedEmpty = Boolean(
-      STATE.armedEmptyFrame && STATE.armedEmptyFrame.frameId === ctx.activeFrameId
-    );
     if (!isArmedEmpty) {
       try {
         const fw = Window.focused();
         if (fw) {
-          const fh = registerWindow(fw);
+          const fh = findExistingRegisteredHash(fw) ?? registerWindow(fw);
           if (fh && STATE.floating.has(fh) && !STATE.parked.has(fh)) {
             return fw;
           }
@@ -6313,7 +6366,14 @@
         return STATE.windows[h].win;
       }
     }
-    return Window.focused();
+    try {
+      const fw = Window.focused();
+      if (fw && isLiveFocusedWindowEligible(fw)) {
+        return fw;
+      }
+    } catch (e) {
+    }
+    return void 0;
   }
   function getContextFloatingHashes(ctx) {
     const out = [];
@@ -8969,7 +9029,7 @@
     if (v === "off" || v === "false" || v === "0" || v === "no") return false;
     return null;
   }
-  function matchFieldValue(actual, pattern) {
+  function matchFieldValue(actual, pattern, fuzzy = false) {
     const a = (actual || "").trim();
     const p = pattern.trim();
     if (!p) return true;
@@ -8984,14 +9044,17 @@
         }
       }
     }
-    return a.toLowerCase().includes(p.toLowerCase());
+    if (fuzzy) {
+      return a.toLowerCase().includes(p.toLowerCase());
+    }
+    return a.toLowerCase() === p.toLowerCase();
   }
   function doesRuleMatchInfo(rule, info) {
     const m = rule.match;
     if (!hasAnyMatchField(m)) return false;
-    if (m.class && !matchFieldValue(info.appName, m.class)) return false;
-    if (m.bundleId && !matchFieldValue(info.bundleId || "", m.bundleId)) return false;
-    if (m.title && !matchFieldValue(info.title, m.title)) return false;
+    if (m.class && !matchFieldValue(info.appName, m.class, false)) return false;
+    if (m.bundleId && !matchFieldValue(info.bundleId || "", m.bundleId, false)) return false;
+    if (m.title && !matchFieldValue(info.title, m.title, true)) return false;
     return true;
   }
   function findMatchingRulesForInfo(info) {
@@ -9505,9 +9568,9 @@
       });
       if (!exactFound) {
         STATE.windowRules.forEach((r, idx) => {
-          const classOk = !match.class || r.match.class && matchFieldValue(r.match.class, match.class);
-          const bundleOk = !match.bundleId || r.match.bundleId && matchFieldValue(r.match.bundleId, match.bundleId);
-          const titleOk = !match.title || r.match.title && matchFieldValue(r.match.title, match.title);
+          const classOk = !match.class || r.match.class && matchFieldValue(r.match.class, match.class, false);
+          const bundleOk = !match.bundleId || r.match.bundleId && matchFieldValue(r.match.bundleId, match.bundleId, false);
+          const titleOk = !match.title || r.match.title && matchFieldValue(r.match.title, match.title, true);
           if (classOk && bundleOk && titleOk) {
             out.add(idx);
           }
@@ -14540,6 +14603,18 @@
     }
     STATE.managedKeys = [];
   }
+  function closeActiveWindow() {
+    const w = getActiveContextWindow();
+    dlog("close", () => {
+      let osFocused;
+      try {
+        osFocused = Window.focused();
+      } catch (e) {
+      }
+      return `close-cmd target=${fmtWin(w)} osFocused=${fmtWin(osFocused)}`;
+    });
+    if (w) w.close();
+  }
   function toggleNativeFullScreen() {
     let w;
     try {
@@ -14778,15 +14853,7 @@
       },
       "terminate"
     );
-    bindKey(
-      "c",
-      MOD,
-      () => {
-        const w = getActiveContextWindow();
-        if (w) w.close();
-      },
-      "close"
-    );
+    bindKey("c", MOD, () => closeActiveWindow(), "close");
     bindKey("q", MOD, () => toggleNativeFullScreen(), "fullscreen");
     bindKey("z", MOD, () => toggleShadeFocusedWindow(), "shade");
     bindKey("s", ALTMOD, () => toggleShadeFocusedWindow(), "shade");
@@ -14873,15 +14940,7 @@
     bindNavKey("tab", MOD, () => hlwmCycleAllWindows(1), "cycle_all next");
     bindNavKey("tab", ALTMOD, () => hlwmCycleAllWindows(-1), "cycle_all prev");
     bindNavKey("c", MOD, () => hlwmCycle(1), "cycle next");
-    bindKey(
-      "c",
-      ALTMOD,
-      () => {
-        const w = getActiveContextWindow();
-        if (w) w.close();
-      },
-      "close"
-    );
+    bindKey("c", ALTMOD, () => closeActiveWindow(), "close");
     bindNavKey(".", MOD, () => cycleWorkspace(1), "cycle_ws next");
     bindNavKey(",", MOD, () => cycleWorkspace(-1), "cycle_ws prev");
     bindNavKey("i", MOD, () => jumpToNextUrgent(), "jump_urgent");
@@ -15434,10 +15493,7 @@
       defaultKeys: "ALTMETA+C",
       fakeNotionKeys: "META+C",
       desc: "Close focused window",
-      resolve: () => () => {
-        const w = getActiveContextWindow();
-        if (w) w.close();
-      }
+      resolve: () => () => closeActiveWindow()
     },
     {
       name: "terminate",
@@ -20703,7 +20759,15 @@ ${pct}${padLine}`;
               break;
             }
           }
-          const mw = app.mainWindow();
+          let fw;
+          try {
+            const focused = Window.focused();
+            if (focused && focused.app()?.processIdentifier() === app.processIdentifier()) {
+              fw = focused;
+            }
+          } catch (e) {
+          }
+          const mw = fw || app.mainWindow();
           const candidates = mw ? [mw] : allAppWins;
           for (const w of candidates) {
             const ch = findExistingRegisteredHash(w);
@@ -20716,16 +20780,60 @@ ${pct}${padLine}`;
               break;
             }
             if (loc && loc.type === "floating_frame") {
-              if (loc.isScratchpad) loc.screenState.scratchpad.activeFloatingFrameId = loc.frame.id;
-              else if (loc.workspace) loc.workspace.activeFloatingFrameId = loc.frame.id;
+              loc.frame.activeTab = loc.tabIndex;
+              normalizeFrameTabsAndScroll(loc.frame);
+              recordWindowFocus(ch);
+              if (loc.isScratchpad) {
+                loc.screenState.scratchpad.focused = true;
+                loc.screenState.scratchpad.activeFloatingFrameId = loc.frame.id;
+              } else if (loc.workspace) {
+                const matchingVm = loc.screenState.virtualMonitors.find(
+                  (v) => v.visible && v.wsIndex === loc.workspace.index
+                );
+                if (matchingVm) {
+                  loc.screenState.scratchpad.focused = false;
+                  loc.screenState.activeVirtualMonitorId = matchingVm.id;
+                  loc.screenState.lastVirtualMonitorId = matchingVm.id;
+                  loc.workspace.activeFloatingFrameId = loc.frame.id;
+                } else if (loc.workspace.index === loc.screenState.activeWsIndex) {
+                  loc.screenState.scratchpad.focused = false;
+                  loc.screenState.activeVirtualMonitorId = null;
+                  loc.workspace.activeFloatingFrameId = loc.frame.id;
+                }
+              }
               renderPersistentHUD();
               renderFrameTabBars();
             } else if (loc && loc.type === "scratchpad") {
+              loc.screenState.scratchpad.focused = true;
+              loc.screenState.scratchpad.activeFrameId = loc.frame.id;
               loc.screenState.scratchpad.activeFloatingFrameId = null;
+              loc.frame.activeTab = loc.tabIndex;
+              normalizeFrameTabsAndScroll(loc.frame);
+              recordWindowFocus(ch);
               renderPersistentHUD();
               renderFrameTabBars();
             } else if (loc && loc.type === "workspace") {
-              loc.workspace.activeFloatingFrameId = null;
+              const matchingVm = loc.screenState.virtualMonitors.find(
+                (v) => v.visible && v.wsIndex === loc.workspace.index
+              );
+              if (matchingVm) {
+                loc.screenState.scratchpad.focused = false;
+                loc.screenState.activeVirtualMonitorId = matchingVm.id;
+                loc.screenState.lastVirtualMonitorId = matchingVm.id;
+                loc.workspace.activeFrameId = loc.frame.id;
+                loc.workspace.activeFloatingFrameId = null;
+                loc.frame.activeTab = loc.tabIndex;
+                normalizeFrameTabsAndScroll(loc.frame);
+                recordWindowFocus(ch);
+              } else if (loc.workspace.index === loc.screenState.activeWsIndex) {
+                loc.screenState.scratchpad.focused = false;
+                loc.screenState.activeVirtualMonitorId = null;
+                loc.workspace.activeFrameId = loc.frame.id;
+                loc.workspace.activeFloatingFrameId = null;
+                loc.frame.activeTab = loc.tabIndex;
+                normalizeFrameTabsAndScroll(loc.frame);
+                recordWindowFocus(ch);
+              }
               renderPersistentHUD();
               renderFrameTabBars();
             }
@@ -21404,7 +21512,7 @@ ${pct}${padLine}`;
     const tSyncMs = Date.now() - tSync0;
     const tPostSyncScheduled = Date.now();
     STATE.startupDebugLog = [
-      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-15 14:16"}`,
+      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-18 11:08"}`,
       `scriptLoad=${tScriptMs}ms (registerEvents=${tEvMs}ms, registerKeys=${tKeyMs}ms)`,
       `firstTimerDelay=${tFirstTimerDelayMs}ms (expected ~50ms) | syncExistingWindows=${tSyncMs}ms`,
       syncReport

@@ -428,7 +428,7 @@ function parseBoolVal(raw: string): boolean | null {
   return null;
 }
 
-function matchFieldValue(actual: string | null | undefined, pattern: string): boolean {
+function matchFieldValue(actual: string | null | undefined, pattern: string, fuzzy = false): boolean {
   const a = (actual || '').trim();
   const p = pattern.trim();
   if (!p) return true;
@@ -442,15 +442,18 @@ function matchFieldValue(actual: string | null | undefined, pattern: string): bo
       } catch (e) {}
     }
   }
-  return a.toLowerCase().includes(p.toLowerCase());
+  if (fuzzy) {
+    return a.toLowerCase().includes(p.toLowerCase());
+  }
+  return a.toLowerCase() === p.toLowerCase();
 }
 
 export function doesRuleMatchInfo(rule: WindowRule, info: { appName: string; bundleId: string | null; title: string }): boolean {
   const m = rule.match;
   if (!hasAnyMatchField(m)) return false;
-  if (m.class && !matchFieldValue(info.appName, m.class)) return false;
-  if (m.bundleId && !matchFieldValue(info.bundleId || '', m.bundleId)) return false;
-  if (m.title && !matchFieldValue(info.title, m.title)) return false;
+  if (m.class && !matchFieldValue(info.appName, m.class, false)) return false;
+  if (m.bundleId && !matchFieldValue(info.bundleId || '', m.bundleId, false)) return false;
+  if (m.title && !matchFieldValue(info.title, m.title, true)) return false;
   return true;
 }
 
@@ -1043,10 +1046,10 @@ export function resolveTargetRuleIndices(
     if (!exactFound) {
       // Fallback: match rules whose fields contain the specified criteria
       STATE.windowRules.forEach((r, idx) => {
-        const classOk = !match.class || (r.match.class && matchFieldValue(r.match.class, match.class));
+        const classOk = !match.class || (r.match.class && matchFieldValue(r.match.class, match.class, false));
         const bundleOk =
-          !match.bundleId || (r.match.bundleId && matchFieldValue(r.match.bundleId, match.bundleId));
-        const titleOk = !match.title || (r.match.title && matchFieldValue(r.match.title, match.title));
+          !match.bundleId || (r.match.bundleId && matchFieldValue(r.match.bundleId, match.bundleId, false));
+        const titleOk = !match.title || (r.match.title && matchFieldValue(r.match.title, match.title, true));
         if (classOk && bundleOk && titleOk) {
           out.add(idx);
         }

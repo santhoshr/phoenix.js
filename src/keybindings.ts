@@ -20,6 +20,7 @@ import {
   toggleShadeFocusedWindow,
   toggleTagFocusedWindow,
 } from './actions';
+import { dlog, fmtWin } from './debug';
 import {
   ALTMETA_LABEL,
   CONFIG,
@@ -329,6 +330,18 @@ function clearManagedKeys(): void {
   STATE.managedKeys = [];
 }
 
+function closeActiveWindow(): void {
+  const w = getActiveContextWindow();
+  dlog('close', () => {
+    let osFocused: Window | undefined;
+    try {
+      osFocused = Window.focused();
+    } catch (e) {}
+    return `close-cmd target=${fmtWin(w)} osFocused=${fmtWin(osFocused)}`;
+  });
+  if (w) w.close();
+}
+
 function toggleNativeFullScreen(): void {
   let w: Window | undefined;
   try {
@@ -599,15 +612,7 @@ function registerNotionWMKeybindings(): void {
     },
     'terminate'
   );
-  bindKey(
-    'c',
-    MOD,
-    () => {
-      const w = getActiveContextWindow();
-      if (w) w.close();
-    },
-    'close'
-  );
+  bindKey('c', MOD, () => closeActiveWindow(), 'close');
   bindKey('q', MOD, () => toggleNativeFullScreen(), 'fullscreen');
   bindKey('z', MOD, () => toggleShadeFocusedWindow(), 'shade');
   bindKey('s', ALTMOD, () => toggleShadeFocusedWindow(), 'shade');
@@ -721,15 +726,7 @@ function registerHerbstluftWMKeybindings(): void {
   bindNavKey('tab', MOD, () => hlwmCycleAllWindows(1), 'cycle_all next');
   bindNavKey('tab', ALTMOD, () => hlwmCycleAllWindows(-1), 'cycle_all prev');
   bindNavKey('c', MOD, () => hlwmCycle(1), 'cycle next');
-  bindKey(
-    'c',
-    ALTMOD,
-    () => {
-      const w = getActiveContextWindow();
-      if (w) w.close();
-    },
-    'close'
-  );
+  bindKey('c', ALTMOD, () => closeActiveWindow(), 'close');
   bindNavKey('.', MOD, () => cycleWorkspace(1), 'cycle_ws next');
   bindNavKey(',', MOD, () => cycleWorkspace(-1), 'cycle_ws prev');
   bindNavKey('i', MOD, () => jumpToNextUrgent(), 'jump_urgent');
@@ -1326,10 +1323,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     defaultKeys: 'ALTMETA+C',
     fakeNotionKeys: 'META+C',
     desc: 'Close focused window',
-    resolve: () => () => {
-      const w = getActiveContextWindow();
-      if (w) w.close();
-    },
+    resolve: () => () => closeActiveWindow(),
   },
   {
     name: 'terminate',

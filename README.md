@@ -321,7 +321,7 @@ Open the **Rules & App Info Panel** with `CTRL + META + /`. Displays focused win
 ### Window Rule Matchers
 
 - **Shorthands (from focused window)**: `class` (`app`), `title`, `bundle_id`, `class/title`, `bundle_id/title`.
-- **Explicit**: `class=<val>`, `bundle_id=<val>`, `title="<val>"` (case-insensitive substring, or `/regex/i`).
+- **Explicit**: `class=<val>` (`app=<val>`), `bundle_id=<val>` (`bundle=<val>`) use exact case-insensitive match (or `/regex/i`); `title="<val>"` uses case-insensitive substring match (or `/regex/i`).
 
 ### Window Rule Attributes
 

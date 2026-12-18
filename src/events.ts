@@ -891,7 +891,14 @@ export function registerEvents(): void {
           }
         }
 
-        const mw = app.mainWindow();
+        let fw: Window | undefined;
+        try {
+          const focused = Window.focused();
+          if (focused && focused.app()?.processIdentifier() === app.processIdentifier()) {
+            fw = focused;
+          }
+        } catch (e) {}
+        const mw = fw || app.mainWindow();
         const candidates: Window[] = mw ? [mw] : allAppWins;
         for (const w of candidates) {
           const ch = findExistingRegisteredHash(w);
@@ -904,16 +911,60 @@ export function registerEvents(): void {
             break;
           }
           if (loc && loc.type === 'floating_frame') {
-            if (loc.isScratchpad) loc.screenState.scratchpad.activeFloatingFrameId = loc.frame.id;
-            else if (loc.workspace) loc.workspace.activeFloatingFrameId = loc.frame.id;
+            loc.frame.activeTab = loc.tabIndex;
+            normalizeFrameTabsAndScroll(loc.frame);
+            recordWindowFocus(ch);
+            if (loc.isScratchpad) {
+              loc.screenState.scratchpad.focused = true;
+              loc.screenState.scratchpad.activeFloatingFrameId = loc.frame.id;
+            } else if (loc.workspace) {
+              const matchingVm = loc.screenState.virtualMonitors.find(
+                (v) => v.visible && v.wsIndex === loc.workspace!.index
+              );
+              if (matchingVm) {
+                loc.screenState.scratchpad.focused = false;
+                loc.screenState.activeVirtualMonitorId = matchingVm.id;
+                loc.screenState.lastVirtualMonitorId = matchingVm.id;
+                loc.workspace.activeFloatingFrameId = loc.frame.id;
+              } else if (loc.workspace.index === loc.screenState.activeWsIndex) {
+                loc.screenState.scratchpad.focused = false;
+                loc.screenState.activeVirtualMonitorId = null;
+                loc.workspace.activeFloatingFrameId = loc.frame.id;
+              }
+            }
             renderPersistentHUD();
             renderFrameTabBars();
           } else if (loc && loc.type === 'scratchpad') {
+            loc.screenState.scratchpad.focused = true;
+            loc.screenState.scratchpad.activeFrameId = loc.frame.id;
             loc.screenState.scratchpad.activeFloatingFrameId = null;
+            loc.frame.activeTab = loc.tabIndex;
+            normalizeFrameTabsAndScroll(loc.frame);
+            recordWindowFocus(ch);
             renderPersistentHUD();
             renderFrameTabBars();
           } else if (loc && loc.type === 'workspace') {
-            loc.workspace.activeFloatingFrameId = null;
+            const matchingVm = loc.screenState.virtualMonitors.find(
+              (v) => v.visible && v.wsIndex === loc.workspace.index
+            );
+            if (matchingVm) {
+              loc.screenState.scratchpad.focused = false;
+              loc.screenState.activeVirtualMonitorId = matchingVm.id;
+              loc.screenState.lastVirtualMonitorId = matchingVm.id;
+              loc.workspace.activeFrameId = loc.frame.id;
+              loc.workspace.activeFloatingFrameId = null;
+              loc.frame.activeTab = loc.tabIndex;
+              normalizeFrameTabsAndScroll(loc.frame);
+              recordWindowFocus(ch);
+            } else if (loc.workspace.index === loc.screenState.activeWsIndex) {
+              loc.screenState.scratchpad.focused = false;
+              loc.screenState.activeVirtualMonitorId = null;
+              loc.workspace.activeFrameId = loc.frame.id;
+              loc.workspace.activeFloatingFrameId = null;
+              loc.frame.activeTab = loc.tabIndex;
+              normalizeFrameTabsAndScroll(loc.frame);
+              recordWindowFocus(ch);
+            }
             renderPersistentHUD();
             renderFrameTabBars();
           }
