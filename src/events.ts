@@ -1,8 +1,10 @@
+import { getActiveContextWindow } from './actions';
 import { renderFrameTabBars, renderPersistentHUD, syncMacDesktopBgDaemon } from './hud';
 import { dlog, fmtCtx, fmtRect, fmtWin } from './debug';
 import { isNonMac } from './platform';
-import { applyLayout } from './layout';
+import { applyLayout, focusWindowReliably } from './layout';
 import { syncManagedHotkeysRegistration } from './modes';
+import { dismissOpenPanelsOnFocusLoss } from './prompts';
 import { applyAllWorkspaceRulesAcrossScreens, applyRulesToNewWindow } from './rules';
 import {
   STATE,
@@ -866,6 +868,13 @@ export function registerEvents(): void {
 
   Event.on('appDidActivate', (app: App) => {
     if (STATE.wmPaused || !app) return;
+    if (STATE.promptModal || STATE.helpOpen || STATE.helpSearchModal) {
+      try {
+        if (app.bundleIdentifier() !== 'org.khirviko.Phoenix') {
+          dismissOpenPanelsOnFocusLoss();
+        }
+      } catch (e) {}
+    }
     if (STATE.windowRules.some((r) => r.actions.keysInactive !== undefined || r.actions.keysPanelEnable !== undefined)) {
       syncManagedHotkeysRegistration();
     }
@@ -885,7 +894,7 @@ export function registerEvents(): void {
       pollAppForNewWindow(app);
     } else if (
       nowMs() - STATE.lastWindowCloseAt > 650 &&
-      nowMs() - STATE.lastWorkspaceSwitchAt > 900
+      nowMs() - STATE.lastWorkspaceSwitchAt > 350
     ) {
       try {
         const isTrackedHidden = (ch: number, loc: ReturnType<typeof findWindowLocation>): boolean =>
@@ -934,6 +943,18 @@ export function registerEvents(): void {
           if (isTrackedHidden(ch, loc)) {
             if (!hasVisibleTrackedWindow) {
               markWindowUrgent(ch, 'activate');
+              // If still parked (demand_auto_jump excludes activate), bounce OS focus back
+              // to the active visible window so input isn't stranded on an off-screen window.
+              if (STATE.parked.has(ch)) {
+                const activeWin = getActiveContextWindow();
+                if (activeWin) {
+                  const activeH = findExistingRegisteredHash(activeWin);
+                  if (activeH !== ch && (!activeH || !STATE.parked.has(activeH))) {
+                    setEventGuard(180);
+                    focusWindowReliably(activeWin);
+                  }
+                }
+              }
             }
             break;
           }
@@ -1179,6 +1200,14 @@ export function registerEvents(): void {
 
   Event.on('windowDidFocus', (win: Window) => {
     if (STATE.wmPaused || !win) return;
+    if (STATE.promptModal || STATE.helpOpen || STATE.helpSearchModal) {
+      try {
+        const app = win.app();
+        if (!app || app.bundleIdentifier() !== 'org.khirviko.Phoenix') {
+          dismissOpenPanelsOnFocusLoss();
+        }
+      } catch (e) {}
+    }
     if (STATE.windowRules.some((r) => r.actions.keysInactive !== undefined || r.actions.keysPanelEnable !== undefined)) {
       syncManagedHotkeysRegistration();
     }
@@ -1224,9 +1253,22 @@ export function registerEvents(): void {
         dlog('focus', () => `parked-block focus #${h}`);
         if (
           nowMs() - STATE.lastWindowCloseAt > 650 &&
-          nowMs() - STATE.lastWorkspaceSwitchAt > 900
+          nowMs() - STATE.lastWorkspaceSwitchAt > 350
         ) {
           markWindowUrgent(h, 'activate');
+        }
+        // If still parked (demand_auto_jump excludes activate, or inside cooldown),
+        // bounce OS focus back to the active visible window so keyboard focus never
+        // gets stranded on an off-screen parked window (e.g. Cmd+~ or Cmd+Tab).
+        if (STATE.parked.has(h)) {
+          const activeWin = getActiveContextWindow();
+          if (activeWin) {
+            const activeH = findExistingRegisteredHash(activeWin);
+            if (activeH !== h && (!activeH || !STATE.parked.has(activeH))) {
+              setEventGuard(180);
+              focusWindowReliably(activeWin);
+            }
+          }
         }
         return;
       }

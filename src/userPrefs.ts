@@ -365,7 +365,7 @@ export function resetUserPrefs(): void {
   STATE.desktopBg = isLinux();
   STATE.headerTypeExplicit = false;
   STATE.headerType = STATE.desktopBg ? 'top_bar_active' : 'hud_bar';
-  STATE.demandAutoJump = new Set();
+  STATE.demandAutoJump = new Set(['activate']);
   STATE.debugTopics = new Set();
   STATE.savedPhysicalPads = {};
   STATE.fakeNotionWM = false;

@@ -349,10 +349,12 @@ export interface InputPromptSetupApi {
   setText: (next: string) => void;
   bindKey: (key: string, mods: ModifierKey[], fn: () => void) => void;
   onUserEdit: (cb: (value: string) => void) => void;
+  commit: (action?: string) => void;
 }
 
 export interface InputPromptOptions {
   allowEmptyCommit?: boolean;
+  customTab?: boolean;
   kind?: string;
   renderSubPanel?: (query: string) => string;
   doubleTapKeys?: Array<{ key: string; mods: ModifierKey[] }>;

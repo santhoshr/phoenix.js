@@ -1695,7 +1695,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     name: 'demand_auto_jump',
     options: '<none|all|activate|spawn|title|+flag|-flag>',
     defaultKeys: 'none',
-    desc: 'Auto-jump immediately to demanding windows for selected trigger flags (default: none)',
+    desc: 'Auto-jump immediately to demanding windows for selected trigger flags (default: activate)',
     resolve: (arg) => {
       const raw = (arg || '').trim().toLowerCase();
       if (!raw) {

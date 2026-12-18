@@ -22,7 +22,7 @@ import {
   recordLastNavAction,
   registerAllKeybindings,
 } from './keybindings';
-import { applyLayout } from './layout';
+import { applyLayout, focusWindowReliably } from './layout';
 import { syncManagedHotkeysRegistration } from './modes';
 import { resetUserPrefs, saveUserPrefs } from './userPrefs';
 import {
@@ -63,6 +63,7 @@ import {
   getFocusedVirtualMonitor,
   getScreenState,
   isVirtualMonitorActiveForCurrentWs,
+  nowMs,
   recordWindowFocus,
   setEventGuard,
 } from './state';
@@ -107,6 +108,17 @@ import type { InputPromptOptions } from './types/wm';
 
 let activePromptKind: string | null = null;
 let promptSubModal: Modal | null = null;
+let promptPriorWin: Window | null = null;
+let lastPanelOpenedAt = 0;
+
+function restoreFocusToWindow(win: Window | null | undefined): void {
+  const target = win || getActiveContextWindow();
+  if (!target) return;
+  try {
+    setEventGuard(180);
+    focusWindowReliably(target);
+  } catch (e) {}
+}
 
 export function clearPromptKeys(): void {
   for (const id of STATE.promptKeys) {
@@ -127,10 +139,12 @@ function closePromptSubModal(): void {
   }
 }
 
-export function closeActiveInputPrompt(): void {
+export function closeActiveInputPrompt(restoreFocus = false): void {
   clearPromptKeys();
   activePromptKind = null;
   closePromptSubModal();
+  const prior = promptPriorWin;
+  promptPriorWin = null;
   if (STATE.promptModal) {
     try {
       STATE.promptModal.origin = OFFSCREEN_ORIGIN;
@@ -138,6 +152,19 @@ export function closeActiveInputPrompt(): void {
     } catch (e) {}
     STATE.promptModal = null;
     syncManagedHotkeysRegistration();
+    if (restoreFocus) {
+      restoreFocusToWindow(prior);
+    }
+  }
+}
+
+export function dismissOpenPanelsOnFocusLoss(): void {
+  if (nowMs() - lastPanelOpenedAt < 250) return;
+  if (STATE.promptModal) {
+    closeActiveInputPrompt(false);
+  }
+  if (STATE.helpOpen || STATE.helpSearchModal) {
+    closeHelpOverlay(false);
   }
 }
 
@@ -147,9 +174,11 @@ export function openInputPrompt(
   options?: InputPromptOptions
 ): void {
   const opts = options || {};
-  closeActiveInputPrompt();
+  closeActiveInputPrompt(false);
   const scr = currentScreen();
   if (!scr) return;
+  const savedPriorWin = getActiveContextWindow() || null;
+  promptPriorWin = savedPriorWin;
   const vf = scr.visibleFrame();
   const m = new Modal();
   m.appearance = 'dark';
@@ -202,11 +231,13 @@ export function openInputPrompt(
   let settled = false;
   let programmaticUpdate = false;
   const userEditListeners: Array<(value: string) => void> = [];
-  const finish = (shouldCommit: boolean, value: string, action?: string) => {
+  const finish = (shouldCommit: boolean, value: string, action?: string, skipRestore = false) => {
     if (settled) return;
     settled = true;
     clearPromptKeys();
     closePromptSubModal();
+    const prior = promptPriorWin || savedPriorWin;
+    promptPriorWin = null;
     try {
       m.origin = OFFSCREEN_ORIGIN;
       m.close();
@@ -216,12 +247,26 @@ export function openInputPrompt(
       activePromptKind = null;
       syncManagedHotkeysRegistration();
     }
-    if (!shouldCommit) return;
+    if (!shouldCommit) {
+      if (!skipRestore) {
+        restoreFocusToWindow(prior);
+      }
+      return;
+    }
     const trimmed = String(value || '').trim();
     if (trimmed.length > 0) {
       onCommit(trimmed, action);
     } else if (opts.allowEmptyCommit) {
       onCommit('', action);
+    }
+    // If onCommit did not open another panel or focus another app, return focus from Phoenix
+    if (!STATE.promptModal && !STATE.helpOpen && !STATE.helpSearchModal) {
+      try {
+        const front = App.focused();
+        if (!front || front.bundleIdentifier() === 'org.khirviko.Phoenix') {
+          restoreFocusToWindow(prior);
+        }
+      } catch (e) {}
     }
   };
 
@@ -254,7 +299,9 @@ export function openInputPrompt(
   };
   bindPromptTemp('escape', [], () => finish(false, '', 'cancel'));
   if (opts.allowEmptyCommit) {
-    bindPromptTemp('tab', [], () => finish(true, currentValue, 'tab'));
+    if (!opts.customTab) {
+      bindPromptTemp('tab', [], () => finish(true, currentValue, 'tab'));
+    }
     bindPromptTemp('return', [], () => finish(true, currentValue, 'return'));
     bindPromptTemp('keypadEnter', [], () => finish(true, currentValue, 'return'));
   }
@@ -264,6 +311,7 @@ export function openInputPrompt(
       setText: setInputText,
       bindKey: bindPromptTemp,
       onUserEdit: (cb) => userEditListeners.push(cb),
+      commit: (action?: string) => finish(true, currentValue, action || 'return'),
     });
   }
 
@@ -271,6 +319,7 @@ export function openInputPrompt(
     x: Math.round(vf.x + (vf.width - mf.width) / 2),
     y: promptY,
   };
+  lastPanelOpenedAt = nowMs();
   m.show();
   updateSubPanel('');
   m.focus();
@@ -282,7 +331,7 @@ export function openInputPrompt(
     const onDoubleTap = opts.onDoubleTap;
     for (const dt of opts.doubleTapKeys) {
       bindPromptTemp(dt.key, dt.mods, () => {
-        finish(false, '', 'cancel');
+        finish(false, '', 'cancel', true);
         onDoubleTap();
       });
     }
@@ -1267,10 +1316,21 @@ const WS_MENU_COMMANDS: string[] = [
   'restore                : Restore saved Virtual Monitors & monitor layout',
 ];
 
+const WS_MENU_OPTION_HELP: Record<string, string> = {
+  cr: 'Create a new dynamic workspace (WS 11+, optional custom name)',
+  create: 'Create a new dynamic workspace (WS 11+, optional custom name)',
+  rm: 'Remove dynamic workspace (11+ only; WS 1-10 are protected)',
+  del: 'Remove dynamic workspace (11+ only; WS 1-10 are protected)',
+  delete: 'Remove dynamic workspace (11+ only; WS 1-10 are protected)',
+  restore: 'Restore saved Virtual Monitors & monitor layout',
+};
+
 function buildWorkspaceMenuPanel(query: string): string {
   const scr = currentScreen();
   const ss = getScreenState(scr);
   const q = (query || '').trim().toLowerCase();
+  const parts = q.split(/\s+/).filter(Boolean);
+  const cmdTok = parts[0] || '';
   const lines: string[] = ['─── Renamed & Extra Workspaces ───'];
 
   if (ss) {
@@ -1302,13 +1362,18 @@ function buildWorkspaceMenuPanel(query: string): string {
     }
   }
 
-  lines.push('─── Commands ───');
+  lines.push('─── Commands (Tab to complete options) ───');
+  if (cmdTok && WS_MENU_OPTION_HELP[cmdTok]) {
+    lines.push(`  > ${cmdTok} : ${WS_MENU_OPTION_HELP[cmdTok]}`);
+  } else if (/^\d+\s*:/.test(q)) {
+    lines.push('  > <#>:<Name> : Rename workspace (empty after ":" resets to WS #)');
+  }
   const filteredCmds = q
-    ? WS_MENU_COMMANDS.filter((c) => c.toLowerCase().includes(q))
+    ? WS_MENU_COMMANDS.filter((c) => c.toLowerCase().includes(cmdTok || q))
     : WS_MENU_COMMANDS;
   if (filteredCmds.length > 0) {
     lines.push(...filteredCmds.map((c) => `  ${c}`));
-  } else {
+  } else if (!WS_MENU_OPTION_HELP[cmdTok]) {
     lines.push('  (Press Enter to match workspace / FS app or run command)');
   }
 
@@ -1457,10 +1522,49 @@ export function queryWorkspace(): void {
     },
     {
       allowEmptyCommit: true,
+      customTab: true,
       kind: 'workspace',
       renderSubPanel: buildWorkspaceMenuPanel,
       doubleTapKeys: getActiveKeysForAction('ws_menu', 'f9', CONFIG.MOD),
       onDoubleTap: () => switchToPreviousWorkspaceOrFullScreen(),
+      onSetup: (api) => {
+        let compMatches: string[] = [];
+        let compIdx = -1;
+        api.onUserEdit(() => {
+          compMatches = [];
+          compIdx = -1;
+        });
+        const completeWs = (dir: 1 | -1) => {
+          const cur = api.getText();
+          if (!cur.trim() && dir > 0 && compMatches.length === 0) {
+            api.commit('tab');
+            return;
+          }
+          if (compMatches.length > 0 && compIdx >= 0) {
+            compIdx = (compIdx + dir + compMatches.length) % compMatches.length;
+            api.setText(compMatches[compIdx]);
+            return;
+          }
+          const q = cur.trim().toLowerCase();
+          const pool = ['cr ', 'rm ', 'restore'];
+          const ss = getScreenState(currentScreen());
+          if (ss) {
+            for (const ws of ss.workspaces) {
+              if (ws.index >= CONFIG.NUM_WORKSPACES || ws.name !== `WS ${ws.index + 1}`) {
+                const stripped = ws.name.replace(/^ws\s*\d+\s*:\s*/i, '').trim();
+                if (stripped && !pool.includes(stripped)) pool.push(stripped);
+              }
+            }
+          }
+          const matches = pool.filter((p) => p.toLowerCase().startsWith(q));
+          if (matches.length === 0) return;
+          compMatches = matches;
+          compIdx = dir > 0 ? 0 : matches.length - 1;
+          api.setText(compMatches[compIdx]);
+        };
+        api.bindKey('tab', [], () => completeWs(1));
+        api.bindKey('tab', ['shift'], () => completeWs(-1));
+      },
     }
   );
 }
@@ -1483,10 +1587,44 @@ const VM_MENU_COMMANDS: string[] = [
   'restore                  : Restore saved Virtual Monitors & monitor layout',
 ];
 
+const VM_MENU_OPTION_HELP: Record<string, string> = {
+  cr: 'Create overlapping Virtual Monitor (optional custom name)',
+  create: 'Create overlapping Virtual Monitor (optional custom name)',
+  physical: 'Focus Physical Monitor (0 / main)',
+  main: 'Focus Physical Monitor (0 / physical)',
+  size: 'Resize active VM box: size <w%> [h%] (min 20, max 100)',
+  pos: 'Move active VM box top-left: pos <x%> <y%> (min 0, max 80)',
+  pin: 'Pin VM content to its current workspace (locks WS on VM)',
+  unpin: 'Unpin VM content (allows switching WS on VM)',
+  bind: 'Bind VM visibility to host WS: bind [ws#] (default: current WS)',
+  unbind: 'Unbind VM from host WS (make Global across all workspaces)',
+  keybind: 'Bind key to VM: kb [show|hide|toggle|clear] [vm] <key>',
+  kb: 'Bind key to VM: kb [show|hide|toggle|clear] [vm] <key>',
+  unkeybind: 'Remove one or all keybinds from VM: ukb [vm] [key]',
+  ukb: 'Remove one or all keybinds from VM: ukb [vm] [key]',
+  hide: 'Hide active (or named) VM & park its workspace',
+  show: 'Show & focus hidden VM',
+  rm: 'Remove active (or named) VM',
+  del: 'Remove active (or named) VM',
+  delete: 'Remove active (or named) VM',
+  rename: 'Rename active VM (or use <#>:Name; empty resets to VM#)',
+  restore: 'Restore saved Virtual Monitors & monitor layout',
+};
+
+const VM_KB_SUB_HELP: Record<string, string> = {
+  show: 'Bind key to show & focus the VM',
+  hide: 'Bind key to hide the VM & park its workspace',
+  toggle: 'Bind key to toggle VM visibility/focus (default)',
+  clear: 'Clear one or all keybinds on the VM',
+};
+
 function buildVirtualMonitorMenuPanel(query: string): string {
   const scr = currentScreen();
   const ss = getScreenState(scr);
   const q = (query || '').trim().toLowerCase();
+  const parts = q.split(/\s+/).filter(Boolean);
+  const cmdTok = parts[0] || '';
+  const subTok = parts[1] || '';
   const lines: string[] = ['─── Available Monitors ───'];
 
   if (ss) {
@@ -1526,13 +1664,20 @@ function buildVirtualMonitorMenuPanel(query: string): string {
     }
   }
 
-  lines.push('─── Commands ───');
+  lines.push('─── Commands (Tab to complete options) ───');
+  if ((cmdTok === 'kb' || cmdTok === 'keybind') && subTok && VM_KB_SUB_HELP[subTok]) {
+    lines.push(`  > ${cmdTok} ${subTok} : ${VM_KB_SUB_HELP[subTok]}`);
+  } else if (cmdTok && VM_MENU_OPTION_HELP[cmdTok]) {
+    lines.push(`  > ${cmdTok} : ${VM_MENU_OPTION_HELP[cmdTok]}`);
+  } else if (/^[^:]+:/.test(q)) {
+    lines.push('  > <#>:<Name> : Rename VM (empty after ":" resets to VM#)');
+  }
   const filteredCmds = q
-    ? VM_MENU_COMMANDS.filter((c) => c.toLowerCase().includes(q))
+    ? VM_MENU_COMMANDS.filter((c) => c.toLowerCase().includes(cmdTok || q))
     : VM_MENU_COMMANDS;
   if (filteredCmds.length > 0) {
     lines.push(...filteredCmds.map((c) => `  ${c}`));
-  } else {
+  } else if (!VM_MENU_OPTION_HELP[cmdTok]) {
     lines.push('  (Press Enter to match VM or run command)');
   }
 
@@ -1851,10 +1996,84 @@ export function queryVirtualMonitor(): void {
     },
     {
       allowEmptyCommit: true,
+      customTab: true,
       kind: 'vm',
       renderSubPanel: buildVirtualMonitorMenuPanel,
       doubleTapKeys: getActiveKeysForAction('vm_menu', 'f8', CONFIG.MOD),
       onDoubleTap: () => toggleFocusBetweenPhysicalAndLastVM(),
+      onSetup: (api) => {
+        let compMatches: string[] = [];
+        let compIdx = -1;
+        api.onUserEdit(() => {
+          compMatches = [];
+          compIdx = -1;
+        });
+        const completeVm = (dir: 1 | -1) => {
+          const cur = api.getText();
+          if (!cur.trim() && dir > 0 && compMatches.length === 0) {
+            api.commit('tab');
+            return;
+          }
+          if (compMatches.length > 0 && compIdx >= 0) {
+            compIdx = (compIdx + dir + compMatches.length) % compMatches.length;
+            api.setText(compMatches[compIdx]);
+            return;
+          }
+          const trimmedStart = cur.replace(/^\s+/, '');
+          const trailingSpace = /\s$/.test(trimmedStart);
+          const parts = trimmedStart.trim().split(/\s+/).filter(Boolean);
+          const cmd = (parts[0] || '').toLowerCase();
+          let matches: string[] = [];
+          if ((cmd === 'kb' || cmd === 'keybind') && (parts.length === 1 && trailingSpace || parts.length === 2 && !trailingSpace)) {
+            const partial = parts.length === 2 ? parts[1].toLowerCase() : '';
+            matches = ['toggle ', 'show ', 'hide ', 'clear ']
+              .filter((s) => s.startsWith(partial))
+              .map((s) => `${parts[0]} ${s}`);
+          } else if (parts.length <= 1 && !trailingSpace) {
+            const q = cmd;
+            const pool = [
+              'cr ',
+              'physical',
+              'size ',
+              'pos ',
+              'pin ',
+              'unpin ',
+              'bind ',
+              'unbind ',
+              'kb ',
+              'ukb ',
+              'hide ',
+              'show ',
+              'rm ',
+              'rename ',
+              'restore',
+            ];
+            const ss = getScreenState(currentScreen());
+            if (ss) {
+              for (const vm of ss.virtualMonitors) {
+                if (!pool.includes(vm.name)) pool.push(vm.name);
+              }
+            }
+            matches = pool.filter((p) => p.toLowerCase().startsWith(q));
+          } else {
+            const partial = !trailingSpace ? parts[parts.length - 1].toLowerCase() : '';
+            const prefix = (!trailingSpace ? parts.slice(0, -1) : parts).join(' ') + ' ';
+            const ss = getScreenState(currentScreen());
+            if (ss) {
+              matches = ss.virtualMonitors
+                .map((v) => v.name)
+                .filter((n) => n.toLowerCase().startsWith(partial))
+                .map((n) => `${prefix}${n}`);
+            }
+          }
+          if (matches.length === 0) return;
+          compMatches = matches;
+          compIdx = dir > 0 ? 0 : matches.length - 1;
+          api.setText(compMatches[compIdx]);
+        };
+        api.bindKey('tab', [], () => completeVm(1));
+        api.bindKey('tab', ['shift'], () => completeVm(-1));
+      },
     }
   );
 }
@@ -2799,9 +3018,14 @@ function buildTabCompletionCandidates(rawText: string): string[] {
         push(act.options ? `${act.name} ` : act.name);
       }
     }
-    // 3. Matching history entries
+    // 3. Matching history entries (skip bare duplicates of commands already queued with a trailing space)
     for (const h of STATE.commandHistory) {
-      if (h.toLowerCase().startsWith(q)) push(h);
+      if (
+        h.toLowerCase().startsWith(q) &&
+        !candidates.some((x) => x.trim().toLowerCase() === h.trim().toLowerCase())
+      ) {
+        push(h);
+      }
     }
     return candidates;
   }
@@ -3168,6 +3392,104 @@ function buildMetaHelpLines(): string[] {
   ];
 }
 
+const ACTION_OPTION_HELP: Record<string, Record<string, string>> = {
+  demand_auto_jump: {
+    none: 'Disable auto-jump; flag demanding windows in HUD only (META+I / META+O to jump)',
+    off: 'Alias for none; disable auto-jump',
+    all: 'Auto-jump on activate, spawn, and title triggers',
+    activate: 'Auto-jump when a parked window is activated (Cmd+Tab, Cmd+~, Exposé, Dock)',
+    spawn: 'Auto-jump when a new window spawns onto a hidden workspace (rules / exec_on_tag)',
+    title: 'Auto-jump when a hidden window changes title (e.g. unread badge / chat ping)',
+    '+activate': 'Add activate trigger to current demand_auto_jump set',
+    '+spawn': 'Add spawn trigger to current demand_auto_jump set',
+    '+title': 'Add title trigger to current demand_auto_jump set',
+    '-activate': 'Remove activate trigger from current demand_auto_jump set',
+    '-spawn': 'Remove spawn trigger from current demand_auto_jump set',
+    '-title': 'Remove title trigger from current demand_auto_jump set',
+  },
+  header_type: {
+    top_bar_active: 'Full-width top bar showing only the active frame tabs',
+    top_bar_floating_above: 'Centered floating top bar rendered above tiled windows',
+    top_bar_floating_below: 'Centered floating top bar rendered below windows (visible on desktop_bg)',
+    top_bar_overwrite: 'Top bar drawn over the top edge without reserving tiling height',
+    ws_bar: 'Compact workspace-only status bar (no frame tab strip)',
+    hud_bar: 'Corner HUD overlay (no top bar)',
+    auto: 'Reset to platform default (top_bar_active when desktop_bg is on, else hud_bar)',
+  },
+  desktop_bg: {
+    on: 'Show solid desktop backdrop behind tiled windows',
+    off: 'Hide desktop backdrop (normal wallpaper)',
+    toggle: 'Toggle desktop backdrop on/off',
+  },
+  autoapply: {
+    on: 'Auto-apply window & workspace rules on open, startup, and new workspaces',
+    off: 'Disable automatic rule application (use apply manually)',
+    toggle: 'Toggle rule auto-application on/off',
+  },
+  gap: {
+    toggle: 'Toggle gap between 0px and saved/default gap (4px)',
+    '+': 'Increase inter-frame gap by 2px',
+    '-': 'Decrease inter-frame gap by 2px',
+  },
+  wm_mode: {
+    hlwm: 'herbstluftwm mode (manual splits, per-frame layouts, first-class floats)',
+    fakenotion: 'fakeNotionWM mode (Notion-style tabbed frames, floating frames)',
+  },
+  set_layout: {
+    vertical: 'Stack clients top-to-bottom inside active frame',
+    horizontal: 'Tile clients left-to-right inside active frame',
+    max: 'Full-frame tabbed stack (parks inactive tabs off-screen)',
+    grid: '2D grid of clients inside active frame',
+  },
+  layout_preset: {
+    full: 'Single full-screen root frame',
+    half: '50/50 vertical split (Left | Right)',
+    third: '67/33 vertical split (Main | Side)',
+    middle: '3-column centered main layout (20 | 60 | 20)',
+    '3col': 'Equal 3-column layout (33 | 33 | 33)',
+  },
+  vm_preset: {
+    cycle: 'Cycle virtual monitor presets (1 -> 2 -> 3)',
+    '1': 'Single physical monitor (dock all VMs)',
+    '2': 'Dual-head 50/50 split (Physical | VM1)',
+    '3': 'Triple-column split (Physical | VM1 | VM2)',
+  },
+  last_win: {
+    ws: 'Jump to previously focused window in current workspace',
+    other: 'Jump to previously focused window in another workspace',
+    any: 'Jump to previously focused window across all workspaces',
+  },
+  flip_ratio: {
+    stay: 'Keep focus on the same side after flipping split ratio',
+    jump: 'Follow focused content to the opposite side',
+  },
+  swap_sides: {
+    stay: 'Keep focus on the same side after swapping split children',
+    jump: 'Follow focused content to the opposite side',
+  },
+};
+
+function getActionCurrentValue(name: string): string | null {
+  switch (name) {
+    case 'demand_auto_jump': {
+      const active = Array.from(STATE.demandAutoJump);
+      return active.length > 0 ? active.join(', ') : 'none';
+    }
+    case 'header_type':
+      return STATE.headerType;
+    case 'desktop_bg':
+      return STATE.desktopBg ? 'on' : 'off';
+    case 'hud':
+      return STATE.hudVisible ? 'on' : 'off';
+    case 'tab_bars':
+      return CONFIG.SHOW_FRAME_TAB_BARS ? 'on' : 'off';
+    case 'gap':
+      return `${CONFIG.GAP}px`;
+    default:
+      return null;
+  }
+}
+
 function buildCommandPaletteBodyLines(rawCmdText: string, cmdQuery: string): string[] {
   const lines: string[] = [];
   const matchedCmds = filterHelpPaletteCommands(cmdQuery);
@@ -3235,8 +3557,30 @@ function buildCommandPaletteBodyLines(rawCmdText: string, cmdQuery: string): str
             ? '  [✓ ready]'
             : '  [invalid arg]'
           : '';
-      lines.push(`  ${act.name}${optsPart}${readyTag}`);
-      lines.push(`    ${act.desc}  (${getActionDefaultKeys(act)})`);
+      const curVal = getActionCurrentValue(act.name);
+      const curPart = curVal !== null ? ` (current: ${curVal})` : '';
+      lines.push(`  ${act.name}${curPart}${optsPart}${readyTag}`);
+      lines.push(`    ${act.desc}  (kb: ${getActionDefaultKeys(act)})`);
+      if (exactAct && act.name === exactAct.name) {
+        const optMap = ACTION_OPTION_HELP[act.name];
+        if (optMap) {
+          const lastTok = parts.length >= 2 ? parts[parts.length - 1].toLowerCase() : '';
+          const exactHelp = lastTok ? optMap[lastTok] : undefined;
+          if (exactHelp) {
+            lines.push(`  > ${lastTok} : ${exactHelp}`);
+          } else {
+            const entries = Object.entries(optMap).filter(
+              ([k]) => !lastTok || k.startsWith(lastTok)
+            );
+            for (const [k, desc] of entries.slice(0, 6)) {
+              lines.push(`    ${k.padEnd(14, ' ')} : ${desc}`);
+            }
+            if (entries.length > 6) {
+              lines.push(`    ... +${entries.length - 6} more options (Tab to cycle)`);
+            }
+          }
+        }
+      }
     }
     if (matchedActs.length > maxShown) {
       lines.push(`  ... +${matchedActs.length - maxShown} more`);
@@ -3247,6 +3591,64 @@ function buildCommandPaletteBodyLines(rawCmdText: string, cmdQuery: string): str
     lines.push(`  (No command or action matching "${cmdQuery}")`);
   }
   return lines;
+}
+
+const RULE_OPTION_HELP: Record<string, string> = {
+  class: 'Exact case-insensitive app name match (or /regex/i); bare uses focused window',
+  app: 'Alias for class; exact case-insensitive app name match (or /regex/i)',
+  bundle_id: 'Exact case-insensitive bundle ID match (or /regex/i); bare uses focused window',
+  bundle: 'Alias for bundle_id; exact case-insensitive bundle ID match (or /regex/i)',
+  title: 'Case-insensitive substring title match (or /regex/i); bare uses focused window',
+  ws: 'Workspace rule target: ws=<1..N|sp|*> or bare for current workspace',
+  sp: 'Scratchpad target (workspace rule or tag=sp)',
+  tag: 'Route matching window to workspace (1..N, name) or Scratchpad (sp)',
+  floating: 'on = float window/WS; off = force tiled',
+  'ws-float': 'on = float entire workspace; off = tiled workspace',
+  pseudotile: 'on = center window at preferred size inside tile; off = fill tile',
+  pin: 'on = sticky floating across all workspaces; off = unpin',
+  scratchpad: 'on = route window into Scratchpad; off = keep in workspace',
+  shade: 'on = start rolled up to title bar; off = unshaded',
+  size: 'WxH, W%xH%, %, or bare (live size) for both float and pseudotile',
+  'size-f': 'Float/pin size (WxH, W%xH%, %, or bare live size)',
+  'size-p': 'Pseudotile size (WxH, W%xH%, %, or bare live size)',
+  pos: 'center, edges/corners, x%,y%, x,y, or bare (live pos) for float & pseudotile',
+  'pos-f': 'Float position (center, corners, x%,y%, x,y, or bare live pos)',
+  'pos-p': 'Pseudotile position (center, corners, x%,y%, x,y, or bare live pos)',
+  geom: 'Bare shorthand capturing both live size and position',
+  focus: 'on = focus window on open; off = open without stealing focus',
+  switchtag: 'on = switch to tag=<ws> when opened; off = stay on current WS',
+  manage: 'off = ignore window completely; on = manage normally',
+  once: 'on = delete rule automatically after first match',
+  keys_inactive: 'on = disable all WM hotkeys while focused, off = clear, or comma-separated specs',
+  keys_panel_enable: 'all, off, or comma-separated panels/keys kept active during keys_inactive',
+  preset: 'Workspace split preset: full, half, third, middle, 3col',
+  layout: 'Workspace frame layout: vertical, horizontal, max, grid',
+  ratio: 'Root split ratio 10..90 (percentage for first child)',
+  autoapply: 'on / off / toggle auto-applying rules on open, startup, and new workspaces',
+};
+
+function resolveRuleTokenHelp(rawText: string): string | null {
+  const trimmed = rawText.trim();
+  if (!trimmed) return null;
+  const toks = trimmed.split(/\s+/).filter(Boolean);
+  if (toks.length === 0) return null;
+  const lastTok = toks[toks.length - 1];
+  const eqIdx = lastTok.indexOf('=');
+  const rawKey = (eqIdx >= 0 ? lastTok.slice(0, eqIdx) : lastTok).toLowerCase();
+  const rawVal = eqIdx >= 0 ? lastTok.slice(eqIdx + 1).toLowerCase() : '';
+  if (rawKey === 'preset' && rawVal && ACTION_OPTION_HELP.layout_preset?.[rawVal]) {
+    return `preset=${rawVal} : ${ACTION_OPTION_HELP.layout_preset[rawVal]}`;
+  }
+  if (rawKey === 'layout' && rawVal && ACTION_OPTION_HELP.set_layout?.[rawVal]) {
+    return `layout=${rawVal} : ${ACTION_OPTION_HELP.set_layout[rawVal]}`;
+  }
+  if (toks[0].toLowerCase() === 'autoapply' && toks.length >= 2 && ACTION_OPTION_HELP.autoapply?.[rawKey]) {
+    return `autoapply ${rawKey} : ${ACTION_OPTION_HELP.autoapply[rawKey]}`;
+  }
+  if (RULE_OPTION_HELP[rawKey]) {
+    return `${rawKey} : ${RULE_OPTION_HELP[rawKey]}`;
+  }
+  return null;
 }
 
 function buildRulesPanelBodyLines(rawText: string): string[] {
@@ -3428,6 +3830,11 @@ function buildRulesPanelBodyLines(rawText: string): string[] {
         lines.push(`  … ${unruleParsed.error}`);
       }
     }
+  }
+
+  const ruleTokHelp = resolveRuleTokenHelp(rawText);
+  if (ruleTokHelp) {
+    lines.push(`  > ${ruleTokHelp}`);
   }
 
   lines.push(
@@ -3872,7 +4279,7 @@ function openHelpSearchInput(asCommandMode = false, asRulesMode = false): void {
   m.focus();
 }
 
-export function closeHelpOverlay(): void {
+export function closeHelpOverlay(restoreFocus = true): void {
   clearHelpKeys();
   closeHelpSearchInputOnly();
   STATE.helpOpen = false;
@@ -3890,6 +4297,8 @@ export function closeHelpOverlay(): void {
 
   const returnFs = STATE.helpReturnFs;
   STATE.helpReturnFs = null;
+
+  if (!restoreFocus) return;
 
   if (returnFs) {
     const targetScr =
@@ -3918,7 +4327,7 @@ export function closeHelpOverlay(): void {
   if (w) {
     try {
       setEventGuard(180);
-      w.focus();
+      focusWindowReliably(w);
     } catch (e) {}
   }
 }
@@ -3968,6 +4377,7 @@ export function showKeybindingsHelp(asCommandPanel = false, asRulesPanel = false
   STATE.helpReturnFs = openedFromFs;
   STATE.helpOpen = true;
   STATE.helpSearching = false;
+  lastPanelOpenedAt = nowMs();
   STATE.helpFilter = '';
   openHelpSearchInput(asCommandPanel, asRulesPanel);
 }
