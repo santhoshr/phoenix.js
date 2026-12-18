@@ -66,6 +66,11 @@ export function focusWindowReliably(win: Window): void {
   try {
     const app = win.app();
     if (app) {
+      try {
+        if (app.isHidden()) {
+          app.show();
+        }
+      } catch (e) {}
       let curPid = 0;
       let targetPid = 0;
       try {
@@ -74,11 +79,15 @@ export function focusWindowReliably(win: Window): void {
         targetPid = app.processIdentifier();
       } catch (e) {}
       // On macOS, win.focus() (AXMain) can return true without switching the frontmost
-      // NSRunningApplication away from Finder/another app. Always activate the owning app
-      // first when switching across PIDs (skipped for same-PID to preserve native tab groups).
+      // NSRunningApplication away from Finder/another app, OR return false on hidden/SwiftUI
+      // apps (like System Settings) before calling app.focus(). Always activate and focus
+      // the owning app when switching across PIDs (skipped for same-PID to preserve native tabs).
       if (!curPid || !targetPid || curPid !== targetPid) {
         try {
           app.activate();
+        } catch (e) {}
+        try {
+          app.focus();
         } catch (e) {}
       }
     }
@@ -351,10 +360,16 @@ export function unparkWindow(winHash: number): boolean {
   const meta = STATE.windows[h];
   if (meta) {
     meta.lastAppliedRect = null;
-    if (meta.win && CONFIG.HIDE_STRATEGY === 'minimize') {
+    if (meta.win) {
       try {
-        if (meta.win.isMinimized()) meta.win.unminimize();
+        const app = meta.win.app();
+        if (app && app.isHidden()) app.show();
       } catch (e) {}
+      if (CONFIG.HIDE_STRATEGY === 'minimize') {
+        try {
+          if (meta.win.isMinimized()) meta.win.unminimize();
+        } catch (e) {}
+      }
     }
   }
   STATE.parked.delete(h);

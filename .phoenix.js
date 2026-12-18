@@ -1306,7 +1306,13 @@
     "com.apple.WindowManager",
     "com.apple.dock",
     "com.apple.loginwindow",
-    "com.apple.UserNotificationCenter"
+    "com.apple.UserNotificationCenter",
+    "com.apple.accessibility.universalAccessAuthWarn",
+    "com.apple.SecurityAgent"
+  ]);
+  var IGNORED_APP_NAMES = /* @__PURE__ */ new Set([
+    "phoenix-hlwm-bg",
+    "universalaccessauthwarn"
   ]);
   function isManageableWindow(win, allowUntitled) {
     if (!win) return false;
@@ -1319,7 +1325,7 @@
       const bid = app.bundleIdentifier();
       if (bid && IGNORED_BUNDLE_IDS.has(bid)) return false;
       const appName = app.name();
-      if (appName && appName.trim().toLowerCase() === "phoenix-hlwm-bg") return false;
+      if (appName && IGNORED_APP_NAMES.has(appName.trim().toLowerCase())) return false;
       const sz = win.size();
       if (!sz || sz.width < 100 || sz.height < 60) return false;
       if (!allowUntitled) {
@@ -2355,7 +2361,7 @@
       sessionHeaderQueued = true;
       const mode = STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm";
       chunk = `
-===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-18 13:30"} =====
+===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-18 15:10"} =====
 ` + chunk;
     }
     const script = [
@@ -10978,6 +10984,12 @@
     try {
       const app = win.app();
       if (app) {
+        try {
+          if (app.isHidden()) {
+            app.show();
+          }
+        } catch (e) {
+        }
         let curPid = 0;
         let targetPid = 0;
         try {
@@ -10989,6 +11001,10 @@
         if (!curPid || !targetPid || curPid !== targetPid) {
           try {
             app.activate();
+          } catch (e) {
+          }
+          try {
+            app.focus();
           } catch (e) {
           }
         }
@@ -11219,10 +11235,17 @@
     const meta = STATE.windows[h];
     if (meta) {
       meta.lastAppliedRect = null;
-      if (meta.win && CONFIG.HIDE_STRATEGY === "minimize") {
+      if (meta.win) {
         try {
-          if (meta.win.isMinimized()) meta.win.unminimize();
+          const app = meta.win.app();
+          if (app && app.isHidden()) app.show();
         } catch (e) {
+        }
+        if (CONFIG.HIDE_STRATEGY === "minimize") {
+          try {
+            if (meta.win.isMinimized()) meta.win.unminimize();
+          } catch (e) {
+          }
         }
       }
     }
@@ -21572,7 +21595,7 @@ ${pct}${padLine}`;
     const tSyncMs = Date.now() - tSync0;
     const tPostSyncScheduled = Date.now();
     STATE.startupDebugLog = [
-      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-18 13:30"}`,
+      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-18 15:10"}`,
       `scriptLoad=${tScriptMs}ms (registerEvents=${tEvMs}ms, registerKeys=${tKeyMs}ms)`,
       `firstTimerDelay=${tFirstTimerDelayMs}ms (expected ~50ms) | syncExistingWindows=${tSyncMs}ms`,
       syncReport

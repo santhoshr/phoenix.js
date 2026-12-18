@@ -23,6 +23,13 @@ export const IGNORED_BUNDLE_IDS = new Set<string>([
   'com.apple.dock',
   'com.apple.loginwindow',
   'com.apple.UserNotificationCenter',
+  'com.apple.accessibility.universalAccessAuthWarn',
+  'com.apple.SecurityAgent',
+]);
+
+const IGNORED_APP_NAMES = new Set<string>([
+  'phoenix-hlwm-bg',
+  'universalaccessauthwarn',
 ]);
 
 export function isManageableWindow(win: Window | null | undefined, allowUntitled?: boolean): boolean {
@@ -36,7 +43,7 @@ export function isManageableWindow(win: Window | null | undefined, allowUntitled
     const bid = app.bundleIdentifier();
     if (bid && IGNORED_BUNDLE_IDS.has(bid)) return false;
     const appName = app.name();
-    if (appName && appName.trim().toLowerCase() === 'phoenix-hlwm-bg') return false;
+    if (appName && IGNORED_APP_NAMES.has(appName.trim().toLowerCase())) return false;
     const sz = win.size();
     if (!sz || sz.width < 100 || sz.height < 60) return false;
     // Filter out phantom/backdrop untitled AXStandardWindow elements (e.g. Finder desktop / helper layers)
