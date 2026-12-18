@@ -250,15 +250,23 @@ export function routeWindowToActiveSplit(win: Window | null | undefined, options
     return false;
   }
 
-  // If this is a new native macOS tab (Cmd+T in Ghostty/Finder/Safari) inside an already-tracked
-  // NSWindowTabGroup, adopt it into the existing window entry instead of creating a phantom tile!
-  const tabOwnerHash = findNativeTabGroupOwnerHash(win);
-  if (tabOwnerHash && !findExistingRegisteredHash(win)) {
-    dlog('route', () => `ADOPT native-tab ${fmtWin(win)} into #${tabOwnerHash} (${STATE.windows[tabOwnerHash]?.title || '?'})`);
-    adoptNativeTabIntoExistingEntry(tabOwnerHash, win);
-    renderPersistentHUD();
-    renderFrameTabBars();
-    return true;
+  // If this is a new native macOS tab (Cmd+T / tab switch in Ghostty/Finder/Safari) inside an
+  // already-tracked NSWindowTabGroup, adopt it into the existing window entry instead of
+  // creating a duplicate tile (which in `max` frames would park the shared physical window!).
+  const existingReg = findExistingRegisteredHash(win);
+  const existingRegLoc = existingReg !== null ? findWindowLocation(existingReg) : null;
+  if (!existingRegLoc) {
+    const tabOwnerHash = findNativeTabGroupOwnerHash(win);
+    if (tabOwnerHash && tabOwnerHash !== existingReg) {
+      if (existingReg !== null) {
+        delete STATE.windows[existingReg];
+      }
+      dlog('route', () => `ADOPT native-tab ${fmtWin(win)} into #${tabOwnerHash} (${STATE.windows[tabOwnerHash]?.title || '?'})`);
+      adoptNativeTabIntoExistingEntry(tabOwnerHash, win);
+      renderPersistentHUD();
+      renderFrameTabBars();
+      return true;
+    }
   }
 
   const h = registerWindow(win);
@@ -269,6 +277,21 @@ export function routeWindowToActiveSplit(win: Window | null | undefined, options
     dlog('route', () => `REJECT already-located #${h} (${existingLoc.type}) ${fmtWin(win)}`);
     return false;
   }
+
+  const clearRecentActivateUrgentForSamePid = (): void => {
+    const newPid = STATE.windows[h]?.pid;
+    if (existingLoc || !newPid) return;
+    const attachNow = nowMs();
+    for (const [uh, entry] of Array.from(STATE.urgent.entries())) {
+      if (
+        entry.reason === 'activate' &&
+        attachNow - entry.at <= 3000 &&
+        STATE.windows[uh]?.pid === newPid
+      ) {
+        STATE.urgent.delete(uh);
+      }
+    }
+  };
 
   // One-shot exec_on_tag routing: send the next newly opened window to the armed workspace or Scratchpad
   if (!existingLoc && STATE.pendingSpawnOnTag) {
@@ -309,6 +332,7 @@ export function routeWindowToActiveSplit(win: Window | null | undefined, options
               targetTiledFrame: destFrame,
             });
             if (attached) {
+              clearRecentActivateUrgentForSamePid();
               STATE.armedEmptyFrame = null;
               applyLayout(scrSpawn, {
                 forceResize: true,
@@ -335,7 +359,9 @@ export function routeWindowToActiveSplit(win: Window | null | undefined, options
       return false;
     }
     if (ruleOutcome === 'handled') {
+      clearRecentActivateUrgentForSamePid();
       STATE.armedEmptyFrame = null;
+      renderPersistentHUD();
       return true;
     }
   }
@@ -355,6 +381,7 @@ export function routeWindowToActiveSplit(win: Window | null | undefined, options
     targetTiledFrame: targetFrame,
   });
   if (attached) {
+    clearRecentActivateUrgentForSamePid();
     dlog(
       'route',
       () =>
@@ -403,13 +430,13 @@ export function pollAppForNewWindow(app: App | null | undefined): void {
         for (let i = 0; i < candidates.length; i++) {
           const mw = candidates[i];
           if (!mw || !isManageableWindow(mw, true)) continue;
-          const h = registerWindow(mw);
-          if (!h) continue;
-          const loc = findWindowLocation(h);
+          const existing = findExistingRegisteredHash(mw);
+          const loc = existing !== null ? findWindowLocation(existing) : null;
           if (!loc) {
-            dlog('route', () => `poll route unlocated #${h} ${fmtWin(mw)}`);
+            dlog('route', () => `poll route unlocated ${fmtWin(mw)}`);
             routeWindowToActiveSplit(mw, { allowUntitled: true, allowMoveExisting: false, src: 'poll' });
           } else {
+            const h = existing!;
             // Re-check STATE.armedEmptyFrame on every iteration (cleared once a window attaches)
             // and only pull the app's primary window (i === 0), never all sibling windows.
             const armed = Boolean(
@@ -992,15 +1019,15 @@ export function registerEvents(): void {
       dlog('route', () => `unmin-defer (guarded) ${fmtWin(win)}`);
       deferPastGuard(() => {
         if (!isManageableWindow(win, true)) return;
-        const h = registerWindow(win);
-        if (!h || findWindowLocation(h)) return;
+        const h = findExistingRegisteredHash(win);
+        if (h && findWindowLocation(h)) return;
         routeWindowToActiveSplit(win, { allowUntitled: true, allowMoveExisting: false, src: 'guarded-unmin' });
       });
       return;
     }
     if (!isManageableWindow(win, true)) return;
-    const h = registerWindow(win);
-    if (!h || findWindowLocation(h)) return;
+    const h = findExistingRegisteredHash(win);
+    if (h && findWindowLocation(h)) return;
     routeWindowToActiveSplit(win, { allowUntitled: true, allowMoveExisting: false, src: 'unmin' });
   });
 
@@ -1347,10 +1374,7 @@ export function registerEvents(): void {
       if (nowMs() - lastUntrackedAdoptAt < 100) return;
       lastUntrackedAdoptAt = nowMs();
       if (isManageableWindow(win, true)) {
-        const nh = registerWindow(win);
-        if (nh && !findWindowLocation(nh)) {
-          routeWindowToActiveSplit(win, { allowUntitled: true, allowMoveExisting: false, src: 'move-adopt' });
-        }
+        routeWindowToActiveSplit(win, { allowUntitled: true, allowMoveExisting: false, src: 'move-adopt' });
       }
       return;
     }
@@ -1478,6 +1502,8 @@ function sweepFrontmostAppForOrphans(): void {
     return;
   }
   const now = nowMs();
+  const usesNativeTabs = appUsesNativeMacOSTabs(app);
+  let recentOnScreen: Window[] | null | undefined;
   for (const w of wins) {
     let rawHash = 0;
     try {
@@ -1502,6 +1528,30 @@ function sweepFrontmostAppForOrphans(): void {
       continue;
     }
     if (!vis) continue;
+    // On macOS, PHWindow.isVisible() returns true for inactive NSWindowTabGroup tabs too.
+    // For native-tab apps, require the window to be actually on-screen in WindowServer
+    // (Window.recent()) so background tabs are never swept and re-adopted every tick.
+    if (usesNativeTabs) {
+      if (recentOnScreen === undefined) {
+        try {
+          recentOnScreen = Window.recent() || [];
+        } catch (e) {
+          recentOnScreen = null;
+        }
+      }
+      if (
+        recentOnScreen &&
+        !recentOnScreen.some((rw) => {
+          try {
+            return rw.isEqual(w);
+          } catch (e) {
+            return false;
+          }
+        })
+      ) {
+        continue;
+      }
+    }
     // Never sweep a window parked off-screen (e.g. at parkPoint(scr) from another workspace).
     try {
       const wf = w.frame();
