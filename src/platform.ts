@@ -284,3 +284,73 @@ export function quitHost(): void {
     Task.run('/usr/bin/killall', ['Phoenix']);
   } catch (e) {}
 }
+
+export type SystemThemeMode = 'dark' | 'light' | 'toggle';
+
+export function setSystemTheme(
+  mode: SystemThemeMode,
+  onDone?: (res: { ok: boolean; mode?: 'dark' | 'light'; message: string }) => void
+): void {
+  if (isLinux()) {
+    const script = [
+      'target="$1"',
+      'if command -v dconf >/dev/null 2>&1; then',
+      '  if [ "$target" = "toggle" ]; then',
+      '    cur="$(dconf read /org/gnome/desktop/interface/color-scheme 2>/dev/null || true)"',
+      '    if [ "$cur" = "\'prefer-dark\'" ]; then target="light"; else target="dark"; fi',
+      '  fi',
+      '  if [ "$target" = "dark" ]; then',
+      '    dconf write /org/gnome/desktop/interface/color-scheme "\'prefer-dark\'" && dconf write /org/gnome/desktop/interface/gtk-theme "\'Adwaita-dark\'"',
+      '  else',
+      '    dconf write /org/gnome/desktop/interface/color-scheme "\'prefer-light\'" && dconf write /org/gnome/desktop/interface/gtk-theme "\'Adwaita\'"',
+      '  fi',
+      '  printf "%s\\n" "$target"',
+      'elif command -v gsettings >/dev/null 2>&1; then',
+      '  if [ "$target" = "toggle" ]; then',
+      '    cur="$(gsettings get org.gnome.desktop.interface color-scheme 2>/dev/null || true)"',
+      '    if [ "$cur" = "\'prefer-dark\'" ]; then target="light"; else target="dark"; fi',
+      '  fi',
+      '  if [ "$target" = "dark" ]; then',
+      '    gsettings set org.gnome.desktop.interface color-scheme prefer-dark && gsettings set org.gnome.desktop.interface gtk-theme Adwaita-dark',
+      '  else',
+      '    gsettings set org.gnome.desktop.interface color-scheme prefer-light && gsettings set org.gnome.desktop.interface gtk-theme Adwaita',
+      '  fi',
+      '  printf "%s\\n" "$target"',
+      'else',
+      '  echo "Neither dconf nor gsettings found" >&2',
+      '  exit 1',
+      'fi',
+    ].join('\n');
+    Task.run('/bin/sh', ['-c', script, '_', mode], (task) => {
+      if (!onDone) return;
+      if (task.status === 0) {
+        const out = String(task.output || '').trim();
+        const applied: 'dark' | 'light' = out === 'light' ? 'light' : 'dark';
+        onDone({ ok: true, mode: applied, message: `Theme: ${applied}` });
+      } else {
+        const err = String(task.error || task.output || 'failed').trim();
+        onDone({ ok: false, message: `Theme error: ${err}` });
+      }
+    });
+    return;
+  }
+  if (isWindows()) {
+    if (onDone) onDone({ ok: false, message: 'Theme toggle not supported on Windows' });
+    return;
+  }
+  const osa =
+    mode === 'toggle'
+      ? 'tell application "System Events" to tell appearance preferences to set dark mode to not dark mode\ntell application "System Events" to tell appearance preferences to get dark mode'
+      : `tell application "System Events" to tell appearance preferences to set dark mode to ${mode === 'dark' ? 'true' : 'false'}\ntell application "System Events" to tell appearance preferences to get dark mode`;
+  Task.run('/usr/bin/osascript', ['-e', osa], (task) => {
+    if (!onDone) return;
+    if (task.status === 0) {
+      const out = String(task.output || '').trim().toLowerCase();
+      const applied: 'dark' | 'light' = out === 'true' ? 'dark' : 'light';
+      onDone({ ok: true, mode: applied, message: `Theme: ${applied}` });
+    } else {
+      const err = String(task.error || task.output || 'failed').trim();
+      onDone({ ok: false, message: `Theme error: ${err}` });
+    }
+  });
+}

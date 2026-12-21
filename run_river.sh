@@ -143,9 +143,11 @@ if [[ -n "$ATTACH_DISPLAY" ]]; then
 fi
 
 # 4. Detect nested vs. TTY mode
+IS_TTY=0
 if [[ -n "${WAYLAND_DISPLAY:-}" || -n "${DISPLAY:-}" ]]; then
   echo "[run_river] Detected active graphical session -> launching River NESTED..."
 else
+  IS_TTY=1
   echo "[run_river] Detected TTY -> launching River natively on DRM/KMS..."
   export XDG_SESSION_TYPE=wayland
   export XDG_CURRENT_DESKTOP=river
@@ -180,12 +182,20 @@ if [[ -n "$SCALE_FACTOR" ]]; then
   SCALE_ARGS=(--scale "$SCALE_FACTOR")
 fi
 WM_CMD="$(printf '%q ' "$BIN_PATH" --debug --config "$CONFIG_PATH" "${SCALE_ARGS[@]}" "${EXTRA_ARGS[@]}")"
+PRELUDE_CMDS=()
+if [[ "$IS_TTY" -eq 1 ]] && command -v dbus-update-activation-environment >/dev/null 2>&1; then
+  PRELUDE_CMDS+=("dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE >/dev/null 2>&1 || true")
+fi
 if [[ -n "$RESOLUTION" ]]; then
   WLR_CMD="wlr-randr --output DP-2 --mode $(printf '%q' "$RESOLUTION")"
   if [[ -n "$SCALE_FACTOR" ]]; then
     WLR_CMD="$WLR_CMD --scale $(printf '%q' "$SCALE_FACTOR")"
   fi
-  WM_CMD="$WLR_CMD || true; exec $WM_CMD"
+  PRELUDE_CMDS+=("$WLR_CMD || true")
+fi
+if [[ "${#PRELUDE_CMDS[@]}" -gt 0 ]]; then
+  PRELUDE_STR="$(IFS='; '; echo "${PRELUDE_CMDS[*]}")"
+  WM_CMD="$PRELUDE_STR; exec $WM_CMD"
 fi
 
 # Ensure river (and wlr-randr when --scale or resolution is requested) are available, falling back to nix-shell

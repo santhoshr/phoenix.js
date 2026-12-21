@@ -1,4 +1,5 @@
-import { copyText, launchNewTerminal, quitHost, runShell, shellPromptTitle } from './platform';
+import { copyText, launchNewTerminal, quitHost, runShell, setSystemTheme, shellPromptTitle } from './platform';
+import type { SystemThemeMode } from './platform';
 import { applyDebugCommand, buildDebugReport } from './debug';
 import {
   findPreviousTabInCurrentContext,
@@ -2012,6 +2013,15 @@ const HELP_PALETTE_COMMANDS: HelpPaletteCommand[] = [
     },
   },
   {
+    name: 'theme',
+    desc: 'Switch system dark/light mode: theme [dark|light|toggle] (default: toggle)',
+    run: () => {
+      setSystemTheme('toggle', (res) => {
+        notifyToast(res.message, 1.8);
+      });
+    },
+  },
+  {
     name: 're',
     aliases: ['restart', 'reload'],
     desc: 'Reload Phoenix configuration (Phoenix.reload)',
@@ -3600,6 +3610,24 @@ function openHelpSearchInput(asCommandMode = false, asRulesMode = false): void {
         closeHelpOverlay();
         const res = applyDebugCommand(debugArgs);
         notifyToast(res.ok ? `[debug] ${res.message}` : `⚠ ${res.message}`, 2.2);
+        return;
+      }
+      if (/^theme\s+/i.test(cmdQuery)) {
+        const rawArg = cmdQuery.replace(/^theme\s+/i, '').trim().toLowerCase();
+        recordCommandHistory(cmdQuery);
+        closeHelpOverlay();
+        if (rawArg === 'dark' || rawArg === 'light' || rawArg === 'toggle') {
+          const mode: SystemThemeMode = rawArg;
+          const runner = () => {
+            setSystemTheme(mode, (res) => {
+              notifyToast(res.message, 1.8);
+            });
+          };
+          recordLastExecutedAction(`theme ${mode}`, runner);
+          runner();
+        } else {
+          notifyToast('Usage: theme [dark|light|toggle]', 1.8);
+        }
         return;
       }
       const canonicalPaletteName = (name: string): string => {
