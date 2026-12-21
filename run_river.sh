@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
+ROOT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
 CONFIG_PATH="$ROOT_DIR/.phoenix.js"
 BUILD_PROFILE="release"
 FORCE_BUILD=0
@@ -188,18 +189,36 @@ if [[ -n "$RESOLUTION" ]]; then
 fi
 
 # Ensure river (and wlr-randr when --scale or resolution is requested) are available, falling back to nix-shell
+find_real_river() {
+  local candidate resolved
+  while IFS= read -r candidate; do
+    resolved="$(readlink -f "$candidate" 2>/dev/null || true)"
+    if [[ -n "$resolved" && "$resolved" != "$SCRIPT_PATH" ]]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done < <(type -aP river 2>/dev/null || true)
+  return 1
+}
+
 NEED_PKGS=()
-command -v river >/dev/null 2>&1 || NEED_PKGS+=("river")
+RIVER_BIN="$(find_real_river || true)"
+if [[ -z "$RIVER_BIN" ]]; then
+  NEED_PKGS+=("river")
+  RIVER_CMD="river"
+else
+  RIVER_CMD="$RIVER_BIN"
+fi
 if [[ -n "$SCALE_FACTOR" || -n "$RESOLUTION" ]] && ! command -v wlr-randr >/dev/null 2>&1; then
   NEED_PKGS+=("wlr-randr")
 fi
 
 if [[ "${#NEED_PKGS[@]}" -eq 0 ]]; then
   echo "[run_river] Launching River..."
-  exec river -c "$WM_CMD"
+  exec "$RIVER_BIN" -c "$WM_CMD"
 elif command -v nix-shell >/dev/null 2>&1; then
   echo "[run_river] Missing (${NEED_PKGS[*]}); launching via nix-shell..."
-  exec nix-shell -p "${NEED_PKGS[@]}" --run "river -c $(printf '%q' "$WM_CMD")"
+  exec nix-shell -p "${NEED_PKGS[@]}" --run "$(printf '%q' "$RIVER_CMD") -c $(printf '%q' "$WM_CMD")"
 else
   echo "[run_river] Error: missing required tools: ${NEED_PKGS[*]}" >&2
   exit 1
