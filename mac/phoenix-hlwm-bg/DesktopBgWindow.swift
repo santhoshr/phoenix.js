@@ -408,7 +408,9 @@ final class DesktopBgWindow: NSPanel {
             backing: .buffered,
             defer: false
         )
-        level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) + 1)
+        // Sit just above Finder's desktop icon window (still far below normal app windows)
+        // so clicks on empty frames and fnwm frame tab strips reach DesktopBgView instead of Finder.
+        level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
         collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]
         ignoresMouseEvents = false
         hidesOnDeactivate = false
