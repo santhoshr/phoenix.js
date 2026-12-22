@@ -10,6 +10,11 @@ struct LiveHudPad: Codable, Equatable {
     var right: Double = 0
     var bottom: Double = 0
     var left: Double = 0
+    var barTop: Double?
+    var barBottom: Double?
+
+    var resolvedBarTop: CGFloat { CGFloat(max(0.0, (barTop ?? 0.0).rounded())) }
+    var resolvedBarBottom: CGFloat { CGFloat(max(0.0, (barBottom ?? 0.0).rounded())) }
 }
 
 struct LiveHudFrame: Codable, Equatable {
@@ -169,7 +174,9 @@ struct LiveHudSnapshot: Codable, Equatable {
         let htKey = isNotionMode ? "" : headerTabsKey()
         // Floating indicator (before clock) and ws_bar buttons need float data
         // in every mode.
-        var s = "\(prefix)htype:\(hType)|m:\(minuteBucket)|t:\(resolvedTitle)|f:\((floating ?? false) ? 1 : 0)|p:\((paused ?? false) ? 1 : 0)|hv:\((hudVisible ?? false) ? 1 : 0)\(htKey)|"
+        let bt = Int(pad?.resolvedBarTop ?? 0)
+        let bb = Int(pad?.resolvedBarBottom ?? 0)
+        var s = "\(prefix)htype:\(hType)|bt:\(bt)|bb:\(bb)|m:\(minuteBucket)|t:\(resolvedTitle)|f:\((floating ?? false) ? 1 : 0)|p:\((paused ?? false) ? 1 : 0)|hv:\((hudVisible ?? false) ? 1 : 0)\(htKey)|"
         s += floatingBarsKey()
         s += "fc:\(floatCount)|sp:\(spCount ?? 0):\((spVisible ?? false) ? 1 : 0):\((spFocused ?? false) ? 1 : 0)|vm:\(vmCount ?? 0):\((vmActive ?? false) ? 1 : 0)|"
         for w in resolvedWorkspaces {
@@ -238,7 +245,10 @@ func formatLocalClockParts() -> (String, String, String) {
     guard localtime_r(&now, &tm) != nil else {
         return ("", "", "")
     }
-    let hhmm = String(format: "%02d:%02d", tm.tm_hour, tm.tm_min)
+    let rawHour = Int(tm.tm_hour)
+    let hour12 = (rawHour % 12 == 0) ? 12 : (rawHour % 12)
+    let ampm = rawHour >= 12 ? "PM" : "AM"
+    let hhmm = String(format: "%02d:%02d %@", hour12, tm.tm_min, ampm)
     let midDate = String(format: ", %04d-%02d-", tm.tm_year + 1900, tm.tm_mon + 1)
     let dd = String(format: "%02d", tm.tm_mday)
     return (hhmm, midDate, dd)

@@ -361,8 +361,15 @@ public sealed class TopBarForm : Form
     public void UpdateSnapshot(LiveHudSnapshot snapshot, Rectangle monitorWorkArea, uint dpi, bool hiddenByFullscreen = false, bool forceRepaint = false)
     {
         _snapshot = snapshot;
+        float scale = Math.Max(1.0f, dpi / 96.0f);
+        int padTop = (!HeaderOnly && !BandOnly && snapshot.Pad is not null && snapshot.Pad.BarTop > 0)
+            ? (int)Math.Ceiling(snapshot.Pad.BarTop * scale)
+            : 0;
+        int padBottom = (!HeaderOnly && !BandOnly && snapshot.Pad is not null && snapshot.Pad.BarBottom > 0)
+            ? (int)Math.Ceiling(snapshot.Pad.BarBottom * scale)
+            : 0;
         int rowH = ComputeBarHeight(dpi);
-        int barH = rowH * (HeaderOnly && !BandOnly ? snapshot.HeaderBarRows : 1);
+        int barH = rowH * (HeaderOnly && !BandOnly ? snapshot.HeaderBarRows : 1) + padTop + padBottom;
         int barTop = (!HeaderOnly && snapshot.IsNotionMode)
             ? (monitorWorkArea.Bottom - barH)
             : monitorWorkArea.Top + (BandOnly ? rowH : 0);
@@ -370,7 +377,6 @@ public sealed class TopBarForm : Form
         bool boundsChanged = _targetBounds != bounds;
         _targetBounds = bounds;
 
-        float scale = Math.Max(1.0f, dpi / 96.0f);
         float nextFontPx = Math.Clamp(11.5f * scale, 9.0f, 48.0f);
         if (Math.Abs(nextFontPx - _fontPixelSize) > 0.25f)
         {
@@ -508,6 +514,15 @@ public sealed class TopBarForm : Form
             return;
         }
 
+        int barPadTop = (snap?.Pad is not null && snap.Pad.BarTop > 0)
+            ? (int)Math.Ceiling(snap.Pad.BarTop * scale)
+            : 0;
+        int barPadBottom = (snap?.Pad is not null && snap.Pad.BarBottom > 0)
+            ? (int)Math.Ceiling(snap.Pad.BarBottom * scale)
+            : 0;
+        int contentY = barPadTop;
+        int contentH = Math.Max(1, Height - barPadTop - barPadBottom);
+
         if (snap is not null)
         {
             int maxTagsRight = (int)(Width * 0.65f);
@@ -520,39 +535,39 @@ public sealed class TopBarForm : Form
 
                 if (w.Active)
                 {
-                    g.FillRectangle(activeBrush, cursorX, 0, pillW, Height);
-                    DrawSegment(g, label, cursorX + padX, textW, OccupiedTagFg);
+                    g.FillRectangle(activeBrush, cursorX, contentY, pillW, contentH);
+                    DrawSegment(g, label, cursorX + padX, textW, OccupiedTagFg, contentY, contentH);
                 }
                 else if (w.Urgent)
                 {
-                    g.FillRectangle(urgentBrush, cursorX, 0, pillW, Height);
-                    DrawSegment(g, label, cursorX + padX, textW, OccupiedTagFg);
+                    g.FillRectangle(urgentBrush, cursorX, contentY, pillW, contentH);
+                    DrawSegment(g, label, cursorX + padX, textW, OccupiedTagFg, contentY, contentH);
                 }
                 else if (w.Visible)
                 {
-                    g.FillRectangle(visibleBrush, cursorX, 0, pillW, Height);
-                    DrawSegment(g, label, cursorX + padX, textW, visibleTagFg);
+                    g.FillRectangle(visibleBrush, cursorX, contentY, pillW, contentH);
+                    DrawSegment(g, label, cursorX + padX, textW, visibleTagFg, contentY, contentH);
                 }
                 else
                 {
                     var fg = w.Count > 0 ? OccupiedTagFg : emptyTagFg;
-                    DrawSegment(g, label, cursorX + padX, textW, fg);
+                    DrawSegment(g, label, cursorX + padX, textW, fg, contentY, contentH);
                 }
-                _hitRegions.Add(new HitRegion(new Rectangle(cursorX, 0, pillW, Height), "ws", WsIndex: w.Index));
+                _hitRegions.Add(new HitRegion(new Rectangle(cursorX, contentY, pillW, contentH), "ws", WsIndex: w.Index));
                 cursorX += pillW;
             }
 
             // Separator after tags
             const string sep = "| ";
             int sepW = MeasureWidth(g, sep);
-            DrawSegment(g, sep, cursorX, sepW, sepColor);
+            DrawSegment(g, sep, cursorX, sepW, sepColor, contentY, contentH);
             cursorX += sepW;
         }
 
         // Compute right-aligned clock and status badges first so title, ws_bar,
         // and center-aligned headerTabs stay clear of badges and the clock.
         var now = DateTime.Now;
-        string hhmm = now.ToString("HH:mm", CultureInfo.InvariantCulture);
+        string hhmm = now.ToString("hh:mm tt", CultureInfo.InvariantCulture);
         string midDate = now.ToString(", yyyy-MM-", CultureInfo.InvariantCulture);
         string dd = now.ToString("dd", CultureInfo.InvariantCulture);
         const string sepL = "| ";
@@ -587,10 +602,10 @@ public sealed class TopBarForm : Form
                 if (bx <= cursorX + 4) return;
                 if (highlight)
                 {
-                    g.FillRectangle(activeBrush, bx, 0, bw, Height);
+                    g.FillRectangle(activeBrush, bx, contentY, bw, contentH);
                 }
-                DrawSegment(g, text, bx + badgePad, tw, highlight ? OccupiedTagFg : titleFg);
-                _hitRegions.Add(new HitRegion(new Rectangle(bx, 0, bw, Height), "badge", Badge: badgeId));
+                DrawSegment(g, text, bx + badgePad, tw, highlight ? OccupiedTagFg : titleFg, contentY, contentH);
+                _hitRegions.Add(new HitRegion(new Rectangle(bx, contentY, bw, contentH), "badge", Badge: badgeId));
                 badgeRight = bx - badgeGap;
             }
 
@@ -600,9 +615,9 @@ public sealed class TopBarForm : Form
                 int bw = tw + badgePad * 2;
                 int bx = badgeRight - bw;
                 if (bx <= cursorX + 4) return;
-                g.FillRectangle(highlight ? activeBrush : panelBrush, bx, 1, bw, Math.Max(1, Height - 2));
-                DrawSegment(g, text, bx + badgePad, tw, highlight ? OccupiedTagFg : titleFg);
-                _hitRegions.Add(new HitRegion(new Rectangle(bx, 0, bw, Height), "panel", Badge: panelId));
+                g.FillRectangle(highlight ? activeBrush : panelBrush, bx, contentY + 1, bw, Math.Max(1, contentH - 2));
+                DrawSegment(g, text, bx + badgePad, tw, highlight ? OccupiedTagFg : titleFg, contentY, contentH);
+                _hitRegions.Add(new HitRegion(new Rectangle(bx, contentY, bw, contentH), "panel", Badge: panelId));
                 badgeRight = bx - badgeGap;
             }
 
@@ -626,11 +641,11 @@ public sealed class TopBarForm : Form
             rightLimitX = badgeRight;
         }
 
-        DrawSegment(g, sepL, rx, wSepL, sepColor); rx += wSepL;
-        DrawSegment(g, hhmm, rx, wHm, titleFg); rx += wHm;
-        DrawSegment(g, midDate, rx, wMid, dateMidFg); rx += wMid;
-        DrawSegment(g, dd, rx, wDd, titleFg); rx += wDd;
-        DrawSegment(g, sepR, rx, wSepR, sepColor);
+        DrawSegment(g, sepL, rx, wSepL, sepColor, contentY, contentH); rx += wSepL;
+        DrawSegment(g, hhmm, rx, wHm, titleFg, contentY, contentH); rx += wHm;
+        DrawSegment(g, midDate, rx, wMid, dateMidFg, contentY, contentH); rx += wMid;
+        DrawSegment(g, dd, rx, wDd, titleFg, contentY, contentH); rx += wDd;
+        DrawSegment(g, sepR, rx, wSepR, sepColor, contentY, contentH);
 
         if (snap is not null)
         {
@@ -652,10 +667,10 @@ public sealed class TopBarForm : Form
                     if (maxTitleW > 24)
                     {
                         string clipped = title.Length > 64 ? string.Concat(title.AsSpan(0, 63), "~") : title;
-                        var titleRect = new Rectangle(cursorX, 0, maxTitleW, Height);
+                        var titleRect = new Rectangle(cursorX, contentY, maxTitleW, contentH);
                         TextRenderer.DrawText(g, clipped, _font, titleRect, titleFg, TitleDrawFlags);
                         int drawnTitleW = Math.Min(MeasureWidth(g, clipped), maxTitleW);
-                        _hitRegions.Add(new HitRegion(new Rectangle(cursorX, 0, drawnTitleW, Height), "title", Label: clipped));
+                        _hitRegions.Add(new HitRegion(new Rectangle(cursorX, contentY, drawnTitleW, contentH), "title", Label: clipped));
                         wsRegionMin = cursorX + drawnTitleW;
                     }
                 }
@@ -666,11 +681,11 @@ public sealed class TopBarForm : Form
                 {
                     const string div = "| ";
                     int divW = MeasureWidth(g, div);
-                    DrawSegment(g, div, wsRegionMin + (int)Math.Round(4.0f * scale), divW, sepColor);
+                    DrawSegment(g, div, wsRegionMin + (int)Math.Round(4.0f * scale), divW, sepColor, contentY, contentH);
                     wsRegionMin += (int)Math.Round(4.0f * scale) + divW;
                 }
                 int regionMax = Math.Max(wsRegionMin + 24, rightLimitX);
-                DrawFloatingRows(g, snap, scale, 0, Height, regionMin: wsRegionMin, regionMax: regionMax);
+                DrawFloatingRows(g, snap, scale, contentY, contentH, regionMin: wsRegionMin, regionMax: regionMax);
             }
         }
 
@@ -684,16 +699,18 @@ public sealed class TopBarForm : Form
                 g, ht, isNotion: false, scale,
                 cursorX + (int)Math.Round(8.0f * scale),
                 rightLimitX - (int)Math.Round(4.0f * scale),
-                emptyTagFg);
+                emptyTagFg,
+                contentY,
+                contentH);
             string title = (snap.EffectiveTitle ?? string.Empty).Trim();
             int titleLimitX = drawnLeftX ?? (rightLimitX - (int)Math.Round(4.0f * scale));
             int maxTitleW = titleLimitX - cursorX - (int)Math.Round(8.0f * scale);
             if (title.Length > 0 && maxTitleW > 32)
             {
-                var titleRect = new Rectangle(cursorX, 0, maxTitleW, Height);
+                var titleRect = new Rectangle(cursorX, contentY, maxTitleW, contentH);
                 TextRenderer.DrawText(g, title, _font, titleRect, titleFg, TitleDrawFlags);
                 int drawnTitleW = Math.Min(MeasureWidth(g, title), maxTitleW);
-                _hitRegions.Add(new HitRegion(new Rectangle(cursorX, 0, drawnTitleW, Height), "title", Label: title));
+                _hitRegions.Add(new HitRegion(new Rectangle(cursorX, contentY, drawnTitleW, contentH), "title", Label: title));
             }
         }
     }
@@ -717,8 +734,11 @@ public sealed class TopBarForm : Form
         float scale,
         int minX,
         int maxRightX,
-        Color emptyTagFg)
+        Color emptyTagFg,
+        int contentY = 0,
+        int contentH = -1)
     {
+        int bandH = contentH > 0 ? contentH : Height;
         int availW = maxRightX - minX;
         if (availW <= 40) return null;
 
@@ -869,7 +889,7 @@ public sealed class TopBarForm : Form
             var it = items[i];
             int bw = (int)Math.Round(it.Width * scaleDown);
             if (bw < 8) continue;
-            var segRect = new Rectangle(gx, 0, bw, Height);
+            var segRect = new Rectangle(gx, contentY, bw, bandH);
             if (tabs.Count > 0)
             {
                 _hitRegions.Add(new HitRegion(
@@ -891,7 +911,7 @@ public sealed class TopBarForm : Form
             }
             if (segRect.Width > textPad * 2 + 4)
             {
-                var labelRect = new Rectangle(segRect.X + textPad, 0, segRect.Width - textPad * 2, Height);
+                var labelRect = new Rectangle(segRect.X + textPad, contentY, segRect.Width - textPad * 2, bandH);
                 TextRenderer.DrawText(g, it.Text, it.Font, labelRect, it.Fg, CenteredTabFlags);
             }
             gx += bw + (i < items.Count - 1 ? segGap : 0);
@@ -1176,9 +1196,9 @@ public sealed class TopBarForm : Form
         return sz.Width;
     }
 
-    private void DrawSegment(Graphics g, string text, int x, int width, Color fg)
+    private void DrawSegment(Graphics g, string text, int x, int width, Color fg, int y = 0, int h = -1)
     {
-        var rect = new Rectangle(x, 0, Math.Max(1, width + 2), Height);
+        var rect = new Rectangle(x, y, Math.Max(1, width + 2), h > 0 ? h : Height);
         TextRenderer.DrawText(g, text, _font, rect, fg, DrawFlags);
     }
 

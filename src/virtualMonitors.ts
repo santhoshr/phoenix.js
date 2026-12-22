@@ -691,6 +691,8 @@ export function createMonitorDraft(ss: ScreenState): MonitorLayoutDraft {
       right: ss.physicalPad?.right || 0,
       bottom: ss.physicalPad?.bottom || 0,
       left: ss.physicalPad?.left || 0,
+      ...(ss.physicalPad?.barTop ? { barTop: ss.physicalPad.barTop } : {}),
+      ...(ss.physicalPad?.barBottom ? { barBottom: ss.physicalPad.barBottom } : {}),
     },
   };
   for (const vm of ss.virtualMonitors) {
@@ -861,7 +863,7 @@ export function draftAdjustGap(draft: MonitorLayoutDraft, delta: number): void {
 
 export function draftAdjustPad(
   draft: MonitorLayoutDraft,
-  side: keyof MonitorPadding,
+  side: 'top' | 'right' | 'bottom' | 'left',
   delta: number
 ): void {
   const cur = draft.pads[draft.selectedId] || { top: 0, right: 0, bottom: 0, left: 0 };

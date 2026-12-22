@@ -335,17 +335,19 @@ export function getEffectivePhysicalBounds(
 ): Rectangle {
   const { physicalBox } = getEffectiveMonitorBoxes(screenState);
   const rawPad = screenState.physicalPad;
+  const scale = scr ? getScreenScale(scr) : getScreenScaleById(screenState.screenId);
+  const barTop = Math.max(0, Math.round(rawPad?.barTop || 0));
+  const barBottom = Math.max(0, Math.round(rawPad?.barBottom || 0));
+  const barExtra =
+    (barTop > 0 ? Math.ceil(barTop * scale) : 0) +
+    (barBottom > 0 ? Math.ceil(barBottom * scale) : 0);
   // In fakeNotionWM + live desktopBg mode, the 18px status bar moves to the bottom:
   // reclaim top bar padding and reserve 18px (DPI-scaled on Windows) at the bottom without mutating saved herbstluftwm padding.
-  const bottomBarH =
-    STATE.fakeNotionWM && STATE.desktopBg
-      ? Math.ceil(18 * (scr ? getScreenScale(scr) : getScreenScaleById(screenState.screenId)))
-      : 0;
+  const bottomBarH = STATE.fakeNotionWM && STATE.desktopBg ? Math.ceil(18 * scale) : 0;
   // A 2-row floating header band extends past the menu bar into client space:
   // reserve the overlap at the top so client title bars never slide under it.
   let topBandOverlap = 0;
   if (STATE.fakeNotionWM && STATE.desktopBg && isFloatingBandHeaderType(STATE.headerType)) {
-    const scale = scr ? getScreenScale(scr) : getScreenScaleById(screenState.screenId);
     const bandH = Math.ceil(2 * 18 * scale);
     let chromeH = 24;
     try {
@@ -361,7 +363,14 @@ export function getEffectivePhysicalBounds(
       ? {
           top: topBandOverlap,
           right: rawPad?.right || 0,
-          bottom: Math.max(bottomBarH, rawPad?.bottom || 0),
+          bottom: Math.max(bottomBarH, rawPad?.bottom || 0) + barExtra,
+          left: rawPad?.left || 0,
+        }
+      : barExtra > 0
+      ? {
+          top: (rawPad?.top || 0) + barExtra,
+          right: rawPad?.right || 0,
+          bottom: rawPad?.bottom || 0,
           left: rawPad?.left || 0,
         }
       : rawPad;

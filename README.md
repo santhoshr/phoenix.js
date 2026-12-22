@@ -279,7 +279,7 @@ Lists active-mode bindings, overrides, app shortcuts, and VM keybinds. Type to f
 Runs any action in `KEYBIND_ACTIONS` or built-in command, with Tab completion and 40-entry `↑`/`↓` history:
 
 - `gap <toggle|+|-|0..40>` — toggle, step ±2px, or set global gap (`CONFIG.GAP`, auto-saved).
-- `pad <all|v h|t v b|t r b l|edge [+/-]px|focus|clear>` — set per-monitor edge padding (auto-saved per physical screen in `physicalPads`; sets `vm.pad` when focused on a VM).
+- `pad <all|v h|t v b|t r b l [barT [barB]]|edge [+/-]px|focus|clear>` — set per-monitor edge padding and optional WS bar top/bottom extension (`barT`, `barB`, or `edge` = `bar_top`/`bar_bottom`, 0..200px). `barT` and `barB` extend the WS bar height above/below its content strip and allocate `barT + barB` in addition to existing padding/bar reservation (e.g. `pad 18 0 0 0 18 0`, `pad 0 0 0 0 0 18`, `pad 18 0 0 0 9 9` to keep clicks away from auto-hidden macOS menubar or Windows taskbar). Auto-saved per physical screen in `physicalPads`; sets `vm.pad` when focused on a VM.
 - `spawn <command>` — execute shell command asynchronously (`sh -c` / `cmd.exe /c`).
 - `desktop_bg <toggle|on|off>` — toggle live desktop background & status bar (Section 12).
 - `demand_auto_jump <none|all|activate|spawn|title|+flag|-flag>` — auto-jump immediately to demanding windows matching selected flags (default `activate`, auto-saved; supports multiple flags e.g. `demand_auto_jump activate spawn` or `+title`).

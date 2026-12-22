@@ -103,6 +103,22 @@ pub struct LiveHudFloatingBar {
     pub window_hash: Option<i64>,
 }
 
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct LiveHudPad {
+    #[serde(default)]
+    pub top: f64,
+    #[serde(default)]
+    pub right: f64,
+    #[serde(default)]
+    pub bottom: f64,
+    #[serde(default)]
+    pub left: f64,
+    #[serde(rename = "barTop", default)]
+    pub bar_top: f64,
+    #[serde(rename = "barBottom", default)]
+    pub bar_bottom: f64,
+}
+
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct LiveHudSnapshot {
     #[serde(default)]
@@ -138,6 +154,8 @@ pub struct LiveHudSnapshot {
     #[serde(default)]
     pub gap: f64,
     #[serde(default)]
+    pub pad: LiveHudPad,
+    #[serde(default)]
     pub floating: bool,
     #[serde(default)]
     pub paused: bool,
@@ -152,6 +170,18 @@ pub struct LiveHudSnapshot {
 impl LiveHudSnapshot {
     pub fn is_notion(&self) -> bool {
         self.mode.eq_ignore_ascii_case("notion")
+    }
+
+    pub fn bar_pad_top(&self) -> u32 {
+        self.pad.bar_top.max(0.0).round() as u32
+    }
+
+    pub fn bar_pad_bottom(&self) -> u32 {
+        self.pad.bar_bottom.max(0.0).round() as u32
+    }
+
+    pub fn bar_logical_height(&self) -> u32 {
+        TOP_BAR_LOGICAL_HEIGHT + self.bar_pad_top() + self.bar_pad_bottom()
     }
 
     pub fn effective_tab_bar_height(&self) -> f32 {
@@ -258,9 +288,11 @@ impl LiveHudSnapshot {
             self.header_type.as_str()
         };
         let mut s = format!(
-            "{}htype:{}|t:{}|f:{}|p:{}|hv:{}|",
+            "{}htype:{}|bt:{}|bb:{}|t:{}|f:{}|p:{}|hv:{}|",
             prefix,
             htype,
+            self.bar_pad_top(),
+            self.bar_pad_bottom(),
             self.title(),
             u8::from(self.floating),
             u8::from(self.paused),
@@ -1232,8 +1264,11 @@ impl TopBarRenderer {
     ) -> Option<(u32, u32, Vec<u8>)> {
         self.bar_hits.clear();
         let scale = scale.max(1.0);
+        let pad_top_logical = snap.map(|s| s.bar_pad_top()).unwrap_or(0);
+        let pad_bottom_logical = snap.map(|s| s.bar_pad_bottom()).unwrap_or(0);
+        let logical_h = TOP_BAR_LOGICAL_HEIGHT + pad_top_logical + pad_bottom_logical;
         let px_w = ((logical_w as f32) * scale).ceil().max(1.0) as u32;
-        let px_h = ((TOP_BAR_LOGICAL_HEIGHT as f32) * scale).ceil().max(16.0) as u32;
+        let px_h = ((logical_h as f32) * scale).ceil().max(16.0) as u32;
 
         let is_notion = snap.is_some_and(|s| s.is_notion());
         let bar_bg = if is_notion {
@@ -1285,10 +1320,12 @@ impl TopBarRenderer {
         let mut pixmap = Pixmap::new(px_w, px_h)?;
         pixmap.fill(bar_bg);
 
-        let bar_h = px_h as f32;
+        let content_y = ((pad_top_logical as f32) * scale).round();
+        let pad_bottom_px = ((pad_bottom_logical as f32) * scale).round();
+        let content_h = (px_h as f32 - content_y - pad_bottom_px).max(1.0);
         let font_size = (11.5 * scale).clamp(9.0, 48.0);
         let line_h = (font_size * 1.2).ceil();
-        let text_y = ((bar_h - line_h) * 0.5).round().max(0.0) as i32;
+        let text_y = (content_y + ((content_h - line_h) * 0.5).round().max(0.0)) as i32;
         let pad_x = (5.0 * scale).round();
 
         let mut cursor_x = (2.0 * scale).round();
@@ -1303,7 +1340,7 @@ impl TopBarRenderer {
                     break;
                 }
                 if w.active {
-                    fill_rect(&mut pixmap, cursor_x, 0.0, pill_w, bar_h, active_tag_bg);
+                    fill_rect(&mut pixmap, cursor_x, content_y, pill_w, content_h, active_tag_bg);
                     self.draw_text(
                         &mut pixmap,
                         &label,
@@ -1314,7 +1351,7 @@ impl TopBarRenderer {
                         TextColor::rgb(0xff, 0xff, 0xff),
                     );
                 } else if w.urgent {
-                    fill_rect(&mut pixmap, cursor_x, 0.0, pill_w, bar_h, urgent_tag_bg);
+                    fill_rect(&mut pixmap, cursor_x, content_y, pill_w, content_h, urgent_tag_bg);
                     self.draw_text(
                         &mut pixmap,
                         &label,
@@ -1325,7 +1362,7 @@ impl TopBarRenderer {
                         TextColor::rgb(0xff, 0xff, 0xff),
                     );
                 } else if w.visible {
-                    fill_rect(&mut pixmap, cursor_x, 0.0, pill_w, bar_h, visible_tag_bg);
+                    fill_rect(&mut pixmap, cursor_x, content_y, pill_w, content_h, visible_tag_bg);
                     self.draw_text(
                         &mut pixmap,
                         &label,
@@ -1355,9 +1392,9 @@ impl TopBarRenderer {
                     HudHitSurface::Bar,
                     HudHitRegion {
                         x0: cursor_x / scale,
-                        y0: 0.0,
+                        y0: content_y / scale,
                         x1: (cursor_x + pill_w) / scale,
-                        y1: bar_h / scale,
+                        y1: (content_y + content_h) / scale,
                         target: HudHitTarget::Ws { index: w.index },
                         row_key: String::new(),
                     },
@@ -1413,9 +1450,9 @@ impl TopBarRenderer {
                             HudHitSurface::Bar,
                             HudHitRegion {
                                 x0: cursor_x / scale,
-                                y0: 0.0,
+                                y0: content_y / scale,
                                 x1: (cursor_x + drawn_w) / scale,
-                                y1: bar_h / scale,
+                                y1: (content_y + content_h) / scale,
                                 target: HudHitTarget::Title,
                                 row_key: String::new(),
                             },
@@ -1444,8 +1481,8 @@ impl TopBarRenderer {
                     &mut pixmap,
                     s,
                     px_w as f32,
-                    0.0,
-                    bar_h,
+                    content_y,
+                    content_h,
                     scale,
                     ws_region_min,
                     Some(region_max),
@@ -1489,7 +1526,7 @@ impl TopBarRenderer {
                         return;
                     }
                     if highlight {
-                        fill_rect(&mut pixmap, bx, 0.0, bw, bar_h, active_tag_bg);
+                        fill_rect(&mut pixmap, bx, content_y, bw, content_h, active_tag_bg);
                     }
                     self.draw_text(
                         &mut pixmap,
@@ -1508,9 +1545,9 @@ impl TopBarRenderer {
                         HudHitSurface::Bar,
                         HudHitRegion {
                             x0: bx / scale,
-                            y0: 0.0,
+                            y0: content_y / scale,
                             x1: (bx + bw) / scale,
-                            y1: bar_h / scale,
+                            y1: (content_y + content_h) / scale,
                             target: HudHitTarget::Badge { badge: badge_id },
                             row_key: String::new(),
                         },
@@ -1542,9 +1579,9 @@ impl TopBarRenderer {
                     fill_rect(
                         &mut pixmap,
                         bx,
-                        1.0,
+                        content_y + 1.0,
                         bw,
-                        (bar_h - 2.0).max(1.0),
+                        (content_h - 2.0).max(1.0),
                         if highlight { active_tag_bg } else { panel_bg },
                     );
                     self.draw_text(
@@ -1564,9 +1601,9 @@ impl TopBarRenderer {
                         HudHitSurface::Bar,
                         HudHitRegion {
                             x0: bx / scale,
-                            y0: 0.0,
+                            y0: content_y / scale,
                             x1: (bx + bw) / scale,
-                            y1: bar_h / scale,
+                            y1: (content_y + content_h) / scale,
                             target: HudHitTarget::Panel { panel: panel_id },
                             row_key: String::new(),
                         },
@@ -1613,7 +1650,8 @@ impl TopBarRenderer {
                         false,
                         scale,
                         px_w as f32,
-                        bar_h,
+                        content_y,
+                        content_h,
                         cursor_x + (8.0 * scale),
                         clock_x - (8.0 * scale),
                         text_y,
@@ -1640,9 +1678,9 @@ impl TopBarRenderer {
                             HudHitSurface::Bar,
                             HudHitRegion {
                                 x0: cursor_x / scale,
-                                y0: 0.0,
+                                y0: content_y / scale,
                                 x1: (cursor_x + drawn_w) / scale,
-                                y1: bar_h / scale,
+                                y1: (content_y + content_h) / scale,
                                 target: HudHitTarget::Title,
                                 row_key: String::new(),
                             },
@@ -1711,6 +1749,7 @@ impl TopBarRenderer {
                 true,
                 scale,
                 px_w as f32,
+                0.0,
                 bar_h,
                 8.0 * scale,
                 (px_w as f32) - (8.0 * scale),
@@ -2157,6 +2196,7 @@ impl TopBarRenderer {
         is_notion: bool,
         scale: f32,
         px_w: f32,
+        bar_y: f32,
         bar_h: f32,
         min_x: f32,
         max_right_x: f32,
@@ -2172,7 +2212,7 @@ impl TopBarRenderer {
         let text_pad = (6.0 * scale).round().max(4.0);
         let tab_font_size = (11.0 * scale).clamp(9.0, 44.0);
         let tab_line_h = (tab_font_size * 1.2).ceil();
-        let tab_text_y = ((bar_h - tab_line_h) * 0.5).round().max(0.0) as i32;
+        let tab_text_y = (bar_y + ((bar_h - tab_line_h) * 0.5).round().max(0.0)) as i32;
         let _ = (text_y, font_size, line_h);
 
         let tabs = &ht.tabs;
@@ -2343,7 +2383,7 @@ impl TopBarRenderer {
             if w < 8.0 {
                 continue;
             }
-            fill_rect(pixmap, gx, 0.0, w, bar_h, it.bg);
+            fill_rect(pixmap, gx, bar_y, w, bar_h, it.bg);
             if !ht.tabs.is_empty() {
                 let hit_surface = if is_notion {
                     HudHitSurface::HeaderBar
@@ -2358,9 +2398,9 @@ impl TopBarRenderer {
                     hit_surface,
                     HudHitRegion {
                         x0: gx / scale,
-                        y0: 0.0,
+                        y0: bar_y / scale,
                         x1: (gx + w) / scale,
-                        y1: bar_h / scale,
+                        y1: (bar_y + bar_h) / scale,
                         target: HudHitTarget::Tab {
                             layer,
                             frame_id: ht.frame_id.clone(),
@@ -2377,10 +2417,10 @@ impl TopBarRenderer {
                     },
                 );
             }
-            fill_rect(pixmap, gx, 0.0, w, bevel.min(bar_h), it.hi);
-            fill_rect(pixmap, gx, 0.0, bevel.min(w), bar_h, it.hi);
-            fill_rect(pixmap, gx, (bar_h - bevel).max(0.0), w, bevel.min(bar_h), it.lo);
-            fill_rect(pixmap, (gx + w - bevel).max(gx), 0.0, bevel.min(w), bar_h, it.lo);
+            fill_rect(pixmap, gx, bar_y, w, bevel.min(bar_h), it.hi);
+            fill_rect(pixmap, gx, bar_y, bevel.min(w), bar_h, it.hi);
+            fill_rect(pixmap, gx, bar_y + (bar_h - bevel).max(0.0), w, bevel.min(bar_h), it.lo);
+            fill_rect(pixmap, (gx + w - bevel).max(gx), bar_y, bevel.min(w), bar_h, it.lo);
 
             if it.is_tagged {
                 let inset = bevel + (1.5 * scale).round().max(1.0);
@@ -2392,8 +2432,8 @@ impl TopBarRenderer {
                     } else {
                         Color::from_rgba8(0xd8, 0xd8, 0xf0, 0xff)
                     };
-                    fill_rect(pixmap, gx + w - inset - arm, inset, arm, stroke, mc);
-                    fill_rect(pixmap, gx + w - inset - stroke, inset, stroke, arm, mc);
+                    fill_rect(pixmap, gx + w - inset - arm, bar_y + inset, arm, stroke, mc);
+                    fill_rect(pixmap, gx + w - inset - stroke, bar_y + inset, stroke, arm, mc);
                 }
             }
 
@@ -2669,8 +2709,13 @@ fn format_local_clock_parts() -> (String, String, String) {
     unsafe {
         let mut tm = std::mem::zeroed::<LibcTm>();
         if !localtime_r(&secs, &mut tm).is_null() {
+            let hour12 = match tm.tm_hour % 12 {
+                0 => 12,
+                h => h,
+            };
+            let ampm = if tm.tm_hour >= 12 { "PM" } else { "AM" };
             return (
-                format!("{:02}:{:02}", tm.tm_hour, tm.tm_min),
+                format!("{:02}:{:02} {}", hour12, tm.tm_min, ampm),
                 format!(", {:04}-{:02}-", tm.tm_year + 1900, tm.tm_mon + 1),
                 format!("{:02}", tm.tm_mday),
             );

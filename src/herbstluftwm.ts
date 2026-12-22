@@ -3009,16 +3009,19 @@ export function hlwmAdjustGap(mode: 'toggle' | '+' | '-' | number): void {
 }
 
 /**
- * Sets or adjusts monitor edge padding (top/right/bottom/left) on the focused monitor
+ * Sets or adjusts monitor edge padding (top/right/bottom/left) and optional WS bar
+ * top/bottom extension padding (barTop/barBottom) on the focused monitor
  * (Virtual Monitor if focused, else physical monitor).
  *
  * Supported forms:
- * - `pad 24`                      -> all 4 edges = 24
- * - `pad 24 0`                    -> top/bottom = 24, left/right = 0
- * - `pad 24 0 0 0`                -> top right bottom left (herbstluftwm order)
- * - `pad top 24` / `pad left +40` -> single edge set or +/- delta
- * - `pad focus`                   -> toggle centered focus padding (keep top >= 24, L/R = 15%)
- * - `pad clear` / `pad 0`         -> clear all edges to 0
+ * - `pad 24`                              -> all 4 edges = 24
+ * - `pad 24 0`                            -> top/bottom = 24, left/right = 0
+ * - `pad 24 0 0 0`                        -> top right bottom left (herbstluftwm order)
+ * - `pad 18 0 0 0 18 0`                   -> top right bottom left barTop barBottom
+ * - `pad top 24` / `pad left +40`         -> single edge set or +/- delta
+ * - `pad bar_top 18` / `pad bar_bottom 18`-> extend WS bar top/bottom padding
+ * - `pad focus`                           -> toggle centered focus padding (keep top >= 24, L/R = 15%)
+ * - `pad clear` / `pad 0`                 -> clear all edges (including barTop/barBottom) to 0
  */
 export function hlwmSetMonitorPadding(rawArg: string): boolean {
   const scr = currentScreen();
@@ -3032,15 +3035,20 @@ export function hlwmSetMonitorPadding(rawArg: string): boolean {
         right: focusedVm.pad?.right || 0,
         bottom: focusedVm.pad?.bottom || 0,
         left: focusedVm.pad?.left || 0,
+        barTop: focusedVm.pad?.barTop || 0,
+        barBottom: focusedVm.pad?.barBottom || 0,
       }
     : {
         top: ss.physicalPad?.top || 0,
         right: ss.physicalPad?.right || 0,
         bottom: ss.physicalPad?.bottom || 0,
         left: ss.physicalPad?.left || 0,
+        barTop: ss.physicalPad?.barTop || 0,
+        barBottom: ss.physicalPad?.barBottom || 0,
       };
 
   const clampPad = (v: number) => Math.max(0, Math.min(800, Math.round(v)));
+  const clampBarPad = (v: number) => Math.max(0, Math.min(200, Math.round(v)));
   const tokens = (rawArg || '')
     .trim()
     .split(/\s+/)
@@ -3052,6 +3060,8 @@ export function hlwmSetMonitorPadding(rawArg: string): boolean {
     next.right = 0;
     next.bottom = 0;
     next.left = 0;
+    next.barTop = 0;
+    next.barBottom = 0;
   } else if (tokens[0].toLowerCase() === 'focus') {
     const svf = scr.flippedVisibleFrame();
     const side = clampPad(svf.width * 0.16);
@@ -3067,16 +3077,35 @@ export function hlwmSetMonitorPadding(rawArg: string): boolean {
     }
   } else if (
     tokens.length === 2 &&
-    ['top', 'up', 'right', 'bottom', 'down', 'left'].includes(tokens[0].toLowerCase())
+    [
+      'top',
+      'up',
+      'right',
+      'bottom',
+      'down',
+      'left',
+      'bar_top',
+      'bartop',
+      'bar-top',
+      'bar_bottom',
+      'barbottom',
+      'bar-bottom',
+    ].includes(tokens[0].toLowerCase())
   ) {
     const edgeRaw = tokens[0].toLowerCase();
-    const edge: 'top' | 'right' | 'bottom' | 'left' =
-      edgeRaw === 'up' ? 'top' : edgeRaw === 'down' ? 'bottom' : (edgeRaw as 'top' | 'right' | 'bottom' | 'left');
     const valStr = tokens[1];
     const isDelta = valStr.startsWith('+') || valStr.startsWith('-');
     const num = parseInt(valStr, 10);
     if (isNaN(num)) return false;
-    next[edge] = clampPad(isDelta ? current[edge] + num : num);
+    if (edgeRaw === 'bar_top' || edgeRaw === 'bartop' || edgeRaw === 'bar-top') {
+      next.barTop = clampBarPad(isDelta ? current.barTop + num : num);
+    } else if (edgeRaw === 'bar_bottom' || edgeRaw === 'barbottom' || edgeRaw === 'bar-bottom') {
+      next.barBottom = clampBarPad(isDelta ? current.barBottom + num : num);
+    } else {
+      const edge: 'top' | 'right' | 'bottom' | 'left' =
+        edgeRaw === 'up' ? 'top' : edgeRaw === 'down' ? 'bottom' : (edgeRaw as 'top' | 'right' | 'bottom' | 'left');
+      next[edge] = clampPad(isDelta ? current[edge] + num : num);
+    }
   } else {
     const nums = tokens.map((t) => parseInt(t, 10));
     if (nums.some((n) => isNaN(n))) return false;
@@ -3086,21 +3115,43 @@ export function hlwmSetMonitorPadding(rawArg: string): boolean {
       next.right = v;
       next.bottom = v;
       next.left = v;
+      next.barTop = 0;
+      next.barBottom = 0;
     } else if (nums.length === 2) {
       next.top = clampPad(nums[0]);
       next.bottom = clampPad(nums[0]);
       next.right = clampPad(nums[1]);
       next.left = clampPad(nums[1]);
+      next.barTop = 0;
+      next.barBottom = 0;
     } else if (nums.length === 3) {
       next.top = clampPad(nums[0]);
       next.right = clampPad(nums[1]);
       next.left = clampPad(nums[1]);
       next.bottom = clampPad(nums[2]);
+      next.barTop = 0;
+      next.barBottom = 0;
     } else if (nums.length === 4) {
       next.top = clampPad(nums[0]);
       next.right = clampPad(nums[1]);
       next.bottom = clampPad(nums[2]);
       next.left = clampPad(nums[3]);
+      next.barTop = 0;
+      next.barBottom = 0;
+    } else if (nums.length === 5) {
+      next.top = clampPad(nums[0]);
+      next.right = clampPad(nums[1]);
+      next.bottom = clampPad(nums[2]);
+      next.left = clampPad(nums[3]);
+      next.barTop = clampBarPad(nums[4]);
+      next.barBottom = 0;
+    } else if (nums.length === 6) {
+      next.top = clampPad(nums[0]);
+      next.right = clampPad(nums[1]);
+      next.bottom = clampPad(nums[2]);
+      next.left = clampPad(nums[3]);
+      next.barTop = clampBarPad(nums[4]);
+      next.barBottom = clampBarPad(nums[5]);
     } else {
       return false;
     }
@@ -3118,7 +3169,12 @@ export function hlwmSetMonitorPadding(rawArg: string): boolean {
   renderPersistentHUD(scr);
   renderFrameTabBars(scr);
   const monLabel = focusedVm ? focusedVm.name : 'Monitor';
-  notifyToast(`${monLabel} pad: T:${next.top} R:${next.right} B:${next.bottom} L:${next.left}`, 1.4);
+  const barSuffix =
+    next.barTop > 0 || next.barBottom > 0 ? ` BT:${next.barTop} BB:${next.barBottom}` : '';
+  notifyToast(
+    `${monLabel} pad: T:${next.top} R:${next.right} B:${next.bottom} L:${next.left}${barSuffix}`,
+    1.4
+  );
   return true;
 }
 

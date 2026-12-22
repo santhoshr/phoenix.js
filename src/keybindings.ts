@@ -1183,9 +1183,9 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
   },
   {
     name: 'pad',
-    options: '<all|v h|t r b l|edge [+/-]px|focus|clear>',
+    options: '<all|v h|t r b l [barT [barB]]|edge [+/-]px|focus|clear>',
     defaultKeys: 'none',
-    desc: 'Set monitor edge padding (e.g. pad 24 0 0 0, pad left +40, pad focus, pad clear)',
+    desc: 'Set monitor edge & WS bar top/bottom padding (e.g. pad 18 0 0 0 18 0, pad 0 0 0 0 0 18, pad bar_top 18, pad clear)',
     resolve: (arg) => {
       const a = (arg || '').trim();
       if (!a) return () => hlwmSetMonitorPadding('clear');

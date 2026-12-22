@@ -311,11 +311,15 @@ export function loadUserPrefs(): void {
       const pads: Record<string, MonitorPadding> = {};
       for (const [sid, p] of Object.entries(stored.physicalPads)) {
         if (!sid || !p || typeof p !== 'object') continue;
+        const barTop = Math.max(0, Math.min(200, Math.round(Number(p.barTop) || 0)));
+        const barBottom = Math.max(0, Math.min(200, Math.round(Number(p.barBottom) || 0)));
         pads[sid] = {
           top: Math.max(0, Math.min(800, Math.round(Number(p.top) || 0))),
           right: Math.max(0, Math.min(800, Math.round(Number(p.right) || 0))),
           bottom: Math.max(0, Math.min(800, Math.round(Number(p.bottom) || 0))),
           left: Math.max(0, Math.min(800, Math.round(Number(p.left) || 0))),
+          ...(barTop > 0 ? { barTop } : {}),
+          ...(barBottom > 0 ? { barBottom } : {}),
         };
       }
       STATE.savedPhysicalPads = pads;

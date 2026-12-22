@@ -15,6 +15,8 @@ public sealed class LiveHudPad
     [JsonPropertyName("right")] public double Right { get; set; }
     [JsonPropertyName("bottom")] public double Bottom { get; set; }
     [JsonPropertyName("left")] public double Left { get; set; }
+    [JsonPropertyName("barTop")] public double BarTop { get; set; }
+    [JsonPropertyName("barBottom")] public double BarBottom { get; set; }
 }
 
 public sealed class LiveHudFrame
@@ -199,8 +201,10 @@ public sealed class LiveHudSnapshot
             sb.Append("mode:notion|");
         }
         string hType = string.IsNullOrEmpty(HeaderType) ? "top_bar" : HeaderType;
+        int bt = Pad is not null && Pad.BarTop > 0 ? (int)Math.Round(Pad.BarTop) : 0;
+        int bb = Pad is not null && Pad.BarBottom > 0 ? (int)Math.Round(Pad.BarBottom) : 0;
         sb.Append(CultureInfo.InvariantCulture,
-            $"htype:{hType}|m:{minuteBucket}|t:{EffectiveTitle}|f:{(Floating ? 1 : 0)}|p:{(Paused ? 1 : 0)}|hud:{(HudVisible ? 1 : 0)}|");
+            $"htype:{hType}|bt:{bt}|bb:{bb}|m:{minuteBucket}|t:{EffectiveTitle}|f:{(Floating ? 1 : 0)}|p:{(Paused ? 1 : 0)}|hud:{(HudVisible ? 1 : 0)}|");
         if (!IsNotionMode)
         {
             AppendHeaderTabsKey(sb);

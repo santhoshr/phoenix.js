@@ -1248,8 +1248,12 @@ impl RiverAppState {
                 }
             }
 
-            // 2. Slim 18px Layer::Top bar (~0.5 MB at 4K; top in herbstluftwm, bottom in Notion mode)
+            // 2. Slim Layer::Top WS bar (~0.5 MB at 4K; top in herbstluftwm, bottom in Notion mode)
             let want_bottom = parsed_snap.as_ref().is_some_and(|s| s.is_notion());
+            let want_bar_h = parsed_snap
+                .as_ref()
+                .map(|s| s.bar_logical_height())
+                .unwrap_or(TOP_BAR_LOGICAL_HEIGHT);
             if !self.bar_surfaces.contains_key(&oid) {
                 let tag = BAR_SURFACE_ID_BASE | oid;
                 let surface = compositor.create_surface(qh, tag);
@@ -1276,7 +1280,7 @@ impl RiverAppState {
                         | zwlr_layer_surface_v1::Anchor::Left
                         | zwlr_layer_surface_v1::Anchor::Right,
                 );
-                layer_surface.set_size(0, TOP_BAR_LOGICAL_HEIGHT);
+                layer_surface.set_size(0, want_bar_h);
                 layer_surface.set_exclusive_zone(-1);
                 layer_surface.set_keyboard_interactivity(
                     zwlr_layer_surface_v1::KeyboardInteractivity::None,
@@ -1293,33 +1297,43 @@ impl RiverAppState {
                         scale: out_scale,
                         configured: false,
                         width: ow,
-                        height: TOP_BAR_LOGICAL_HEIGHT,
+                        height: want_bar_h,
                         last_render_key: String::new(),
                         active_buffer: None,
                         anchored_bottom: want_bottom,
                     },
                 );
             } else {
-                if let Some(bar) = self.bar_surfaces.get_mut(&oid)
-                    && bar.anchored_bottom != want_bottom
-                {
-                    bar.anchored_bottom = want_bottom;
-                    let v_anchor = if want_bottom {
-                        zwlr_layer_surface_v1::Anchor::Bottom
-                    } else {
-                        zwlr_layer_surface_v1::Anchor::Top
-                    };
-                    bar.layer_surface.set_anchor(
-                        v_anchor
-                            | zwlr_layer_surface_v1::Anchor::Left
-                            | zwlr_layer_surface_v1::Anchor::Right,
-                    );
-                    bar.surface.commit();
+                if let Some(bar) = self.bar_surfaces.get_mut(&oid) {
+                    let mut changed = false;
+                    if bar.anchored_bottom != want_bottom {
+                        bar.anchored_bottom = want_bottom;
+                        let v_anchor = if want_bottom {
+                            zwlr_layer_surface_v1::Anchor::Bottom
+                        } else {
+                            zwlr_layer_surface_v1::Anchor::Top
+                        };
+                        bar.layer_surface.set_anchor(
+                            v_anchor
+                                | zwlr_layer_surface_v1::Anchor::Left
+                                | zwlr_layer_surface_v1::Anchor::Right,
+                        );
+                        changed = true;
+                    }
+                    if bar.height != want_bar_h {
+                        bar.height = want_bar_h;
+                        bar.layer_surface.set_size(0, want_bar_h);
+                        bar.last_render_key.clear();
+                        changed = true;
+                    }
+                    if changed {
+                        bar.surface.commit();
+                    }
                 }
                 let needs_bar = self.bar_surfaces.get(&oid).is_some_and(|bar| {
                     bar.configured
                         && bar.last_render_key
-                            != format!("{}@{:.2}|{}|{}", bar.width, bar.scale, minute, bar_key_part)
+                            != format!("{}x{}@{:.2}|{}|{}", bar.width, bar.height, bar.scale, minute, bar_key_part)
                 });
                 if needs_bar {
                     self.render_top_bar(oid, parsed_snap.as_ref(), &bar_key_part, minute, qh);
@@ -1620,7 +1634,10 @@ impl RiverAppState {
         );
         pool.destroy();
 
-        let key = format!("{}@{:.2}|{}|{}", lw, scale, minute, bar_key_part);
+        let bar_h = snap_ref
+            .map(|s| s.bar_logical_height())
+            .unwrap_or(TOP_BAR_LOGICAL_HEIGHT);
+        let key = format!("{}x{}@{:.2}|{}|{}", lw, bar_h, scale, minute, bar_key_part);
         if let Some(bar) = self.bar_surfaces.get_mut(&oid) {
             bar.last_render_key = key;
             if let Some(old) = bar.active_buffer.replace(buffer) {
@@ -1628,7 +1645,7 @@ impl RiverAppState {
             }
             if let Some(vp) = &bar.viewport {
                 bar.surface.set_buffer_scale(1);
-                vp.set_destination(lw as i32, TOP_BAR_LOGICAL_HEIGHT as i32);
+                vp.set_destination(lw as i32, bar_h as i32);
             } else {
                 bar.surface.set_buffer_scale(render_scale as i32);
             }

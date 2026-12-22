@@ -314,6 +314,12 @@ final class TopBarView: NSView {
             return
         }
 
+        let padTop = snapshot?.pad?.resolvedBarTop ?? 0.0
+        let padBottom = snapshot?.pad?.resolvedBarBottom ?? 0.0
+        let contentY = padTop
+        let contentH = max(1.0, barH - padTop - padBottom)
+        let wsTextY = contentY + max(0.0, ((contentH - sampleSize.height) * 0.5).rounded())
+
         if let snap = snapshot {
             // Workspace tags: # (active), + (visible on another monitor/VM), : (occupied), . (empty)
             for w in snap.resolvedWorkspaces {
@@ -325,28 +331,28 @@ final class TopBarView: NSView {
                 }
                 if w.isActive {
                     ctx.setFillColor(activeTagBg.cgColor)
-                    ctx.fill(CGRect(x: cursorX, y: 0, width: pillW, height: barH))
-                    drawText(label, x: cursorX + padX, y: textY, color: .hlwmTagOccupiedFg)
+                    ctx.fill(CGRect(x: cursorX, y: contentY, width: pillW, height: contentH))
+                    drawText(label, x: cursorX + padX, y: wsTextY, color: .hlwmTagOccupiedFg)
                 } else if w.isUrgent {
                     ctx.setFillColor(urgentTagBg.cgColor)
-                    ctx.fill(CGRect(x: cursorX, y: 0, width: pillW, height: barH))
-                    drawText(label, x: cursorX + padX, y: textY, color: .hlwmTagOccupiedFg)
+                    ctx.fill(CGRect(x: cursorX, y: contentY, width: pillW, height: contentH))
+                    drawText(label, x: cursorX + padX, y: wsTextY, color: .hlwmTagOccupiedFg)
                 } else if w.isVisible {
                     ctx.setFillColor(visibleTagBg.cgColor)
-                    ctx.fill(CGRect(x: cursorX, y: 0, width: pillW, height: barH))
-                    drawText(label, x: cursorX + padX, y: textY, color: visibleTagFg)
+                    ctx.fill(CGRect(x: cursorX, y: contentY, width: pillW, height: contentH))
+                    drawText(label, x: cursorX + padX, y: wsTextY, color: visibleTagFg)
                 } else {
                     let fg: NSColor = w.safeCount > 0 ? .hlwmTagOccupiedFg : emptyTagFg
-                    drawText(label, x: cursorX + padX, y: textY, color: fg)
+                    drawText(label, x: cursorX + padX, y: wsTextY, color: fg)
                 }
-                hitRegions.append(HitRegion(rect: CGRect(x: cursorX, y: 0, width: pillW, height: barH), kind: "ws", wsIndex: w.index))
+                hitRegions.append(HitRegion(rect: CGRect(x: cursorX, y: contentY, width: pillW, height: contentH), kind: "ws", wsIndex: w.index))
                 cursorX += pillW
             }
 
             // Separator after tags
             let sep = "| "
             let sepW = measure(sep).width
-            drawText(sep, x: cursorX, y: textY, color: sepFg)
+            drawText(sep, x: cursorX, y: wsTextY, color: sepFg)
             cursorX += sepW
         }
 
@@ -368,15 +374,15 @@ final class TopBarView: NSView {
             rightLimitX = clockX - 6.0
             var rx = clockX
 
-            drawText(sepL, x: rx, y: textY, color: sepFg)
+            drawText(sepL, x: rx, y: wsTextY, color: sepFg)
             rx += wSepL
-            drawText(hhmm, x: rx, y: textY, color: titleFg)
+            drawText(hhmm, x: rx, y: wsTextY, color: titleFg)
             rx += wHm
-            drawText(midDate, x: rx, y: textY, color: dateMidFg)
+            drawText(midDate, x: rx, y: wsTextY, color: dateMidFg)
             rx += wMid
-            drawText(dd, x: rx, y: textY, color: titleFg)
+            drawText(dd, x: rx, y: wsTextY, color: titleFg)
             rx += wDd
-            drawText(sepR, x: rx, y: textY, color: sepFg)
+            drawText(sepR, x: rx, y: wsTextY, color: sepFg)
         }
 
         // Right-side status badges + panel buttons (drawn right-to-left)
@@ -395,10 +401,10 @@ final class TopBarView: NSView {
                 guard bx > cursorX + 4.0 else { return }
                 if highlight {
                     ctx.setFillColor(activeTagBg.cgColor)
-                    ctx.fill(CGRect(x: bx, y: 0, width: bw, height: barH))
+                    ctx.fill(CGRect(x: bx, y: contentY, width: bw, height: contentH))
                 }
-                drawText(text, x: bx + badgePad, y: textY, color: highlight ? .hlwmTagOccupiedFg : titleFg)
-                hitRegions.append(HitRegion(rect: CGRect(x: bx, y: 0, width: bw, height: barH), kind: "badge", badge: badgeId))
+                drawText(text, x: bx + badgePad, y: wsTextY, color: highlight ? .hlwmTagOccupiedFg : titleFg)
+                hitRegions.append(HitRegion(rect: CGRect(x: bx, y: contentY, width: bw, height: contentH), kind: "badge", badge: badgeId))
                 badgeRight = bx - badgeGap
             }
 
@@ -408,9 +414,9 @@ final class TopBarView: NSView {
                 let bx = badgeRight - bw
                 guard bx > cursorX + 4.0 else { return }
                 ctx.setFillColor(highlight ? activeTagBg.cgColor : panelBg)
-                ctx.fill(CGRect(x: bx, y: 1.0, width: bw, height: max(1.0, barH - 2.0)))
-                drawText(text, x: bx + badgePad, y: textY, color: highlight ? .hlwmTagOccupiedFg : titleFg)
-                hitRegions.append(HitRegion(rect: CGRect(x: bx, y: 0, width: bw, height: barH), kind: "panel", badge: panelId))
+                ctx.fill(CGRect(x: bx, y: contentY + 1.0, width: bw, height: max(1.0, contentH - 2.0)))
+                drawText(text, x: bx + badgePad, y: wsTextY, color: highlight ? .hlwmTagOccupiedFg : titleFg)
+                hitRegions.append(HitRegion(rect: CGRect(x: bx, y: contentY, width: bw, height: contentH), kind: "panel", badge: panelId))
                 badgeRight = bx - badgeGap
             }
 
@@ -461,7 +467,7 @@ final class TopBarView: NSView {
                         } else {
                             clipped = title
                         }
-                        let titleRect = CGRect(x: cursorX, y: textY, width: maxTitleW, height: barH - textY)
+                        let titleRect = CGRect(x: cursorX, y: wsTextY, width: maxTitleW, height: max(1.0, contentY + contentH - wsTextY))
                         let style = NSMutableParagraphStyle()
                         style.lineBreakMode = .byTruncatingTail
                         (clipped as NSString).draw(
@@ -469,7 +475,7 @@ final class TopBarView: NSView {
                             withAttributes: [.font: font, .foregroundColor: titleFg, .paragraphStyle: style]
                         )
                         let drawnTitleW = min(measure(clipped).width, maxTitleW)
-                        hitRegions.append(HitRegion(rect: CGRect(x: cursorX, y: 0, width: drawnTitleW, height: barH), kind: "title", label: clipped))
+                        hitRegions.append(HitRegion(rect: CGRect(x: cursorX, y: contentY, width: drawnTitleW, height: contentH), kind: "title", label: clipped))
                         wsRegionMin = cursorX + drawnTitleW
                     }
                 }
@@ -477,7 +483,7 @@ final class TopBarView: NSView {
             if showWsBars {
                 if wsRegionMin > cursorX {
                     let div = "| "
-                    drawText(div, x: wsRegionMin + 4.0, y: textY, color: sepFg)
+                    drawText(div, x: wsRegionMin + 4.0, y: wsTextY, color: sepFg)
                     wsRegionMin += 4.0 + measure(div).width
                 }
                 let regionMax = max(wsRegionMin + 24.0, rightLimitX)
@@ -485,8 +491,8 @@ final class TopBarView: NSView {
                     ctx: ctx,
                     snap: snap,
                     barW: barW,
-                    y: 0.0,
-                    h: barH,
+                    y: contentY,
+                    h: contentH,
                     regionMin: wsRegionMin,
                     regionMax: regionMax
                 )
@@ -500,16 +506,17 @@ final class TopBarView: NSView {
                 ht: ht,
                 isNotion: false,
                 barW: barW,
-                barH: barH,
+                barH: contentH,
+                barY: contentY,
                 minX: cursorX + 8.0,
                 maxRightX: rightLimitX - 6.0,
-                textY: textY
+                textY: wsTextY
             )
             let title = snap.resolvedTitle.trimmingCharacters(in: .whitespacesAndNewlines)
             let titleLimitX = drawnLeftX ?? (rightLimitX - 6.0)
             let maxTitleW = titleLimitX - cursorX - 8.0
             if !title.isEmpty && maxTitleW > 32.0 {
-                let titleRect = CGRect(x: cursorX, y: textY, width: maxTitleW, height: barH - textY)
+                let titleRect = CGRect(x: cursorX, y: wsTextY, width: maxTitleW, height: max(1.0, contentY + contentH - wsTextY))
                 let style = NSMutableParagraphStyle()
                 style.lineBreakMode = .byTruncatingTail
                 (title as NSString).draw(
@@ -517,7 +524,7 @@ final class TopBarView: NSView {
                     withAttributes: [.font: font, .foregroundColor: titleFg, .paragraphStyle: style]
                 )
                 let drawnTitleW = min(measure(title).width, maxTitleW)
-                hitRegions.append(HitRegion(rect: CGRect(x: cursorX, y: 0, width: drawnTitleW, height: barH), kind: "title", label: title))
+                hitRegions.append(HitRegion(rect: CGRect(x: cursorX, y: contentY, width: drawnTitleW, height: contentH), kind: "title", label: title))
             }
         }
     }
@@ -529,6 +536,7 @@ final class TopBarView: NSView {
         isNotion: Bool,
         barW: CGFloat,
         barH: CGFloat,
+        barY: CGFloat = 0.0,
         minX: CGFloat,
         maxRightX: CGFloat,
         textY: CGFloat
@@ -701,7 +709,7 @@ final class TopBarView: NSView {
         for (idx, item) in items.enumerated() {
             let w = ((item.width * scaleDown) * scale).rounded() / scale
             guard w >= 8.0 else { continue }
-            let segRect = CGRect(x: gx, y: 0.0, width: w, height: barH)
+            let segRect = CGRect(x: gx, y: barY, width: w, height: barH)
             if !tabs.isEmpty {
                 hitRegions.append(HitRegion(
                     rect: segRect,
@@ -1085,8 +1093,15 @@ final class TopBarWindow: NSPanel {
         contentView = barView
     }
 
-    static func barFrame(for screen: NSScreen, isBottom: Bool, rows: Int = 1, stackOffsetRows: Int = 0) -> NSRect {
-        let height = topBarLogicalHeight * CGFloat(max(1, rows))
+    static func barFrame(
+        for screen: NSScreen,
+        isBottom: Bool,
+        rows: Int = 1,
+        stackOffsetRows: Int = 0,
+        extraTop: CGFloat = 0.0,
+        extraBottom: CGFloat = 0.0
+    ) -> NSRect {
+        let height = topBarLogicalHeight * CGFloat(max(1, rows)) + max(0.0, extraTop) + max(0.0, extraBottom)
         if isBottom {
             let vf = screen.visibleFrame
             return NSRect(
@@ -1105,8 +1120,22 @@ final class TopBarWindow: NSPanel {
         )
     }
 
-    func syncScreenGeometry(_ screen: NSScreen, isBottom: Bool = false, rows: Int = 1, stackOffsetRows: Int = 0) {
-        let rect = TopBarWindow.barFrame(for: screen, isBottom: isBottom, rows: rows, stackOffsetRows: stackOffsetRows)
+    func syncScreenGeometry(
+        _ screen: NSScreen,
+        isBottom: Bool = false,
+        rows: Int = 1,
+        stackOffsetRows: Int = 0,
+        extraTop: CGFloat = 0.0,
+        extraBottom: CGFloat = 0.0
+    ) {
+        let rect = TopBarWindow.barFrame(
+            for: screen,
+            isBottom: isBottom,
+            rows: rows,
+            stackOffsetRows: stackOffsetRows,
+            extraTop: extraTop,
+            extraBottom: extraBottom
+        )
         if frame != rect {
             setFrame(rect, display: false)
             lastBarKey = nil
@@ -1227,7 +1256,12 @@ final class TopBarWindow: NSPanel {
             return
         }
 
-        syncScreenGeometry(screen, isBottom: snapshot?.isNotionMode ?? false)
+        syncScreenGeometry(
+            screen,
+            isBottom: snapshot?.isNotionMode ?? false,
+            extraTop: snapshot?.pad?.resolvedBarTop ?? 0.0,
+            extraBottom: snapshot?.pad?.resolvedBarBottom ?? 0.0
+        )
         guard let snap = snapshot, !hiddenByFullscreen else {
             if snapshot == nil {
                 lastBarKey = nil
