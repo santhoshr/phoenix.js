@@ -63,6 +63,8 @@ struct LiveHudFloatingBar: Codable, Equatable {
     var pseudoTabs: [Bool]?
     var x: Double = 0
     var w: Double = 0
+    var frameId: String?
+    var windowHash: Int64?
 }
 
 struct LiveHudSnapshot: Codable, Equatable {
@@ -74,6 +76,11 @@ struct LiveHudSnapshot: Codable, Equatable {
     var headerTabs: LiveHudHeaderTabs?
     var floatingBars: [LiveHudFloatingBar]?
     var floatCount: Int = 0
+    var spCount: Int?
+    var spVisible: Bool?
+    var spFocused: Bool?
+    var vmCount: Int?
+    var vmActive: Bool?
     var activeWsIndex: Int?
     var activeWsName: String?
     var activeTitle: String?
@@ -160,7 +167,7 @@ struct LiveHudSnapshot: Codable, Equatable {
         // in every mode.
         var s = "\(prefix)htype:\(hType)|m:\(minuteBucket)|t:\(resolvedTitle)|f:\((floating ?? false) ? 1 : 0)|p:\((paused ?? false) ? 1 : 0)\(htKey)|"
         s += floatingBarsKey()
-        s += "fc:\(floatCount)|"
+        s += "fc:\(floatCount)|sp:\(spCount ?? 0):\((spVisible ?? false) ? 1 : 0):\((spFocused ?? false) ? 1 : 0)|vm:\(vmCount ?? 0):\((vmActive ?? false) ? 1 : 0)|"
         for w in resolvedWorkspaces {
             s += "\(w.index):\(w.isActive ? 1 : 0):\(w.isVisible ? 1 : 0):\(w.isUrgent ? 1 : 0):\(w.safeCount);"
         }

@@ -34,6 +34,8 @@ public sealed class EventService
 
     public void EmitAppTerminated(uint pid) => Emit("appDidTerminate", (double)pid);
 
+    public void EmitHudClick(string json) => Emit("hudClick", json);
+
     private void Emit(string eventName, object? arg)
     {
         var snapshot = _handlers.Values

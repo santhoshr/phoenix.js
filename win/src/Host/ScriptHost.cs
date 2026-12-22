@@ -403,6 +403,8 @@ public sealed class ScriptHost : IDisposable
           cb(new Window(arg));
         } else if (name === 'appDidActivate' || name === 'appDidLaunch' || name === 'appDidTerminate') {
           cb(new App(arg));
+        } else if (name === 'hudClick') {
+          try { cb(typeof arg === 'string' ? JSON.parse(arg) : arg); } catch (e) {}
         } else {
           cb();
         }

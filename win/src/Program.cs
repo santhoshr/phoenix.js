@@ -72,6 +72,7 @@ internal static class Program
         var batcher = new WindowOpBatcher(displays, ledger);
         var keys = new KeyService(keyboardHook);
         var events = new EventService(winEvents);
+        desktopBg.HudClicked += json => dispatcher.Post(() => events.EmitHudClick(json));
         var tasks = new TaskService(dispatcher);
         var desktop = new DesktopService(displays, batcher, ledger);
 

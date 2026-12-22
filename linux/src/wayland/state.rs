@@ -13,7 +13,7 @@ use crate::host::keysyms::{
 };
 use crate::host::script_host::{HostState, ScriptHost};
 use crate::ui::desktop_bg::{
-    LiveHudSnapshot, TOP_BAR_LOGICAL_HEIGHT, TopBarRenderer, clock_minute_bucket,
+    HudHitSurface, LiveHudSnapshot, TOP_BAR_LOGICAL_HEIGHT, TopBarRenderer, clock_minute_bucket,
 };
 use crate::ui::shm::create_shm_file_with_bytes;
 use crate::wayland::protocols::{
@@ -32,8 +32,8 @@ use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use wayland_client::protocol::{
-    wl_buffer, wl_compositor, wl_keyboard, wl_output, wl_registry, wl_seat, wl_shm, wl_shm_pool,
-    wl_surface,
+    wl_buffer, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_registry, wl_seat, wl_shm,
+    wl_shm_pool, wl_surface,
 };
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum};
 use wayland_protocols::wp::fractional_scale::v1::client::{
@@ -276,6 +276,7 @@ pub enum QueuedJsEvent {
     AppTerminated(String),
     ScreensChanged,
     KeyPressed(u32),
+    HudClick(String),
 }
 
 pub struct RiverAppState {
@@ -307,6 +308,10 @@ pub struct RiverAppState {
     bar_renderer: TopBarRenderer,
     wl_seat: Option<wl_seat::WlSeat>,
     wl_keyboard: Option<wl_keyboard::WlKeyboard>,
+    wl_pointer: Option<wl_pointer::WlPointer>,
+    pointer_hud_surface: Option<(HudHitSurface, u32)>,
+    pointer_x: f32,
+    pointer_y: f32,
     focused_modal_id: Option<u32>,
     keyboard_mods: u32,
     repeat_rate: i32,
@@ -359,6 +364,10 @@ impl RiverAppState {
             bar_renderer: TopBarRenderer::new(),
             wl_seat: None,
             wl_keyboard: None,
+            wl_pointer: None,
+            pointer_hud_surface: None,
+            pointer_x: 0.0,
+            pointer_y: 0.0,
             focused_modal_id: None,
             keyboard_mods: 0,
             repeat_rate: 30,
@@ -423,7 +432,7 @@ impl RiverAppState {
         if self.in_manage {
             return;
         }
-        let dirty = self.host_state.borrow().desired.dirty;
+        let dirty = self.host_state.borrow().desired.dirty || !self.queued_events.is_empty();
         if dirty && let Some(wm) = &self.wm {
             wm.manage_dirty();
         }
@@ -487,6 +496,13 @@ impl RiverAppState {
                         Ok(())
                     } else {
                         host.dispatch_key(bid, false)
+                    }
+                }
+                QueuedJsEvent::HudClick(json) => {
+                    if self.session_locked {
+                        Ok(())
+                    } else {
+                        host.dispatch_app_event("hudClick", &json)
                     }
                 }
             };
@@ -2761,6 +2777,166 @@ impl Dispatch<wl_seat::WlSeat, ()> for RiverAppState {
             } else if let Some(kb) = state.wl_keyboard.take() {
                 kb.release();
             }
+            if caps.contains(wl_seat::Capability::Pointer) {
+                if state.wl_pointer.is_none() {
+                    state.wl_pointer = Some(seat.get_pointer(qh, ()));
+                }
+            } else if let Some(ptr) = state.wl_pointer.take() {
+                ptr.release();
+            }
+        }
+    }
+}
+
+impl RiverAppState {
+    fn rerender_hud_surface(&mut self, kind: HudHitSurface, oid: u32, qh: &QueueHandle<Self>) {
+        let raw_json = self.host_state.borrow().live_hud_json.clone();
+        let parsed: Option<LiveHudSnapshot> = serde_json::from_str(&raw_json).ok();
+        match kind {
+            HudHitSurface::Bg => {}
+            HudHitSurface::Bar => {
+                let min_bucket = clock_minute_bucket();
+                let key = parsed
+                    .as_ref()
+                    .map(|s| s.bar_render_key())
+                    .unwrap_or_default();
+                self.render_top_bar(oid, parsed.as_ref(), &key, min_bucket, qh);
+            }
+            HudHitSurface::HeaderBar => {
+                let key = parsed
+                    .as_ref()
+                    .map(|s| s.header_bar_render_key())
+                    .unwrap_or_default();
+                self.render_header_top_bar(oid, parsed.as_ref(), &key, qh);
+            }
+            HudHitSurface::HeaderBand => {
+                let key = parsed
+                    .as_ref()
+                    .map(|s| s.header_band_render_key())
+                    .unwrap_or_default();
+                self.render_header_band(oid, parsed.as_ref(), &key, qh);
+            }
+        }
+    }
+}
+
+impl Dispatch<wl_pointer::WlPointer, ()> for RiverAppState {
+    fn event(
+        state: &mut Self,
+        _: &wl_pointer::WlPointer,
+        event: wl_pointer::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_pointer::Event::Enter {
+                surface,
+                surface_x,
+                surface_y,
+                ..
+            } => {
+                let found = state
+                    .bar_surfaces
+                    .iter()
+                    .find(|(_, s)| s.surface == surface)
+                    .map(|(&oid, _)| (HudHitSurface::Bar, oid))
+                    .or_else(|| {
+                        state
+                            .header_bar_surfaces
+                            .iter()
+                            .find(|(_, s)| s.surface == surface)
+                            .map(|(&oid, _)| (HudHitSurface::HeaderBar, oid))
+                    })
+                    .or_else(|| {
+                        state
+                            .header_band_surfaces
+                            .iter()
+                            .find(|(_, s)| s.surface == surface)
+                            .map(|(&oid, _)| (HudHitSurface::HeaderBand, oid))
+                    })
+                    .or_else(|| {
+                        state
+                            .bg_surfaces
+                            .iter()
+                            .find(|(_, s)| s.surface == surface)
+                            .map(|(&oid, _)| (HudHitSurface::Bg, oid))
+                    });
+                state.pointer_hud_surface = found;
+                state.pointer_x = surface_x as f32;
+                state.pointer_y = surface_y as f32;
+                if let Some((kind, oid)) = found
+                    && kind != HudHitSurface::Bg
+                {
+                    let next = state
+                        .bar_renderer
+                        .resolve_hovered_tab(kind, state.pointer_x, state.pointer_y);
+                    if state.bar_renderer.set_hovered_tab(next) {
+                        state.rerender_hud_surface(kind, oid, qh);
+                    }
+                }
+            }
+            wl_pointer::Event::Motion {
+                surface_x,
+                surface_y,
+                ..
+            } => {
+                state.pointer_x = surface_x as f32;
+                state.pointer_y = surface_y as f32;
+                if let Some((kind, oid)) = state.pointer_hud_surface
+                    && kind != HudHitSurface::Bg
+                {
+                    let next = state
+                        .bar_renderer
+                        .resolve_hovered_tab(kind, state.pointer_x, state.pointer_y);
+                    if state.bar_renderer.set_hovered_tab(next) {
+                        state.rerender_hud_surface(kind, oid, qh);
+                    }
+                }
+            }
+            wl_pointer::Event::Leave { .. } => {
+                let prev = state.pointer_hud_surface.take();
+                if state.bar_renderer.set_hovered_tab(None)
+                    && let Some((kind, oid)) = prev
+                {
+                    state.rerender_hud_surface(kind, oid, qh);
+                }
+            }
+            wl_pointer::Event::Button {
+                button,
+                state: WEnum::Value(wl_pointer::ButtonState::Pressed),
+                ..
+            } => {
+                let Some((kind, oid)) = state.pointer_hud_surface else {
+                    return;
+                };
+                let screen = state
+                    .outputs
+                    .get(&oid)
+                    .map(|o| o.connector_name.clone())
+                    .unwrap_or_default();
+                const BTN_LEFT: u32 = 272;
+                const BTN_RIGHT: u32 = 273;
+                if button == BTN_LEFT {
+                    if let Some(hit) = state
+                        .bar_renderer
+                        .hit_test(kind, state.pointer_x, state.pointer_y)
+                    {
+                        let json = TopBarRenderer::hit_to_click_json(&screen, &hit.target);
+                        state.queued_events.push(QueuedJsEvent::HudClick(json));
+                        state.request_manage_dirty_if_needed();
+                    }
+                } else if button == BTN_RIGHT {
+                    let stack = state
+                        .bar_renderer
+                        .hit_stack_tabs(kind, state.pointer_x, state.pointer_y);
+                    if let Some(json) = TopBarRenderer::stack_to_click_json(&screen, &stack) {
+                        state.queued_events.push(QueuedJsEvent::HudClick(json));
+                        state.request_manage_dirty_if_needed();
+                    }
+                }
+            }
+            _ => {}
         }
     }
 }

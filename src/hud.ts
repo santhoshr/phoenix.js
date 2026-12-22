@@ -266,6 +266,8 @@ function getVisibleFloatingOverlayInfo(
 interface LiveFloatingBarPayload extends LiveHeaderTabsPayload {
   x: number;
   w: number;
+  frameId?: string;
+  windowHash?: number;
 }
 
 function formatFloatingBarLabel(ff: FrameNode): string {
@@ -301,6 +303,7 @@ function buildFloatingBarsPayload(
       ),
       x: normX(r),
       w: normW(r),
+      frameId: ff.id,
     });
   };
   const physWs = ss.workspaces[ss.activeWsIndex];
@@ -344,6 +347,7 @@ function buildFloatingBarsPayload(
       pseudoTabs: [STATE.pseudotiled.has(h)],
       x: normX(r),
       w: normW(r),
+      windowHash: h,
     });
   }
   return bars;
@@ -833,6 +837,20 @@ function publishLiveHudSnapshot(scr: Screen, ss: ReturnType<typeof getScreenStat
       }
     }
 
+    let spCount = 0;
+    for (const f of getLeafFrames(sp.root)) {
+      for (const h of f.tabs) {
+        if (STATE.windows[h] && STATE.windows[h].win) spCount++;
+      }
+    }
+    for (const ff of getContainerFloatingFrames(sp)) {
+      for (const h of ff.tabs) {
+        if (STATE.windows[h] && STATE.windows[h].win) spCount++;
+      }
+    }
+    const vmCount = ss.virtualMonitors.length;
+    const vmActive = Boolean(focusedVm && !spFocused);
+
     const payload = {
       screen: scr.identifier(),
       mode: isNotion ? 'notion' : 'hlwm',
@@ -843,6 +861,11 @@ function publishLiveHudSnapshot(scr: Screen, ss: ReturnType<typeof getScreenStat
       headerTabs: STATE.headerType !== 'hud_bar' ? overlayState.headerTabs : null,
       floatingBars,
       floatCount,
+      spCount,
+      spVisible: Boolean(sp.visible),
+      spFocused: Boolean(spFocused),
+      vmCount,
+      vmActive,
       activeWsIndex: ss.activeWsIndex,
       activeWsName: ws.name,
       activeTitle,

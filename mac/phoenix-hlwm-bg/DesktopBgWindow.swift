@@ -12,6 +12,45 @@ final class DesktopBgView: NSView {
 
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let snap = snapshot, !snap.resolvedFrames.isEmpty else { return }
+        let pt = convert(event.locationInWindow, from: nil)
+        let area = visibleAreaInView.width > 0 ? visibleAreaInView : bounds
+        guard area.width > 0, area.height > 0 else { return }
+        let tabBarH = snap.resolvedTabBarHeight
+        for f in snap.resolvedFrames {
+            let x0 = area.minX + CGFloat(f.x) * area.width
+            let y0 = area.minY + CGFloat(f.y) * area.height
+            let x1 = area.minX + CGFloat(f.x + f.w) * area.width
+            let y1 = area.minY + CGFloat(f.y + f.h) * area.height
+            guard pt.x >= x0, pt.x <= x1, pt.y >= y0, pt.y <= y1 else { continue }
+            var tabIdx = f.activeTab ?? 0
+            if snap.isNotionMode && !(snap.hideTilingHeaders ?? false),
+               let tabs = f.tabs, !tabs.isEmpty, pt.y <= y0 + tabBarH {
+                let fw = max(1.0, x1 - x0)
+                tabIdx = max(0, min(tabs.count - 1, Int(((pt.x - x0) / fw) * CGFloat(tabs.count))))
+            }
+            let payload: [String: Any] = [
+                "kind": "tab",
+                "screen": snap.screen ?? "",
+                "layer": "tile",
+                "frameId": f.id,
+                "tabIndex": tabIdx,
+            ]
+            if let data = try? JSONSerialization.data(withJSONObject: payload),
+               let json = String(data: data, encoding: .utf8) {
+                DistributedNotificationCenter.default().postNotificationName(
+                    Notification.Name("org.khirviko.Phoenix.hudClick"),
+                    object: json,
+                    userInfo: nil,
+                    deliverImmediately: true
+                )
+            }
+            return
+        }
+    }
 
     func update(snapshot: LiveHudSnapshot?, visibleAreaInView: CGRect) {
         self.snapshot = snapshot
@@ -354,7 +393,7 @@ final class DesktopBgView: NSView {
     }
 }
 
-final class DesktopBgWindow: NSWindow {
+final class DesktopBgWindow: NSPanel {
     private let bgView = DesktopBgView()
     private var lastFramesKey: String?
     private var lastVisibleArea: CGRect = .zero
@@ -365,13 +404,14 @@ final class DesktopBgWindow: NSWindow {
     init(screen: NSScreen) {
         super.init(
             contentRect: screen.frame,
-            styleMask: [.borderless],
+            styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
         level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) + 1)
         collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]
-        ignoresMouseEvents = true
+        ignoresMouseEvents = false
+        hidesOnDeactivate = false
         isOpaque = true
         hasShadow = false
         backgroundColor = .hlwmDesktopBg

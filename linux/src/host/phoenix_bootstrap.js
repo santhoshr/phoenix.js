@@ -98,6 +98,10 @@
         entry.cb(new Window(Number(arg)));
       } else if (name === 'appDidActivate' || name === 'appDidLaunch' || name === 'appDidTerminate') {
         entry.cb(new App(String(arg)));
+      } else if (name === 'hudClick') {
+        try {
+          entry.cb(typeof arg === 'string' ? JSON.parse(arg) : arg);
+        } catch (e) {}
       } else {
         entry.cb();
       }

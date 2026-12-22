@@ -6,6 +6,7 @@
 import { ALTMETA_LABEL, META_LABEL } from './config';
 import { registerEvents, syncExistingWindows } from './events';
 import { notifyToast } from './hud';
+import { registerHudClickHandler } from './hudClick';
 import { registerAllKeybindings } from './keybindings';
 import { STATE } from './state';
 import { loadUserPrefs } from './userPrefs';
@@ -19,6 +20,7 @@ Phoenix.set({
 
 const tEv0 = Date.now();
 registerEvents();
+registerHudClickHandler();
 const tEvMs = Date.now() - tEv0;
 
 const tKey0 = Date.now();

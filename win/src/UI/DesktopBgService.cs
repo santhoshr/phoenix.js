@@ -67,6 +67,8 @@ public sealed class LiveHudFloatingBar
     [JsonPropertyName("pseudoTabs")] public List<bool>? PseudoTabs { get; set; }
     [JsonPropertyName("x")] public double X { get; set; }
     [JsonPropertyName("w")] public double W { get; set; }
+    [JsonPropertyName("frameId")] public string? FrameId { get; set; }
+    [JsonPropertyName("windowHash")] public long? WindowHash { get; set; }
 }
 
 public sealed class LiveHudSnapshot
@@ -79,6 +81,11 @@ public sealed class LiveHudSnapshot
     [JsonPropertyName("headerTabs")] public LiveHudHeaderTabs? HeaderTabs { get; set; }
     [JsonPropertyName("floatingBars")] public List<LiveHudFloatingBar> FloatingBars { get; set; } = [];
     [JsonPropertyName("floatCount")] public int FloatCount { get; set; }
+    [JsonPropertyName("spCount")] public int SpCount { get; set; }
+    [JsonPropertyName("spVisible")] public bool SpVisible { get; set; }
+    [JsonPropertyName("spFocused")] public bool SpFocused { get; set; }
+    [JsonPropertyName("vmCount")] public int VmCount { get; set; }
+    [JsonPropertyName("vmActive")] public bool VmActive { get; set; }
     [JsonPropertyName("activeWsIndex")] public int ActiveWsIndex { get; set; }
     [JsonPropertyName("activeWsName")] public string ActiveWsName { get; set; } = string.Empty;
     [JsonPropertyName("activeTitle")] public string ActiveTitle { get; set; } = string.Empty;
@@ -198,7 +205,8 @@ public sealed class LiveHudSnapshot
         // Floating indicator (before clock) and ws_bar buttons need float data
         // in every mode.
         AppendFloatingBarsKey(sb);
-        sb.Append(CultureInfo.InvariantCulture, $"fc:{FloatCount}|");
+        sb.Append(CultureInfo.InvariantCulture,
+            $"fc:{FloatCount}|sp:{SpCount}:{(SpVisible ? 1 : 0)}:{(SpFocused ? 1 : 0)}|vm:{VmCount}:{(VmActive ? 1 : 0)}|");
         foreach (var w in Workspaces)
         {
             sb.Append(CultureInfo.InvariantCulture,
@@ -363,6 +371,8 @@ public sealed class DesktopBgService : IDisposable
     private WinFormsTimer? _clockTimer;
     private long _lastMinuteBucket = -1;
     private bool _enabled;
+
+    public event Action<string>? HudClicked;
     private bool _disposed;
 
     public event Action<string>? DiagnosticLog;
@@ -409,6 +419,10 @@ public sealed class DesktopBgService : IDisposable
         if (!_surfaces.TryGetValue(target.Id, out var surf))
         {
             surf = new MonitorSurfaces();
+            surf.Bg.HudClicked += json => HudClicked?.Invoke(json);
+            surf.Bar.HudClicked += json => HudClicked?.Invoke(json);
+            surf.HeaderBar.HudClicked += json => HudClicked?.Invoke(json);
+            surf.HeaderBand.HudClicked += json => HudClicked?.Invoke(json);
             _surfaces[target.Id] = surf;
         }
 

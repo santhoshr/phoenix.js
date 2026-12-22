@@ -1,6 +1,7 @@
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using Windows.Win32;
 using Windows.Win32.Foundation;
 using Windows.Win32.Graphics.Dwm;
@@ -19,7 +20,10 @@ public sealed class DesktopBgForm : Form
     private const int WmWindowPosChanging = 0x0046;
     private const int WmNcHitTest = 0x0084;
     private const int HtTransparent = -1;
+    private const int HtClient = 1;
     private const int MaNoActivate = 3;
+
+    public event Action<string>? HudClicked;
     private const uint SwpNoZOrder = 0x0004;
     private const uint SwpNoActivate = 0x0010;
     private static readonly nint HwndBottom = 1;
@@ -116,8 +120,7 @@ public sealed class DesktopBgForm : Form
         {
             var cp = base.CreateParams;
             cp.ExStyle |= (int)WINDOW_EX_STYLE.WS_EX_NOACTIVATE
-                        | (int)WINDOW_EX_STYLE.WS_EX_TOOLWINDOW
-                        | (int)WINDOW_EX_STYLE.WS_EX_TRANSPARENT;
+                        | (int)WINDOW_EX_STYLE.WS_EX_TOOLWINDOW;
             return cp;
         }
     }
@@ -145,11 +148,55 @@ public sealed class DesktopBgForm : Form
         }
     }
 
+    private (string FrameId, int TabIndex)? ResolveFrameHit(Point pt)
+    {
+        var snap = _snapshot;
+        if (snap is null || Width <= 0 || Height <= 0 || snap.Frames.Count == 0) return null;
+        float scale = Math.Max(1.0f, DeviceDpi / 96.0f);
+        int tabBarH = (int)Math.Round(snap.EffectiveTabBarHeight * scale);
+        foreach (var f in snap.Frames)
+        {
+            int x0 = (int)Math.Round(f.X * Width);
+            int y0 = (int)Math.Round(f.Y * Height);
+            int x1 = (int)Math.Round((f.X + f.W) * Width);
+            int y1 = (int)Math.Round((f.Y + f.H) * Height);
+            if (pt.X < x0 || pt.X > x1 || pt.Y < y0 || pt.Y > y1) continue;
+            int tabIdx = f.ActiveTab;
+            if (snap.IsNotionMode && !snap.HideTilingHeaders && f.Tabs is { Count: > 0 } tabs && pt.Y <= y0 + tabBarH)
+            {
+                int fw = Math.Max(1, x1 - x0);
+                tabIdx = Math.Clamp((int)((pt.X - x0) * (long)tabs.Count / fw), 0, tabs.Count - 1);
+            }
+            return (f.Id, tabIdx);
+        }
+        return null;
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (e.Button != MouseButtons.Left) return;
+        var hit = ResolveFrameHit(e.Location);
+        if (hit is null) return;
+        string json = JsonSerializer.Serialize(new
+        {
+            kind = "tab",
+            screen = _snapshot?.Screen ?? string.Empty,
+            layer = "tile",
+            frameId = hit.Value.FrameId,
+            tabIndex = hit.Value.TabIndex,
+        });
+        HudClicked?.Invoke(json);
+    }
+
     protected override void WndProc(ref Message m)
     {
         if (m.Msg == WmNcHitTest)
         {
-            m.Result = HtTransparent;
+            int sx = (short)(m.LParam.ToInt64() & 0xFFFF);
+            int sy = (short)((m.LParam.ToInt64() >> 16) & 0xFFFF);
+            var pt = PointToClient(new Point(sx, sy));
+            m.Result = ResolveFrameHit(pt) is not null ? (IntPtr)HtClient : (IntPtr)HtTransparent;
             return;
         }
         if (m.Msg == WmMouseActivate)

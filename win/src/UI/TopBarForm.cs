@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using Windows.Win32;
 using Windows.Win32.Foundation;
 using Windows.Win32.Graphics.Dwm;
@@ -17,8 +18,25 @@ public sealed class TopBarForm : Form
 
     private const int WmMouseActivate = 0x0021;
     private const int WmNcHitTest = 0x0084;
-    private const int HtTransparent = -1;
+    private const int HtClient = 1;
     private const int MaNoActivate = 3;
+
+    private sealed record HitRegion(
+        Rectangle Rect,
+        string Kind,
+        int WsIndex = -1,
+        string? Badge = null,
+        string? Layer = null,
+        string? FrameId = null,
+        long? WindowHash = null,
+        int TabIndex = 0,
+        string RowKey = "");
+
+    private readonly List<HitRegion> _hitRegions = [];
+    private string? _hoveredRowKey;
+    private int _hoveredTabIndex = -1;
+
+    public event Action<string>? HudClicked;
 
     private static readonly Color BarBg = Color.FromArgb(0xFF, 0x10, 0x10, 0x10);
     private static readonly SolidBrush HlwmActiveTagBrush = new(Color.FromArgb(0xFF, 0x34, 0x5F, 0x0C));
@@ -120,7 +138,6 @@ public sealed class TopBarForm : Form
             var cp = base.CreateParams;
             cp.ExStyle |= (int)WINDOW_EX_STYLE.WS_EX_NOACTIVATE
                         | (int)WINDOW_EX_STYLE.WS_EX_TOOLWINDOW
-                        | (int)WINDOW_EX_STYLE.WS_EX_TRANSPARENT
                         | (int)WINDOW_EX_STYLE.WS_EX_TOPMOST;
             return cp;
         }
@@ -152,15 +169,123 @@ public sealed class TopBarForm : Form
     {
         if (m.Msg == WmNcHitTest)
         {
-            m.Result = HtTransparent;
+            m.Result = (IntPtr)HtClient;
             return;
         }
         if (m.Msg == WmMouseActivate)
         {
-            m.Result = MaNoActivate;
+            m.Result = (IntPtr)MaNoActivate;
             return;
         }
         base.WndProc(ref m);
+    }
+
+    private HitRegion? HitTestTopmost(Point pt)
+    {
+        for (int i = _hitRegions.Count - 1; i >= 0; i--)
+        {
+            if (_hitRegions[i].Rect.Contains(pt)) return _hitRegions[i];
+        }
+        return null;
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        string? nextRow = null;
+        int nextTab = -1;
+        if (_hoveredRowKey is not null && _hoveredTabIndex >= 0)
+        {
+            for (int i = _hitRegions.Count - 1; i >= 0; i--)
+            {
+                var r = _hitRegions[i];
+                if (r.Kind == "tab" && r.RowKey == _hoveredRowKey && r.TabIndex == _hoveredTabIndex)
+                {
+                    if (r.Rect.Contains(e.Location))
+                    {
+                        nextRow = _hoveredRowKey;
+                        nextTab = _hoveredTabIndex;
+                    }
+                    break;
+                }
+            }
+        }
+        if (nextRow is null)
+        {
+            var hit = HitTestTopmost(e.Location);
+            if (hit is { Kind: "tab" } && !string.IsNullOrEmpty(hit.RowKey))
+            {
+                nextRow = hit.RowKey;
+                nextTab = hit.TabIndex;
+            }
+        }
+        if (nextRow != _hoveredRowKey || nextTab != _hoveredTabIndex)
+        {
+            _hoveredRowKey = nextRow;
+            _hoveredTabIndex = nextTab;
+            Invalidate();
+        }
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        base.OnMouseLeave(e);
+        if (_hoveredRowKey is not null || _hoveredTabIndex >= 0)
+        {
+            _hoveredRowKey = null;
+            _hoveredTabIndex = -1;
+            Invalidate();
+        }
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        string screenId = _snapshot?.Screen ?? string.Empty;
+        if (e.Button == MouseButtons.Left)
+        {
+            var hit = HitTestTopmost(e.Location);
+            if (hit is null) return;
+            string? json = hit.Kind switch
+            {
+                "ws" => JsonSerializer.Serialize(new { kind = "ws", screen = screenId, index = hit.WsIndex }),
+                "badge" => JsonSerializer.Serialize(new { kind = "badge", screen = screenId, badge = hit.Badge }),
+                "tab" => JsonSerializer.Serialize(new
+                {
+                    kind = "tab",
+                    screen = screenId,
+                    layer = hit.Layer,
+                    frameId = hit.FrameId,
+                    windowHash = hit.WindowHash,
+                    tabIndex = hit.TabIndex,
+                }),
+                _ => null,
+            };
+            if (json is not null) HudClicked?.Invoke(json);
+        }
+        else if (e.Button == MouseButtons.Right)
+        {
+            var targets = new List<object>();
+            for (int i = _hitRegions.Count - 1; i >= 0; i--)
+            {
+                var r = _hitRegions[i];
+                if (r.Kind == "tab" && r.Rect.Contains(e.Location))
+                {
+                    targets.Add(new
+                    {
+                        layer = r.Layer,
+                        frameId = r.FrameId,
+                        windowHash = r.WindowHash,
+                        tabIndex = r.TabIndex,
+                    });
+                }
+            }
+            if (targets.Count > 0)
+            {
+                string json = JsonSerializer.Serialize(new { kind = "stackCycle", screen = screenId, targets });
+                HudClicked?.Invoke(json);
+            }
+        }
     }
 
     public static int ComputeBarHeight(uint dpi)
@@ -265,6 +390,7 @@ public sealed class TopBarForm : Form
         var titleFg = isNotion ? NotionTitleFg : TitleFg;
         var dateMidFg = isNotion ? NotionDateMidFg : DateMidFg;
 
+        _hitRegions.Clear();
         g.Clear(barBg);
 
         if (Width <= 0 || Height <= 0) return;
@@ -344,6 +470,7 @@ public sealed class TopBarForm : Form
                     var fg = w.Count > 0 ? OccupiedTagFg : emptyTagFg;
                     DrawSegment(g, label, cursorX + padX, textW, fg);
                 }
+                _hitRegions.Add(new HitRegion(new Rectangle(cursorX, 0, pillW, Height), "ws", WsIndex: w.Index));
                 cursorX += pillW;
             }
 
@@ -409,13 +536,31 @@ public sealed class TopBarForm : Form
         int clockX = Math.Max(cursorX + 8, Width - totalW - (int)Math.Round(6.0f * scale));
         int rx = clockX;
 
-        // Single floating indicator before the clock (covers floating
-        // workspaces too, whose windows stay in leaf frames).
-        if (snap is not null && snap.FloatCount > 0)
+        // Right-side status badges before the clock: float (⧉N), scratchpad (SP:N), VMs (VM:N).
+        if (snap is not null)
         {
-            string ind = $"⧉{snap.FloatCount}";
-            int indW = MeasureWidth(g, ind);
-            DrawSegment(g, ind, clockX - indW - (int)Math.Round(8.0f * scale), indW, titleFg);
+            int badgeRight = clockX - (int)Math.Round(6.0f * scale);
+            int badgePad = (int)Math.Round(4.0f * scale);
+            int badgeGap = (int)Math.Round(4.0f * scale);
+
+            void DrawBadge(string text, string badgeId, bool highlight)
+            {
+                int tw = MeasureWidth(g, text);
+                int bw = tw + badgePad * 2;
+                int bx = badgeRight - bw;
+                if (bx <= cursorX + 4) return;
+                if (highlight)
+                {
+                    g.FillRectangle(activeBrush, bx, 0, bw, Height);
+                }
+                DrawSegment(g, text, bx + badgePad, tw, highlight ? OccupiedTagFg : titleFg);
+                _hitRegions.Add(new HitRegion(new Rectangle(bx, 0, bw, Height), "badge", Badge: badgeId));
+                badgeRight = bx - badgeGap;
+            }
+
+            if (snap.FloatCount > 0) DrawBadge($"⧉{snap.FloatCount}", "float", false);
+            if (snap.SpCount > 0) DrawBadge($"SP:{snap.SpCount}", "sp", snap.SpVisible || snap.SpFocused);
+            if (snap.VmCount > 0) DrawBadge($"VM:{snap.VmCount}", "vm", snap.VmActive);
         }
 
         DrawSegment(g, sepL, rx, wSepL, sepColor); rx += wSepL;
@@ -674,7 +819,8 @@ public sealed class TopBarForm : Form
         {
             DrawPositionedRow(
                 g, f.Tabs, f.ActiveTab, f.Active, f.TaggedTabs, f.UrgentTabs, null,
-                (float)f.X * Width, (float)f.W * Width, y, h, scale, muted);
+                (float)f.X * Width, (float)f.W * Width, y, h, scale, muted,
+                $"tile:{f.Id}", "tile", f.Id, null);
         }
     }
 
@@ -696,13 +842,21 @@ public sealed class TopBarForm : Form
             if (cw <= 24.0f) continue;
             draws.Add((b, cx, cw));
         }
+        int drawIdx = 0;
         foreach (bool paintActive in new[] { false, true })
         {
             foreach (var (b, cx, cw) in draws.Where(d => d.B.Active == paintActive))
             {
+                string rowKey = b.FrameId is not null
+                    ? $"float:{b.FrameId}"
+                    : b.WindowHash is not null
+                        ? $"float:w{b.WindowHash}"
+                        : $"float:#{drawIdx}";
+                drawIdx++;
                 DrawPositionedRow(
                     g, b.Tabs, b.ActiveTab, b.Active, b.TaggedTabs, b.UrgentTabs, b.PseudoTabs,
-                    cx, cw, y, h, scale, !b.Active);
+                    cx, cw, y, h, scale, !b.Active,
+                    rowKey, "float", b.FrameId, b.WindowHash);
             }
         }
     }
@@ -720,7 +874,11 @@ public sealed class TopBarForm : Form
         int y,
         int h,
         float scale,
-        bool muted)
+        bool muted,
+        string rowKey,
+        string layer,
+        string? frameId,
+        long? windowHash)
     {
         int x0 = Math.Max(0, (int)Math.Round(x));
         float availW = Math.Min(x + width, Width) - x0;
@@ -765,13 +923,42 @@ public sealed class TopBarForm : Form
             ? Math.Max(0.1f, (availW - totalGap) / Math.Max(1, rawSum))
             : 1.0f;
 
+        var finalWidths = new int[names.Count];
+        for (int i = 0; i < names.Count; i++) finalWidths[i] = (int)Math.Round(widths[i] * scaleDown);
+
+        // In-place accordion hover
+        if (_hoveredRowKey == rowKey && _hoveredTabIndex >= 0 && _hoveredTabIndex < names.Count &&
+            names.Count > 1 && rawSum + totalGap > availW)
+        {
+            int hi = _hoveredTabIndex;
+            float usable = Math.Max(1.0f, availW - totalGap);
+            float expW = Math.Max(finalWidths[hi], Math.Min(widths[hi], usable * 0.5f));
+            float otherRaw = Math.Max(1, rawSum - widths[hi]);
+            float otherScale = Math.Max(0.08f, Math.Max(0.0f, usable - expW) / otherRaw);
+            for (int i = 0; i < names.Count; i++)
+            {
+                finalWidths[i] = i == hi ? (int)Math.Round(expW) : (int)Math.Round(widths[i] * otherScale);
+            }
+        }
+
         int gx = x0;
         for (int i = 0; i < names.Count; i++)
         {
-            int w = (int)Math.Round(widths[i] * scaleDown);
+            int w = finalWidths[i];
             if (w < 8) continue;
             int segW = Math.Min(w, (int)(x0 + availW - gx));
             if (segW < 8) break;
+            if (!empty)
+            {
+                _hitRegions.Add(new HitRegion(
+                    new Rectangle(gx, y, segW, h),
+                    "tab",
+                    Layer: layer,
+                    FrameId: frameId,
+                    WindowHash: windowHash,
+                    TabIndex: i,
+                    RowKey: rowKey));
+            }
 
             bool isSel = i == sel;
             bool isTag = tagged is not null && i < tagged.Count && tagged[i];

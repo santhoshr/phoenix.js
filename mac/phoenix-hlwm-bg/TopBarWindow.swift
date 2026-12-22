@@ -3,7 +3,23 @@ import CoreGraphics
 import Foundation
 
 final class TopBarView: NSView {
+    struct HitRegion {
+        let rect: CGRect
+        let kind: String
+        var wsIndex: Int = -1
+        var badge: String? = nil
+        var layer: String? = nil
+        var frameId: String? = nil
+        var windowHash: Int64? = nil
+        var tabIndex: Int = 0
+        var rowKey: String = ""
+    }
+
     private var snapshot: LiveHudSnapshot?
+    private var hitRegions: [HitRegion] = []
+    private var hoveredRowKey: String? = nil
+    private var hoveredTabIndex: Int = -1
+    private var hoverTrackingArea: NSTrackingArea?
     var isHeaderOnly: Bool = false
     var isBandOnly: Bool = false
     private let font: NSFont = NSFont(name: "Menlo", size: 11.5)
@@ -15,6 +31,114 @@ final class TopBarView: NSView {
 
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = hoverTrackingArea {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        hoverTrackingArea = area
+    }
+
+    private func hitTestTopmost(_ pt: CGPoint) -> HitRegion? {
+        for r in hitRegions.reversed() {
+            if r.rect.contains(pt) { return r }
+        }
+        return nil
+    }
+
+    private func postHudClick(_ dict: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: dict),
+              let json = String(data: data, encoding: .utf8) else { return }
+        DistributedNotificationCenter.default().postNotificationName(
+            Notification.Name("org.khirviko.Phoenix.hudClick"),
+            object: json,
+            userInfo: nil,
+            deliverImmediately: true
+        )
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        var nextRow: String? = nil
+        var nextTab: Int = -1
+        if let curRow = hoveredRowKey, hoveredTabIndex >= 0 {
+            if let cur = hitRegions.reversed().first(where: { $0.kind == "tab" && $0.rowKey == curRow && $0.tabIndex == hoveredTabIndex }),
+               cur.rect.contains(pt) {
+                nextRow = curRow
+                nextTab = hoveredTabIndex
+            }
+        }
+        if nextRow == nil, let hit = hitTestTopmost(pt), hit.kind == "tab", !hit.rowKey.isEmpty {
+            nextRow = hit.rowKey
+            nextTab = hit.tabIndex
+        }
+        if nextRow != hoveredRowKey || nextTab != hoveredTabIndex {
+            hoveredRowKey = nextRow
+            hoveredTabIndex = nextTab
+            needsDisplay = true
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if hoveredRowKey != nil || hoveredTabIndex >= 0 {
+            hoveredRowKey = nil
+            hoveredTabIndex = -1
+            needsDisplay = true
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        guard let hit = hitTestTopmost(pt) else { return }
+        let screenId = snapshot?.screen ?? ""
+        switch hit.kind {
+        case "ws":
+            postHudClick(["kind": "ws", "screen": screenId, "index": hit.wsIndex])
+        case "badge":
+            if let badge = hit.badge {
+                postHudClick(["kind": "badge", "screen": screenId, "badge": badge])
+            }
+        case "tab":
+            var payload: [String: Any] = [
+                "kind": "tab",
+                "screen": screenId,
+                "layer": hit.layer ?? "tile",
+                "tabIndex": hit.tabIndex,
+            ]
+            if let fid = hit.frameId { payload["frameId"] = fid }
+            if let wh = hit.windowHash { payload["windowHash"] = wh }
+            postHudClick(payload)
+        default:
+            break
+        }
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        let screenId = snapshot?.screen ?? ""
+        var targets: [[String: Any]] = []
+        for r in hitRegions.reversed() where r.kind == "tab" && r.rect.contains(pt) {
+            var item: [String: Any] = [
+                "layer": r.layer ?? "tile",
+                "tabIndex": r.tabIndex,
+            ]
+            if let fid = r.frameId { item["frameId"] = fid }
+            if let wh = r.windowHash { item["windowHash"] = wh }
+            targets.append(item)
+        }
+        if !targets.isEmpty {
+            postHudClick(["kind": "stackCycle", "screen": screenId, "targets": targets])
+        }
+    }
 
     func update(snapshot: LiveHudSnapshot?) {
         self.snapshot = snapshot
@@ -22,6 +146,7 @@ final class TopBarView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        hitRegions.removeAll(keepingCapacity: true)
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
 
         let barW = bounds.width
@@ -106,6 +231,7 @@ final class TopBarView: NSView {
                     let fg: NSColor = w.safeCount > 0 ? .hlwmTagOccupiedFg : emptyTagFg
                     drawText(label, x: cursorX + padX, y: textY, color: fg)
                 }
+                hitRegions.append(HitRegion(rect: CGRect(x: cursorX, y: 0, width: pillW, height: barH), kind: "ws", wsIndex: w.index))
                 cursorX += pillW
             }
 
@@ -172,11 +298,33 @@ final class TopBarView: NSView {
             clockX = max(cursorX + 8.0, barW - totalW - 6.0)
             var rx = clockX
 
-            // Single floating indicator before the clock (covers floating
-            // workspaces too, whose windows stay in leaf frames).
-            if let snap = snapshot, snap.floatCount > 0 {
-                let ind = "⧉\(snap.floatCount)"
-                drawText(ind, x: clockX - measure(ind).width - 8.0, y: textY, color: titleFg)
+            // Right-side status badges before the clock: float (⧉N), scratchpad (SP:N), VMs (VM:N).
+            if let snap = snapshot {
+                var badgeRight = clockX - 6.0
+                let badgePad: CGFloat = 4.0
+                let badgeGap: CGFloat = 4.0
+
+                func drawBadge(_ text: String, _ badgeId: String, highlight: Bool) {
+                    let tw = measure(text).width
+                    let bw = tw + badgePad * 2.0
+                    let bx = badgeRight - bw
+                    guard bx > cursorX + 4.0 else { return }
+                    if highlight {
+                        ctx.setFillColor(activeTagBg.cgColor)
+                        ctx.fill(CGRect(x: bx, y: 0, width: bw, height: barH))
+                    }
+                    drawText(text, x: bx + badgePad, y: textY, color: highlight ? .hlwmTagOccupiedFg : titleFg)
+                    hitRegions.append(HitRegion(rect: CGRect(x: bx, y: 0, width: bw, height: barH), kind: "badge", badge: badgeId))
+                    badgeRight = bx - badgeGap
+                }
+
+                if snap.floatCount > 0 { drawBadge("⧉\(snap.floatCount)", "float", highlight: false) }
+                if let spc = snap.spCount, spc > 0 {
+                    drawBadge("SP:\(spc)", "sp", highlight: (snap.spVisible ?? false) || (snap.spFocused ?? false))
+                }
+                if let vmc = snap.vmCount, vmc > 0 {
+                    drawBadge("VM:\(vmc)", "vm", highlight: snap.vmActive ?? false)
+                }
             }
 
             drawText(sepL, x: rx, y: textY, color: sepFg)
@@ -459,7 +607,11 @@ final class TopBarView: NSView {
                 y: y,
                 h: h,
                 barW: barW,
-                muted: muted
+                muted: muted,
+                rowKey: "tile:\(f.id)",
+                layer: "tile",
+                frameId: f.id,
+                windowHash: nil
             )
         }
     }
@@ -488,7 +640,17 @@ final class TopBarView: NSView {
             guard cw > 24.0 else { continue }
             draws.append((b, cx, cw))
         }
+        var drawIdx = 0
         func paint(_ b: LiveHudFloatingBar, _ cx: CGFloat, _ cw: CGFloat) {
+            let rowKey: String
+            if let fid = b.frameId {
+                rowKey = "float:\(fid)"
+            } else if let wh = b.windowHash {
+                rowKey = "float:w\(wh)"
+            } else {
+                rowKey = "float:#\(drawIdx)"
+            }
+            drawIdx += 1
             drawPositionedRow(
                 ctx: ctx,
                 tabs: b.tabs ?? [],
@@ -502,7 +664,11 @@ final class TopBarView: NSView {
                 y: y,
                 h: h,
                 barW: barW,
-                muted: !(b.active ?? false)
+                muted: !(b.active ?? false),
+                rowKey: rowKey,
+                layer: "float",
+                frameId: b.frameId,
+                windowHash: b.windowHash
             )
         }
         for (b, cx, cw) in draws where !(b.active ?? false) {
@@ -526,7 +692,11 @@ final class TopBarView: NSView {
         y: CGFloat,
         h: CGFloat,
         barW: CGFloat,
-        muted: Bool
+        muted: Bool,
+        rowKey: String,
+        layer: String,
+        frameId: String?,
+        windowHash: Int64?
     ) {
         let scale = max(1.0, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 1.0)
         let px = 1.0 / scale
@@ -550,14 +720,41 @@ final class TopBarView: NSView {
         let totalGap = segGap * CGFloat(max(0, names.count - 1))
         let rawSum = widths.reduce(0.0, +)
         let scaleDown = rawSum + totalGap > availW ? max(0.1, (availW - totalGap) / max(1.0, rawSum)) : 1.0
+        var finalWidths = widths.map { (($0 * scaleDown) * scale).rounded() / scale }
+
+        // In-place accordion hover
+        if hoveredRowKey == rowKey && hoveredTabIndex >= 0 && hoveredTabIndex < names.count &&
+            names.count > 1 && rawSum + totalGap > availW {
+            let hi = hoveredTabIndex
+            let usable = max(1.0, availW - totalGap)
+            let expW = max(finalWidths[hi], min(widths[hi], usable * 0.5))
+            let otherRaw = max(1.0, rawSum - widths[hi])
+            let otherScale = max(0.08, max(0.0, usable - expW) / otherRaw)
+            for i in 0..<names.count {
+                let rawW = (i == hi) ? expW : (widths[i] * otherScale)
+                finalWidths[i] = (rawW * scale).rounded() / scale
+            }
+        }
+
         var gx = x0
         ctx.saveGState()
         ctx.setShouldAntialias(false)
         for (i, raw) in names.enumerated() {
-            let w = ((widths[i] * scaleDown) * scale).rounded() / scale
+            let w = finalWidths[i]
             guard w >= 8.0 else { continue }
             let segRect = CGRect(x: gx, y: y, width: min(w, x0 + availW - gx), height: h)
             guard segRect.width >= 8.0 else { break }
+            if !tabs.isEmpty {
+                hitRegions.append(HitRegion(
+                    rect: segRect,
+                    kind: "tab",
+                    layer: layer,
+                    frameId: frameId,
+                    windowHash: windowHash,
+                    tabIndex: i,
+                    rowKey: rowKey
+                ))
+            }
             let isSel = i == sel
             let isTag = i < tagged.count && tagged[i]
             let isUrg = i < urgent.count && urgent[i]
@@ -681,7 +878,7 @@ final class TopBarView: NSView {
     }
 }
 
-final class TopBarWindow: NSWindow {
+final class TopBarWindow: NSPanel {
     private let barView = TopBarView()
     private var lastBarKey: String?
     private let isHeaderOnly: Bool
@@ -696,13 +893,16 @@ final class TopBarWindow: NSWindow {
         let rect = TopBarWindow.barFrame(for: screen, isBottom: false)
         super.init(
             contentRect: rect,
-            styleMask: [.borderless],
+            styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
         level = .statusBar
         collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]
-        ignoresMouseEvents = true
+        ignoresMouseEvents = false
+        acceptsMouseMovedEvents = true
+        hidesOnDeactivate = false
+        isFloatingPanel = true
         isOpaque = true
         hasShadow = false
         backgroundColor = (headerOnly || bandOnly) ? .notionBarBg : .hlwmBarBg

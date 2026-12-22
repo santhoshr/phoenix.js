@@ -91,6 +91,10 @@ pub struct LiveHudFloatingBar {
     pub x: f64,
     #[serde(default)]
     pub w: f64,
+    #[serde(rename = "frameId", default)]
+    pub frame_id: Option<String>,
+    #[serde(rename = "windowHash", default)]
+    pub window_hash: Option<i64>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -111,6 +115,16 @@ pub struct LiveHudSnapshot {
     pub floating_bars: Vec<LiveHudFloatingBar>,
     #[serde(rename = "floatCount", default)]
     pub float_count: usize,
+    #[serde(rename = "spCount", default)]
+    pub sp_count: usize,
+    #[serde(rename = "spVisible", default)]
+    pub sp_visible: bool,
+    #[serde(rename = "spFocused", default)]
+    pub sp_focused: bool,
+    #[serde(rename = "vmCount", default)]
+    pub vm_count: usize,
+    #[serde(rename = "vmActive", default)]
+    pub vm_active: bool,
     #[serde(default)]
     pub active_title: String,
     #[serde(rename = "activeTitle", default)]
@@ -253,7 +267,15 @@ impl LiveHudSnapshot {
         // Floating indicator (before clock) and ws_bar buttons need float data
         // in every mode.
         s.push_str(&self.floating_bars_key());
-        s.push_str(&format!("fc:{}|", self.float_count));
+        s.push_str(&format!(
+            "fc:{}|sp:{}:{}:{}|vm:{}:{}|",
+            self.float_count,
+            self.sp_count,
+            u8::from(self.sp_visible),
+            u8::from(self.sp_focused),
+            self.vm_count,
+            u8::from(self.vm_active)
+        ));
         for w in &self.workspaces {
             s.push_str(&format!(
                 "{}:{}:{}:{}:{};",
@@ -586,9 +608,54 @@ fn blend_solid_rect(
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HudHitTarget {
+    Ws {
+        index: usize,
+    },
+    Badge {
+        badge: &'static str,
+    },
+    Tab {
+        layer: &'static str,
+        frame_id: Option<String>,
+        window_hash: Option<i64>,
+        tab_index: usize,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct HudHitRegion {
+    pub x0: f32,
+    pub y0: f32,
+    pub x1: f32,
+    pub y1: f32,
+    pub target: HudHitTarget,
+    pub row_key: String,
+}
+
+impl HudHitRegion {
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        x >= self.x0 && x <= self.x1 && y >= self.y0 && y <= self.y1
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HudHitSurface {
+    Bg,
+    Bar,
+    HeaderBar,
+    HeaderBand,
+}
+
 pub struct TopBarRenderer {
     font_system: FontSystem,
     swash_cache: SwashCache,
+    bg_hits: Vec<HudHitRegion>,
+    bar_hits: Vec<HudHitRegion>,
+    header_hits: Vec<HudHitRegion>,
+    band_hits: Vec<HudHitRegion>,
+    hovered_tab: Option<(String, usize)>,
 }
 
 impl Default for TopBarRenderer {
@@ -602,7 +669,138 @@ impl TopBarRenderer {
         Self {
             font_system: FontSystem::new(),
             swash_cache: SwashCache::new(),
+            bg_hits: Vec::new(),
+            bar_hits: Vec::new(),
+            header_hits: Vec::new(),
+            band_hits: Vec::new(),
+            hovered_tab: None,
         }
+    }
+
+    pub fn hovered_tab(&self) -> Option<&(String, usize)> {
+        self.hovered_tab.as_ref()
+    }
+
+    pub fn set_hovered_tab(&mut self, next: Option<(String, usize)>) -> bool {
+        if self.hovered_tab == next {
+            return false;
+        }
+        self.hovered_tab = next;
+        true
+    }
+
+    fn hits_for(&self, surface: HudHitSurface) -> &[HudHitRegion] {
+        match surface {
+            HudHitSurface::Bg => &self.bg_hits,
+            HudHitSurface::Bar => &self.bar_hits,
+            HudHitSurface::HeaderBar => &self.header_hits,
+            HudHitSurface::HeaderBand => &self.band_hits,
+        }
+    }
+
+    fn push_hit(&mut self, surface: HudHitSurface, region: HudHitRegion) {
+        match surface {
+            HudHitSurface::Bg => self.bg_hits.push(region),
+            HudHitSurface::Bar => self.bar_hits.push(region),
+            HudHitSurface::HeaderBar => self.header_hits.push(region),
+            HudHitSurface::HeaderBand => self.band_hits.push(region),
+        }
+    }
+
+    /// Topmost hit at logical surface coords (reverse painter's order).
+    pub fn hit_test(&self, surface: HudHitSurface, lx: f32, ly: f32) -> Option<&HudHitRegion> {
+        self.hits_for(surface).iter().rev().find(|r| r.contains(lx, ly))
+    }
+
+    /// All overlapping tab hits at logical coords, ordered top-to-bottom.
+    pub fn hit_stack_tabs(&self, surface: HudHitSurface, lx: f32, ly: f32) -> Vec<&HudHitRegion> {
+        self.hits_for(surface)
+            .iter()
+            .rev()
+            .filter(|r| r.contains(lx, ly) && matches!(r.target, HudHitTarget::Tab { .. }))
+            .collect()
+    }
+
+    /// Computes next hovered tab with accordion stability: if pointer is still inside
+    /// the currently expanded hovered tab's rect, keep it active without flickering.
+    pub fn resolve_hovered_tab(
+        &self,
+        surface: HudHitSurface,
+        lx: f32,
+        ly: f32,
+    ) -> Option<(String, usize)> {
+        if let Some((ref cur_row, cur_idx)) = self.hovered_tab {
+            if let Some(cur) = self.hits_for(surface).iter().rev().find(|r| {
+                r.row_key == *cur_row
+                    && matches!(r.target, HudHitTarget::Tab { tab_index, .. } if tab_index == cur_idx)
+            }) && cur.contains(lx, ly)
+            {
+                return Some((cur_row.clone(), cur_idx));
+            }
+        }
+        let hit = self.hit_test(surface, lx, ly)?;
+        if let HudHitTarget::Tab { tab_index, .. } = hit.target {
+            if !hit.row_key.is_empty() {
+                return Some((hit.row_key.clone(), tab_index));
+            }
+        }
+        None
+    }
+
+    pub fn hit_to_click_json(screen: &str, target: &HudHitTarget) -> String {
+        match target {
+            HudHitTarget::Ws { index } => {
+                serde_json::json!({ "kind": "ws", "screen": screen, "index": index }).to_string()
+            }
+            HudHitTarget::Badge { badge } => {
+                serde_json::json!({ "kind": "badge", "screen": screen, "badge": badge }).to_string()
+            }
+            HudHitTarget::Tab {
+                layer,
+                frame_id,
+                window_hash,
+                tab_index,
+            } => serde_json::json!({
+                "kind": "tab",
+                "screen": screen,
+                "layer": layer,
+                "frameId": frame_id,
+                "windowHash": window_hash,
+                "tabIndex": tab_index,
+            })
+            .to_string(),
+        }
+    }
+
+    pub fn stack_to_click_json(screen: &str, hits: &[&HudHitRegion]) -> Option<String> {
+        let targets: Vec<serde_json::Value> = hits
+            .iter()
+            .filter_map(|r| match &r.target {
+                HudHitTarget::Tab {
+                    layer,
+                    frame_id,
+                    window_hash,
+                    tab_index,
+                } => Some(serde_json::json!({
+                    "layer": layer,
+                    "frameId": frame_id,
+                    "windowHash": window_hash,
+                    "tabIndex": tab_index,
+                })),
+                _ => None,
+            })
+            .collect();
+        if targets.is_empty() {
+            return None;
+        }
+        Some(
+            serde_json::json!({
+                "kind": "stackCycle",
+                "screen": screen,
+                "targets": targets,
+            })
+            .to_string(),
+        )
     }
 
     /// Renders `Layer::Background`: delegates to the zero-copy herbstluftwm renderer when
@@ -614,10 +812,28 @@ impl TopBarRenderer {
         scale: f32,
         snap: Option<&LiveHudSnapshot>,
     ) -> Option<(u32, u32, Vec<u8>)> {
+        self.bg_hits.clear();
         let Some(s) = snap else {
             return render_bg_frames_argb8888(logical_w, logical_h, scale, None);
         };
         if !s.is_notion() {
+            let lw = logical_w as f32;
+            let lh = logical_h as f32;
+            for f in &s.frames {
+                self.bg_hits.push(HudHitRegion {
+                    x0: (f.x as f32) * lw,
+                    y0: (f.y as f32) * lh,
+                    x1: ((f.x + f.w) as f32) * lw,
+                    y1: ((f.y + f.h) as f32) * lh,
+                    target: HudHitTarget::Tab {
+                        layer: "tile",
+                        frame_id: Some(f.id.clone()),
+                        window_hash: None,
+                        tab_index: f.active_tab,
+                    },
+                    row_key: String::new(),
+                });
+            }
             return render_bg_frames_argb8888(logical_w, logical_h, scale, Some(s));
         }
 
@@ -654,6 +870,21 @@ impl TopBarRenderer {
             if fw < 4 || fh < 4 {
                 continue;
             }
+
+            // Whole-frame click target (focus empty frame or active tab in frame)
+            self.bg_hits.push(HudHitRegion {
+                x0: (x0 as f32) / scale,
+                y0: (y0 as f32) / scale,
+                x1: (x1 as f32) / scale,
+                y1: (y1 as f32) / scale,
+                target: HudHitTarget::Tab {
+                    layer: "tile",
+                    frame_id: Some(f.id.clone()),
+                    window_hash: None,
+                    tab_index: f.active_tab,
+                },
+                row_key: String::new(),
+            });
 
             // Client well background (#14141A)
             blend_solid_rect(&mut buf, bw, bh, x0, y0, x1, y1, (0x14, 0x14, 0x1a, 0xff));
@@ -710,6 +941,19 @@ impl TopBarRenderer {
                     if sx1 <= sx0 {
                         continue;
                     }
+                    self.bg_hits.push(HudHitRegion {
+                        x0: (sx0 as f32) / scale,
+                        y0: (y0 as f32) / scale,
+                        x1: (sx1 as f32) / scale,
+                        y1: (sy1 as f32) / scale,
+                        target: HudHitTarget::Tab {
+                            layer: "tile",
+                            frame_id: Some(f.id.clone()),
+                            window_hash: None,
+                            tab_index: i,
+                        },
+                        row_key: String::new(),
+                    });
                     let is_sel = i == active_idx;
                     let is_urgent = f.urgent_tabs.get(i).copied().unwrap_or(false);
                     let (bg, hi, lo, fg) = if is_urgent {
@@ -890,6 +1134,7 @@ impl TopBarRenderer {
         scale: f32,
         snap: Option<&LiveHudSnapshot>,
     ) -> Option<(u32, u32, Vec<u8>)> {
+        self.bar_hits.clear();
         let scale = scale.max(1.0);
         let px_w = ((logical_w as f32) * scale).ceil().max(1.0) as u32;
         let px_h = ((TOP_BAR_LOGICAL_HEIGHT as f32) * scale).ceil().max(16.0) as u32;
@@ -1010,6 +1255,17 @@ impl TopBarRenderer {
                         fg,
                     );
                 }
+                self.push_hit(
+                    HudHitSurface::Bar,
+                    HudHitRegion {
+                        x0: cursor_x / scale,
+                        y0: 0.0,
+                        x1: (cursor_x + pill_w) / scale,
+                        y1: bar_h / scale,
+                        target: HudHitTarget::Ws { index: w.index },
+                        row_key: String::new(),
+                    },
+                );
                 cursor_x += pill_w;
             }
 
@@ -1086,6 +1342,7 @@ impl TopBarRenderer {
                     scale,
                     ws_region_min,
                     Some(region_max),
+                    HudHitSurface::Bar,
                 );
             }
         }
@@ -1105,22 +1362,61 @@ impl TopBarRenderer {
             clock_x = ((px_w as f32) - total_w - (6.0 * scale)).max(cursor_x + 8.0);
             let mut rx = clock_x;
 
-            // Single floating indicator before the clock (covers floating
-            // workspaces too, whose windows stay in leaf frames).
-            if let Some(s) = snap
-                && s.float_count > 0
-            {
-                let ind = format!("⧉{}", s.float_count);
-                let ind_w = self.measure_text_width(&ind, font_size, line_h);
-                self.draw_text(
-                    &mut pixmap,
-                    &ind,
-                    (clock_x - ind_w - 8.0 * scale).round() as i32,
-                    text_y,
-                    font_size,
-                    line_h,
-                    title_fg,
-                );
+            // Right-side status badges before the clock: float (⧉N), scratchpad (SP:N), VMs (VM:N).
+            if let Some(s) = snap {
+                let mut badge_right = clock_x - 6.0 * scale;
+                let badge_pad = (4.0 * scale).round();
+                let badge_gap = (4.0 * scale).round();
+
+                let mut draw_badge = |text: &str, badge_id: &'static str, highlight: bool| {
+                    let tw = self.measure_text_width(text, font_size, line_h);
+                    let bw = tw + badge_pad * 2.0;
+                    let bx = badge_right - bw;
+                    if bx <= cursor_x + 4.0 {
+                        return;
+                    }
+                    if highlight {
+                        fill_rect(&mut pixmap, bx, 0.0, bw, bar_h, active_tag_bg);
+                    }
+                    self.draw_text(
+                        &mut pixmap,
+                        text,
+                        (bx + badge_pad).round() as i32,
+                        text_y,
+                        font_size,
+                        line_h,
+                        if highlight {
+                            TextColor::rgb(0xff, 0xff, 0xff)
+                        } else {
+                            title_fg
+                        },
+                    );
+                    self.push_hit(
+                        HudHitSurface::Bar,
+                        HudHitRegion {
+                            x0: bx / scale,
+                            y0: 0.0,
+                            x1: (bx + bw) / scale,
+                            y1: bar_h / scale,
+                            target: HudHitTarget::Badge { badge: badge_id },
+                            row_key: String::new(),
+                        },
+                    );
+                    badge_right = bx - badge_gap;
+                };
+
+                if s.float_count > 0 {
+                    let ind = format!("⧉{}", s.float_count);
+                    draw_badge(&ind, "float", false);
+                }
+                if s.sp_count > 0 {
+                    let ind = format!("SP:{}", s.sp_count);
+                    draw_badge(&ind, "sp", s.sp_visible || s.sp_focused);
+                }
+                if s.vm_count > 0 {
+                    let ind = format!("VM:{}", s.vm_count);
+                    draw_badge(&ind, "vm", s.vm_active);
+                }
             }
 
             self.draw_text(&mut pixmap, sep_l, rx.round() as i32, text_y, font_size, line_h, sep_color);
@@ -1194,6 +1490,7 @@ impl TopBarRenderer {
         scale: f32,
         snap: &LiveHudSnapshot,
     ) -> Option<(u32, u32, Vec<u8>)> {
+        self.header_hits.clear();
         let scale = scale.max(1.0);
         let logical_h = snap.header_bar_logical_height();
         let px_w = ((logical_w as f32) * scale).ceil().max(1.0) as u32;
@@ -1216,6 +1513,7 @@ impl TopBarRenderer {
                 bar_h,
                 scale,
                 any_ff_active,
+                HudHitSurface::HeaderBar,
             );
         } else {
             let ht = snap.header_tabs.as_ref()?;
@@ -1256,6 +1554,7 @@ impl TopBarRenderer {
         scale: f32,
         snap: &LiveHudSnapshot,
     ) -> Option<(u32, u32, Vec<u8>)> {
+        self.band_hits.clear();
         if snap.floating_bars.is_empty() {
             return None;
         }
@@ -1266,7 +1565,17 @@ impl TopBarRenderer {
         pixmap.fill(Color::from_rgba8(0x1c, 0x1c, 0x22, 0xff));
 
         let bar_h = px_h as f32;
-        self.draw_floating_rows(&mut pixmap, snap, px_w as f32, 0.0, bar_h, scale, 0.0, None);
+        self.draw_floating_rows(
+            &mut pixmap,
+            snap,
+            px_w as f32,
+            0.0,
+            bar_h,
+            scale,
+            0.0,
+            None,
+            HudHitSurface::HeaderBand,
+        );
 
         let src = pixmap.data();
         let mut dst = Vec::with_capacity(src.len());
@@ -1293,11 +1602,11 @@ impl TopBarRenderer {
     ) {
         let any_ff_active = snap.floating_bars.iter().any(|b| b.active);
         if any_ff_active {
-            self.draw_tiling_rows(pixmap, snap, bar_w, 0.0, bar_h, scale, true);
-            self.draw_floating_rows(pixmap, snap, bar_w, 0.0, bar_h, scale, 0.0, None);
+            self.draw_tiling_rows(pixmap, snap, bar_w, 0.0, bar_h, scale, true, HudHitSurface::HeaderBar);
+            self.draw_floating_rows(pixmap, snap, bar_w, 0.0, bar_h, scale, 0.0, None, HudHitSurface::HeaderBar);
         } else {
-            self.draw_floating_rows(pixmap, snap, bar_w, 0.0, bar_h, scale, 0.0, None);
-            self.draw_tiling_rows(pixmap, snap, bar_w, 0.0, bar_h, scale, false);
+            self.draw_floating_rows(pixmap, snap, bar_w, 0.0, bar_h, scale, 0.0, None, HudHitSurface::HeaderBar);
+            self.draw_tiling_rows(pixmap, snap, bar_w, 0.0, bar_h, scale, false, HudHitSurface::HeaderBar);
         }
     }
 
@@ -1313,10 +1622,11 @@ impl TopBarRenderer {
     ) {
         let any_ff_active = snap.floating_bars.iter().any(|b| b.active);
         let row_h = bar_h * 0.5;
-        self.draw_floating_rows(pixmap, snap, bar_w, 0.0, row_h, scale, 0.0, None);
-        self.draw_tiling_rows(pixmap, snap, bar_w, row_h, row_h, scale, any_ff_active);
+        self.draw_floating_rows(pixmap, snap, bar_w, 0.0, row_h, scale, 0.0, None, HudHitSurface::HeaderBar);
+        self.draw_tiling_rows(pixmap, snap, bar_w, row_h, row_h, scale, any_ff_active, HudHitSurface::HeaderBar);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_tiling_rows(
         &mut self,
         pixmap: &mut Pixmap,
@@ -1326,8 +1636,10 @@ impl TopBarRenderer {
         h: f32,
         scale: f32,
         muted: bool,
+        hit_surface: HudHitSurface,
     ) {
         for f in &snap.frames {
+            let row_key = format!("tile:{}", f.id);
             self.draw_positioned_row(
                 pixmap,
                 &f.tabs,
@@ -1343,10 +1655,16 @@ impl TopBarRenderer {
                 bar_w,
                 scale,
                 muted,
+                hit_surface,
+                &row_key,
+                "tile",
+                Some(f.id.as_str()),
+                None,
             );
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_floating_rows(
         &mut self,
         pixmap: &mut Pixmap,
@@ -1357,6 +1675,7 @@ impl TopBarRenderer {
         scale: f32,
         region_min: f32,
         region_max: Option<f32>,
+        hit_surface: HudHitSurface,
     ) {
         let r_max = region_max.unwrap_or(bar_w);
         // Cascade geometry in payload order (stable under focus changes), then
@@ -1376,7 +1695,16 @@ impl TopBarRenderer {
             draws.push((b, cx, cw));
         }
         for paint_active in [false, true] {
-            for (b, cx, cw) in draws.iter().filter(|(b, _, _)| b.active == paint_active) {
+            for (idx, (b, cx, cw)) in draws
+                .iter()
+                .enumerate()
+                .filter(|(_, (b, _, _))| b.active == paint_active)
+            {
+                let row_key = match (&b.frame_id, b.window_hash) {
+                    (Some(fid), _) => format!("float:{}", fid),
+                    (None, Some(wh)) => format!("float:w{}", wh),
+                    (None, None) => format!("float:#{}", idx),
+                };
                 self.draw_positioned_row(
                     pixmap,
                     &b.tabs,
@@ -1392,6 +1720,11 @@ impl TopBarRenderer {
                     bar_w,
                     scale,
                     !b.active,
+                    hit_surface,
+                    &row_key,
+                    "float",
+                    b.frame_id.as_deref(),
+                    b.window_hash,
                 );
             }
         }
@@ -1414,6 +1747,11 @@ impl TopBarRenderer {
         bar_w: f32,
         scale: f32,
         muted: bool,
+        hit_surface: HudHitSurface,
+        row_key: &str,
+        layer: &'static str,
+        frame_id: Option<&str>,
+        window_hash: Option<i64>,
     ) {
         let x0 = x.max(0.0).round();
         let avail_w = (x + width).min(bar_w) - x0;
@@ -1462,15 +1800,68 @@ impl TopBarRenderer {
             1.0
         };
 
+        // In-place accordion hover: when tabs are compressed and one tab in this row is
+        // hovered, expand it up to its natural width (capped at 50% of row) and distribute
+        // remaining width across siblings so left/right neighbors stay directly reachable.
+        let hovered_idx = self
+            .hovered_tab
+            .as_ref()
+            .and_then(|(rk, idx)| if rk == row_key && *idx < names.len() { Some(*idx) } else { None });
+        let mut final_widths: Vec<f32> = widths.iter().map(|w| (w * scale_down).round()).collect();
+        if let Some(hi) = hovered_idx
+            && names.len() > 1
+            && raw_sum + total_gap > avail_w
+        {
+            let usable = (avail_w - total_gap).max(1.0);
+            let exp_w = widths[hi].min(usable * 0.5).max(final_widths[hi]);
+            let other_raw: f32 = widths
+                .iter()
+                .enumerate()
+                .filter(|(idx, _)| *idx != hi)
+                .map(|(_, w)| *w)
+                .sum();
+            let rem_w = (usable - exp_w).max(0.0);
+            let other_scale = if other_raw > 0.0 {
+                (rem_w / other_raw).max(0.08)
+            } else {
+                1.0
+            };
+            for (idx, fw) in final_widths.iter_mut().enumerate() {
+                *fw = if idx == hi {
+                    exp_w.round()
+                } else {
+                    (widths[idx] * other_scale).round()
+                };
+            }
+        }
+
         let mut gx = x0;
         for (i, text) in names.iter().enumerate() {
-            let w = (widths[i] * scale_down).round();
+            let w = final_widths[i];
             if w < 8.0 {
                 continue;
             }
             let seg_w = w.min(x0 + avail_w - gx);
             if seg_w < 8.0 {
                 break;
+            }
+            if !empty {
+                self.push_hit(
+                    hit_surface,
+                    HudHitRegion {
+                        x0: gx / scale,
+                        y0: y / scale,
+                        x1: (gx + seg_w) / scale,
+                        y1: (y + h) / scale,
+                        target: HudHitTarget::Tab {
+                            layer,
+                            frame_id: frame_id.map(|s| s.to_string()),
+                            window_hash,
+                            tab_index: i,
+                        },
+                        row_key: row_key.to_string(),
+                    },
+                );
             }
             let is_sel = Some(i) == sel;
             let is_tag = tagged.get(i).copied().unwrap_or(false);
