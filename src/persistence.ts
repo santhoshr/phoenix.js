@@ -973,7 +973,7 @@ export function restoreWindowAssignments(silent?: boolean): boolean {
         if (prevLoc && prevLoc.type !== 'floating') {
           affectedFrames.add(prevLoc.frame);
         }
-        detachWindowEverywhere(h);
+        detachWindowEverywhere(h, rt.targetFrame.id);
         if (!rt.targetFrame.tabs.includes(h)) {
           rt.targetFrame.tabs.push(h);
         }
@@ -982,11 +982,23 @@ export function restoreWindowAssignments(silent?: boolean): boolean {
         }
         if (STATE.windows[h]) {
           STATE.windows[h].lastAppliedRect = null;
+          if (rt.targetFrame.isFloating) {
+            STATE.windows[h].lastPlacement = {
+              screenId: ss.screenId,
+              isScratchpad: rt.savedFrame.isScratchpad,
+              wsIndex: rt.savedFrame.isScratchpad ? ss.activeWsIndex : rt.savedFrame.wsIndex,
+              frameId: rt.targetFrame.id,
+            };
+          }
           const savedFloat = rt.savedFrame.windows[i].floatRect;
           if (savedFloat && savedFloat.width >= 100 && savedFloat.height >= 60) {
-            STATE.windows[h].floatRect = { ...savedFloat };
-            if (rt.targetFrame.isFloating) {
-              rt.targetFrame.floatRect = { ...savedFloat };
+            if (rt.targetFrame.isFloating && rt.savedFrame.windows[i].pseudotiled) {
+              STATE.windows[h].pseudoFloatRect = { ...savedFloat };
+            } else {
+              STATE.windows[h].floatRect = { ...savedFloat };
+              if (rt.targetFrame.isFloating) {
+                rt.targetFrame.floatRect = { ...savedFloat };
+              }
             }
           }
           if (rt.savedFrame.windows[i].pseudotiled) {
@@ -1298,7 +1310,7 @@ export function restoreAndLaunchWindowAssignments(silent?: boolean): boolean {
         if (prevLoc && prevLoc.type !== 'floating') {
           affectedFrames.add(prevLoc.frame);
         }
-        detachWindowEverywhere(h);
+        detachWindowEverywhere(h, rt.targetFrame.id);
         if (!rt.targetFrame.tabs.includes(h)) {
           rt.targetFrame.tabs.push(h);
         }
@@ -1307,6 +1319,15 @@ export function restoreAndLaunchWindowAssignments(silent?: boolean): boolean {
         }
         if (STATE.windows[h]) {
           STATE.windows[h].lastAppliedRect = null;
+          if (rt.targetFrame.isFloating) {
+            const rtSs = getScreenState(rt.screen);
+            STATE.windows[h].lastPlacement = {
+              screenId: rt.screen.identifier(),
+              isScratchpad: rt.savedFrame.isScratchpad,
+              wsIndex: rt.savedFrame.isScratchpad ? (rtSs ? rtSs.activeWsIndex : 0) : rt.savedFrame.wsIndex,
+              frameId: rt.targetFrame.id,
+            };
+          }
           if (entry.floatRect && entry.floatRect.width >= 100 && entry.floatRect.height >= 60) {
             if (rt.targetFrame.isFloating && entry.pseudotiled) {
               STATE.windows[h].pseudoFloatRect = { ...entry.floatRect };

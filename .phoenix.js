@@ -1956,7 +1956,9 @@ tell application "System Events" to tell appearance preferences to get dark mode
     for (let fi = container.floatingFrames.length - 1; fi >= 0; fi--) {
       const frame = container.floatingFrames[fi];
       let idx = frame.tabs.indexOf(h);
+      let removed = false;
       while (idx !== -1) {
+        removed = true;
         if (STATE.windows[h]) {
           STATE.windows[h].lastPlacement = {
             screenId,
@@ -1969,7 +1971,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
         normalizeFrameTabsAndScroll(frame);
         idx = frame.tabs.indexOf(h);
       }
-      if (frame.tabs.length === 0 && frame.id !== preserveFrameId) {
+      if (removed && frame.tabs.length === 0 && frame.id !== preserveFrameId) {
         if (container.activeFloatingFrameId === frame.id) {
           container.activeFloatingFrameId = null;
         }
@@ -2456,7 +2458,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
       sessionHeaderQueued = true;
       const mode = STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm";
       chunk = `
-===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-22 13:55"} =====
+===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-22 14:14"} =====
 ` + chunk;
     }
     const script = [
@@ -13194,7 +13196,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
           } catch (e) {
           }
         }
-        detachWindowEverywhere(h);
+        detachWindowEverywhere(h, targetFrame.id);
         if (!targetFrame.tabs.includes(h)) {
           targetFrame.tabs.push(h);
         }
@@ -14334,7 +14336,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
           if (prevLoc && prevLoc.type !== "floating") {
             affectedFrames.add(prevLoc.frame);
           }
-          detachWindowEverywhere(h);
+          detachWindowEverywhere(h, rt.targetFrame.id);
           if (!rt.targetFrame.tabs.includes(h)) {
             rt.targetFrame.tabs.push(h);
           }
@@ -14343,11 +14345,23 @@ tell application "System Events" to tell appearance preferences to get dark mode
           }
           if (STATE.windows[h]) {
             STATE.windows[h].lastAppliedRect = null;
+            if (rt.targetFrame.isFloating) {
+              STATE.windows[h].lastPlacement = {
+                screenId: ss.screenId,
+                isScratchpad: rt.savedFrame.isScratchpad,
+                wsIndex: rt.savedFrame.isScratchpad ? ss.activeWsIndex : rt.savedFrame.wsIndex,
+                frameId: rt.targetFrame.id
+              };
+            }
             const savedFloat = rt.savedFrame.windows[i].floatRect;
             if (savedFloat && savedFloat.width >= 100 && savedFloat.height >= 60) {
-              STATE.windows[h].floatRect = { ...savedFloat };
-              if (rt.targetFrame.isFloating) {
-                rt.targetFrame.floatRect = { ...savedFloat };
+              if (rt.targetFrame.isFloating && rt.savedFrame.windows[i].pseudotiled) {
+                STATE.windows[h].pseudoFloatRect = { ...savedFloat };
+              } else {
+                STATE.windows[h].floatRect = { ...savedFloat };
+                if (rt.targetFrame.isFloating) {
+                  rt.targetFrame.floatRect = { ...savedFloat };
+                }
               }
             }
             if (rt.savedFrame.windows[i].pseudotiled) {
@@ -14603,7 +14617,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
           if (prevLoc && prevLoc.type !== "floating") {
             affectedFrames.add(prevLoc.frame);
           }
-          detachWindowEverywhere(h);
+          detachWindowEverywhere(h, rt.targetFrame.id);
           if (!rt.targetFrame.tabs.includes(h)) {
             rt.targetFrame.tabs.push(h);
           }
@@ -14612,6 +14626,15 @@ tell application "System Events" to tell appearance preferences to get dark mode
           }
           if (STATE.windows[h]) {
             STATE.windows[h].lastAppliedRect = null;
+            if (rt.targetFrame.isFloating) {
+              const rtSs = getScreenState(rt.screen);
+              STATE.windows[h].lastPlacement = {
+                screenId: rt.screen.identifier(),
+                isScratchpad: rt.savedFrame.isScratchpad,
+                wsIndex: rt.savedFrame.isScratchpad ? rtSs ? rtSs.activeWsIndex : 0 : rt.savedFrame.wsIndex,
+                frameId: rt.targetFrame.id
+              };
+            }
             if (entry.floatRect && entry.floatRect.width >= 100 && entry.floatRect.height >= 60) {
               if (rt.targetFrame.isFloating && entry.pseudotiled) {
                 STATE.windows[h].pseudoFloatRect = { ...entry.floatRect };
@@ -22530,6 +22553,13 @@ ${pct}${padLine}`;
     }
     return STATE.focusHistory.length > 0 ? STATE.focusHistory[0] : null;
   }
+  function invalidateFrameTabRects(frame) {
+    if (!frame) return;
+    normalizeFrameTabsAndScroll(frame);
+    for (const h of frame.tabs) {
+      if (STATE.windows[h]) STATE.windows[h].lastAppliedRect = null;
+    }
+  }
   function focusFrameTabInContainer(scr, ss, frame, tabIndex, opts) {
     const wasSpVisible = Boolean(ss.scratchpad.visible);
     if (opts.isScratchpad) {
@@ -22568,17 +22598,21 @@ ${pct}${padLine}`;
         STATE.urgent.delete(h);
         recordWindowFocus(h);
       }
-      applyLayout(scr, { forceResize: false, raiseAll: false, raiseActive: true, focusActive: true });
+      if (!opts.skipLayout) {
+        applyLayout(scr, { forceResize: false, raiseAll: false, raiseActive: true, focusActive: true });
+      }
     } else {
       STATE.armedEmptyFrame = {
         frameId: frame.id,
         originWinHash: getCurrentFocusedHash(),
         timestamp: nowMs()
       };
-      if (opts.isScratchpad && !wasSpVisible) {
-        applyLayout(scr, { forceResize: false, raiseAll: false, raiseActive: false, focusActive: false });
-      } else {
-        renderPersistentHUD(scr);
+      if (!opts.skipLayout) {
+        if (opts.isScratchpad && !wasSpVisible) {
+          applyLayout(scr, { forceResize: false, raiseAll: false, raiseActive: false, focusActive: false });
+        } else {
+          renderPersistentHUD(scr);
+        }
       }
     }
     return true;
@@ -22969,21 +23003,33 @@ ${pct}${padLine}`;
     };
   }
   function moveWindowToFloat(h, win, scr, ss, targetPoint) {
+    const prevLoc = findWindowLocation(h);
+    const srcFrame = prevLoc && prevLoc.type !== "floating" ? prevLoc.frame : null;
+    const returnPlacement = prevLoc && prevLoc.type === "workspace" ? {
+      screenId: prevLoc.screenState.screenId,
+      isScratchpad: false,
+      wsIndex: prevLoc.workspace.index,
+      frameId: prevLoc.frame.id
+    } : prevLoc && prevLoc.type === "scratchpad" ? {
+      screenId: prevLoc.screenState.screenId,
+      isScratchpad: true,
+      wsIndex: prevLoc.screenState.activeWsIndex,
+      frameId: prevLoc.frame.id
+    } : STATE.windows[h]?.returnPlacement || null;
     const floatRect = computeDropFloatRect(h, scr, targetPoint);
     const vm = getFocusedVirtualMonitor(ss);
     const wsIndex = vm ? vm.wsIndex : ss.activeWsIndex;
     const ownerWs = ss.workspaces[wsIndex] || ss.workspaces[ss.activeWsIndex];
     if (STATE.fakeNotionWM && ownerWs) {
-      const loc = findWindowLocation(h);
-      if (loc && loc.type === "floating_frame" && loc.frame.tabs.length === 1 && targetPoint) {
-        loc.frame.floatRect = { ...floatRect };
+      if (prevLoc && prevLoc.type === "floating_frame" && prevLoc.frame.tabs.length === 1 && targetPoint) {
+        prevLoc.frame.floatRect = { ...floatRect };
         if (STATE.windows[h]) {
           STATE.windows[h].floatRect = { ...floatRect };
           STATE.windows[h].pseudoFloatRect = { ...floatRect };
           STATE.windows[h].lastAppliedRect = null;
         }
         recordWindowFocus(h);
-        applyLayout(scr, { forceResize: true, raiseActive: true, focusActive: true });
+        applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
         notifyToast(`Moved ${getWindowShortName(h).slice(0, 18)} (float)`, 1);
         return;
       }
@@ -22996,10 +23042,12 @@ ${pct}${padLine}`;
       if (STATE.windows[h]) {
         STATE.windows[h].floatRect = { ...floatRect };
         STATE.windows[h].pseudoFloatRect = { ...floatRect };
+        STATE.windows[h].returnPlacement = returnPlacement;
         STATE.windows[h].lastAppliedRect = null;
       }
+      invalidateFrameTabRects(srcFrame);
       recordWindowFocus(h);
-      applyLayout(scr, { forceResize: true, raiseActive: true, focusActive: true });
+      applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
       notifyToast(`Floating ${getWindowShortName(h).slice(0, 18)} -> ${ff.id}`, 1);
       return;
     }
@@ -23017,13 +23065,14 @@ ${pct}${padLine}`;
       STATE.windows[h].returnPlacement = null;
       STATE.windows[h].lastAppliedRect = { ...floatRect };
     }
+    invalidateFrameTabRects(srcFrame);
     recordWindowFocus(h);
     try {
       win.setFrame(floatRect);
       win.raise();
     } catch (e) {
     }
-    applyLayout(scr, { forceResize: false, raiseActive: true, focusActive: true });
+    applyLayout(scr, { forceResize: false, raiseAll: true, raiseActive: true, focusActive: true });
     notifyToast(`Floating ${getWindowShortName(h).slice(0, 18)}`, 1);
   }
   function hitTestVisibleFloatingClientAtPoint(scr, ss, nx, ny) {
@@ -23104,16 +23153,21 @@ ${pct}${padLine}`;
   function attachWindowToHitFloatClient(srcHash, win, scr, ss, hit, nx, ny) {
     if (hit.hash === srcHash) return;
     if (hit.frameEntry && hit.frameEntry.frame.tabs.includes(srcHash)) return;
+    const prevLoc = findWindowLocation(srcHash);
+    const srcFrame = prevLoc && prevLoc.type !== "floating" ? prevLoc.frame : null;
     if (hit.frameEntry) {
       const dstFrame = hit.frameEntry.frame;
       attachWindowToFrame(win, dstFrame);
+      invalidateFrameTabRects(srcFrame);
+      invalidateFrameTabRects(dstFrame);
       focusFrameTabInContainer(scr, ss, dstFrame, dstFrame.activeTab, {
         isScratchpad: hit.frameEntry.isScratchpad,
         vmId: hit.frameEntry.vmId,
         ws: hit.frameEntry.ws,
-        isFloating: true
+        isFloating: true,
+        skipLayout: true
       });
-      applyLayout(scr, { forceResize: true, raiseActive: true, focusActive: true });
+      applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
       notifyToast(`Floating ${getWindowShortName(srcHash).slice(0, 18)} -> ${dstFrame.id}`, 1);
       return;
     }
@@ -23134,10 +23188,12 @@ ${pct}${padLine}`;
         ffList.push(ff);
         attachWindowToFrame(targetWin, ff);
         attachWindowToFrame(win, ff);
+        invalidateFrameTabRects(srcFrame);
+        invalidateFrameTabRects(ff);
         ss.scratchpad.focused = false;
         ownerWs.activeFloatingFrameId = ff.id;
         recordWindowFocus(srcHash);
-        applyLayout(scr, { forceResize: true, raiseActive: true, focusActive: true });
+        applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
         notifyToast(`Floating ${getWindowShortName(srcHash).slice(0, 18)} -> ${ff.id}`, 1);
         return;
       }
@@ -23213,14 +23269,17 @@ ${pct}${padLine}`;
         return;
       }
       if (dst.badge === "sp") {
+        const prevLoc = findWindowLocation(srcHash);
+        const srcFrame = prevLoc && prevLoc.type !== "floating" ? prevLoc.frame : null;
         const sp = ss.scratchpad;
         const spFrame = findFrameById(sp.root, sp.activeFrameId) || getLeafFrames(sp.root)[0];
-        if (!spFrame) return;
-        if (spFrame.tabs.includes(srcHash)) return;
-        attachWindowToFrame(win, spFrame);
-        sp.activeFrameId = spFrame.id;
-        sp.activeFloatingFrameId = null;
-        applyLayout(scr, { forceResize: true, raiseActive: sp.visible, focusActive: sp.visible });
+        if (!spFrame && !(STATE.fakeNotionWM && sp.floating)) return;
+        if (spFrame && spFrame.tabs.includes(srcHash)) return;
+        const spBounds = boxToRect(scr.flippedVisibleFrame(), sp.box);
+        const dest = attachWindowToTargetContainer(win, sp, spBounds, { targetTiledFrame: spFrame });
+        invalidateFrameTabRects(srcFrame);
+        invalidateFrameTabRects(dest);
+        applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: sp.visible, focusActive: sp.visible });
         notifyToast(`Moved ${getWindowShortName(srcHash).slice(0, 18)} -> SP`, 1);
         return;
       }
@@ -23233,18 +23292,25 @@ ${pct}${padLine}`;
       if (loc && loc.type !== "scratchpad" && (loc.type === "workspace" && loc.workspace.index === dstWs.index || loc.type === "floating_frame" && !loc.isScratchpad && loc.workspace && loc.workspace.index === dstWs.index || loc.type === "floating" && meta.lastPlacement && !meta.lastPlacement.isScratchpad && meta.lastPlacement.wsIndex === dstWs.index)) {
         return;
       }
+      const srcFrame = loc && loc.type !== "floating" ? loc.frame : null;
       if (STATE.floating.has(srcHash) && !STATE.fakeNotionWM) {
         meta.lastPlacement = {
           screenId: ss.screenId,
           isScratchpad: false,
           wsIndex: dstWs.index,
-          frameId: ""
+          frameId: dstWs.activeFrameId
         };
-        applyLayout(scr, { forceResize: false, raiseActive: true, focusActive: true });
+        applyLayout(scr, { forceResize: false, raiseAll: true, raiseActive: true, focusActive: true });
       } else {
-        const svf = scr.flippedVisibleFrame();
-        attachWindowToTargetContainer(win, dstWs, svf, { focusWindow: false });
-        applyLayout(scr, { forceResize: true, raiseActive: true, focusActive: true });
+        const targetFrame = findFrameById(dstWs.root, dstWs.activeFrameId) || getLeafFrames(dstWs.root)[0];
+        const wsBounds = getEffectivePhysicalBounds(ss, scr.flippedVisibleFrame(), scr);
+        const dest = attachWindowToTargetContainer(win, dstWs, wsBounds, {
+          targetTiledFrame: targetFrame,
+          focusWindow: false
+        });
+        invalidateFrameTabRects(srcFrame);
+        invalidateFrameTabRects(dest);
+        applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
       }
       notifyToast(`Moved ${getWindowShortName(srcHash).slice(0, 18)} -> WS ${dstWs.index + 1}`, 1);
       return;
@@ -23254,17 +23320,22 @@ ${pct}${padLine}`;
       if (tiledHit) {
         const dstFrame = tiledHit.frame;
         if (!dstFrame.tabs.includes(srcHash)) {
+          const prevLoc = findWindowLocation(srcHash);
+          const srcFrame = prevLoc && prevLoc.type !== "floating" ? prevLoc.frame : null;
           meta.floatMaxH = null;
           meta.floatMaxV = null;
           meta.pseudoFloatRect = null;
           attachWindowToFrame(win, dstFrame);
+          invalidateFrameTabRects(srcFrame);
+          invalidateFrameTabRects(dstFrame);
           focusFrameTabInContainer(scr, ss, dstFrame, dstFrame.activeTab, {
             isScratchpad: tiledHit.isScratchpad,
             vmId: tiledHit.vmId,
             ws: tiledHit.ws,
-            isFloating: false
+            isFloating: false,
+            skipLayout: true
           });
-          applyLayout(scr, { forceResize: true, raiseActive: true, focusActive: true });
+          applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
           notifyToast(`Moved ${getWindowShortName(srcHash).slice(0, 18)} -> ${dstFrame.id}`, 1);
         }
         return;
@@ -23293,13 +23364,15 @@ ${pct}${padLine}`;
             dstFrame.tabs.splice(existingIdx, 1);
             dstFrame.tabs.splice(clampedTo, 0, srcHash);
             dstFrame.activeTab = clampedTo;
-            normalizeFrameTabsAndScroll(dstFrame);
+            invalidateFrameTabRects(dstFrame);
             recordWindowFocus(srcHash);
-            applyLayout(scr, { forceResize: true, raiseActive: true, focusActive: true });
+            applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
           }
         }
         return;
       }
+      const prevLoc = findWindowLocation(srcHash);
+      const srcFrame = prevLoc && prevLoc.type !== "floating" ? prevLoc.frame : null;
       if (!dstEntry.isFloating) {
         meta.floatMaxH = null;
         meta.floatMaxV = null;
@@ -23316,13 +23389,16 @@ ${pct}${padLine}`;
           normalizeFrameTabsAndScroll(dstFrame);
         }
       }
+      invalidateFrameTabRects(srcFrame);
+      invalidateFrameTabRects(dstFrame);
       focusFrameTabInContainer(scr, ss, dstFrame, dstFrame.activeTab, {
         isScratchpad: dstEntry.isScratchpad,
         vmId: dstEntry.vmId,
         ws: dstEntry.ws,
-        isFloating: dstEntry.isFloating
+        isFloating: dstEntry.isFloating,
+        skipLayout: true
       });
-      applyLayout(scr, { forceResize: true, raiseActive: true, focusActive: true });
+      applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
       notifyToast(`Moved ${getWindowShortName(srcHash).slice(0, 18)} -> ${dstFrame.id}`, 1);
     }
   }
@@ -23357,7 +23433,7 @@ ${pct}${padLine}`;
     const tSyncMs = Date.now() - tSync0;
     const tPostSyncScheduled = Date.now();
     STATE.startupDebugLog = [
-      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-22 13:55"}`,
+      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-22 14:14"}`,
       `scriptLoad=${tScriptMs}ms (registerEvents=${tEvMs}ms, registerKeys=${tKeyMs}ms)`,
       `firstTimerDelay=${tFirstTimerDelayMs}ms (expected ~50ms) | syncExistingWindows=${tSyncMs}ms`,
       syncReport

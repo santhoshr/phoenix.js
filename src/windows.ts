@@ -681,7 +681,9 @@ function detachHashFromFloatingFrames(
   for (let fi = container.floatingFrames.length - 1; fi >= 0; fi--) {
     const frame = container.floatingFrames[fi];
     let idx = frame.tabs.indexOf(h);
+    let removed = false;
     while (idx !== -1) {
+      removed = true;
       if (STATE.windows[h]) {
         STATE.windows[h].lastPlacement = {
           screenId,
@@ -694,7 +696,7 @@ function detachHashFromFloatingFrames(
       normalizeFrameTabsAndScroll(frame);
       idx = frame.tabs.indexOf(h);
     }
-    if (frame.tabs.length === 0 && frame.id !== preserveFrameId) {
+    if (removed && frame.tabs.length === 0 && frame.id !== preserveFrameId) {
       if (container.activeFloatingFrameId === frame.id) {
         container.activeFloatingFrameId = null;
       }

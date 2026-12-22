@@ -1471,7 +1471,7 @@ export function attachTaggedWindowsToActiveFrame(): void {
           if (live && live.width >= 100 && live.height >= 60) capturedLive = { ...live };
         } catch (e) {}
       }
-      detachWindowEverywhere(h);
+      detachWindowEverywhere(h, targetFrame.id);
       if (!targetFrame.tabs.includes(h)) {
         targetFrame.tabs.push(h);
       }
