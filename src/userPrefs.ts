@@ -37,6 +37,7 @@ interface StoredUserPrefs {
   gap?: number;
   fakeNotionWM?: boolean;
   commandHistory?: string[];
+  shellHistory?: string[];
   debugTopics?: string[];
 }
 
@@ -242,6 +243,7 @@ export function saveUserPrefs(): void {
     gap: CONFIG.GAP,
     fakeNotionWM: STATE.fakeNotionWM,
     commandHistory: STATE.commandHistory.slice(0, 40),
+    shellHistory: STATE.shellHistory.slice(0, 80),
     debugTopics: Array.from(STATE.debugTopics),
   };
   try {
@@ -332,6 +334,11 @@ export function loadUserPrefs(): void {
         .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
         .slice(0, 40);
     }
+    if (Array.isArray(stored.shellHistory)) {
+      STATE.shellHistory = stored.shellHistory
+        .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+        .slice(0, 80);
+    }
     if (Array.isArray(stored.debugTopics)) {
       // Mirror of DEBUG_TOPICS in src/debug.ts (kept local to avoid an import cycle).
       const valid = new Set(['route', 'focus', 'cycle', 'float', 'close', 'layout']);
@@ -353,11 +360,12 @@ export function resetUserPrefs(): void {
   STATE.wsRuleAppliedSnapshots = {};
   STATE.keyOverrides = [];
   STATE.commandHistory = [];
+  STATE.shellHistory = [];
   STATE.hudVisible = true;
   STATE.desktopBg = isLinux();
   STATE.headerTypeExplicit = false;
   STATE.headerType = STATE.desktopBg ? 'top_bar_active' : 'hud_bar';
-  STATE.demandAutoJump = new Set();
+  STATE.demandAutoJump = new Set(['activate']);
   STATE.debugTopics = new Set();
   STATE.savedPhysicalPads = {};
   STATE.fakeNotionWM = false;

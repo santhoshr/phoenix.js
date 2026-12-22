@@ -23,6 +23,13 @@ export const IGNORED_BUNDLE_IDS = new Set<string>([
   'com.apple.dock',
   'com.apple.loginwindow',
   'com.apple.UserNotificationCenter',
+  'com.apple.accessibility.universalAccessAuthWarn',
+  'com.apple.SecurityAgent',
+]);
+
+const IGNORED_APP_NAMES = new Set<string>([
+  'phoenix-hlwm-bg',
+  'universalaccessauthwarn',
 ]);
 
 export function isManageableWindow(win: Window | null | undefined, allowUntitled?: boolean): boolean {
@@ -36,7 +43,7 @@ export function isManageableWindow(win: Window | null | undefined, allowUntitled
     const bid = app.bundleIdentifier();
     if (bid && IGNORED_BUNDLE_IDS.has(bid)) return false;
     const appName = app.name();
-    if (appName && appName.trim().toLowerCase() === 'phoenix-hlwm-bg') return false;
+    if (appName && IGNORED_APP_NAMES.has(appName.trim().toLowerCase())) return false;
     const sz = win.size();
     if (!sz || sz.width < 100 || sz.height < 60) return false;
     // Filter out phantom/backdrop untitled AXStandardWindow elements (e.g. Finder desktop / helper layers)
@@ -179,6 +186,9 @@ export function findNativeTabGroupOwnerHash(win: Window | null | undefined): num
       if (STATE.parked.has(h) || STATE.fullScreenWinHashes.has(h)) continue;
       const meta = STATE.windows[h];
       if (!meta || !meta.win || meta.pid !== pid) continue;
+      // Only already-located entries can own a tab group; an unlocated entry
+      // (e.g. pre-registered before routing) must never match itself or steal adoption.
+      if (!findWindowLocation(h)) continue;
       try {
         if (win.isEqual(meta.win)) return h;
         const oldLive = meta.win.frame();
@@ -281,12 +291,38 @@ function winTestsVisible(win: Window | null | undefined): boolean {
   return true;
 }
 
+function areBothWindowsOnScreen(a: Window, b: Window): boolean {
+  // PHWindow.isVisible() only checks !app.isHidden && isNormal && !isMinimized, which
+  // returns true for inactive NSWindowTabGroup background tabs too. Window.recent()
+  // queries CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly), so a background
+  // native tab is absent (or deduplicated by CGWindowID) while two distinct visible windows
+  // both appear as separate entries.
+  let onScreen: Window[] = [];
+  try {
+    onScreen = Window.recent() || [];
+  } catch (e) {
+    return false;
+  }
+  if (onScreen.length === 0) return false;
+  let aOnScreen = false;
+  let bOnScreen = false;
+  for (const w of onScreen) {
+    try {
+      if (!aOnScreen && w.isEqual(a)) aOnScreen = true;
+      else if (!bOnScreen && w.isEqual(b)) bOnScreen = true;
+      if (aOnScreen && bOnScreen) return true;
+    } catch (e) {}
+  }
+  return false;
+}
+
 /**
  * Splits a proven adoption misfire: when the adopted handle AND the replaced
- * handle are two distinct, both-visible windows, they cannot be one tab group
- * (a background native tab is hidden by definition). Restores the entry to the
- * old window and routes the new one to its own tile. Every re-adoption re-arms,
- * so a pair hidden at verify time (other Space) heals on the next refocus.
+ * handle are two distinct, both-on-screen windows (verified via Window.recent()
+ * / kCGWindowListOptionOnScreenOnly so background native tabs are never split),
+ * restores the entry to the old window and routes the new one to its own tile.
+ * Every re-adoption re-arms, so a pair hidden at verify time (other Space) heals
+ * on the next refocus.
  */
 function verifyAdoptedTabEntry(existingHash: number, mySeq: number): void {
   const rec = pendingAdoptVerify.get(existingHash);
@@ -309,6 +345,7 @@ function verifyAdoptedTabEntry(existingHash: number, mySeq: number): void {
   }
   if (!distinct) return;
   if (!winTestsVisible(rec.oldWin) || !winTestsVisible(liveNew)) return;
+  if (!areBothWindowsOnScreen(rec.oldWin, liveNew)) return;
   dlog('focus', () => `ADOPT-SPLIT #${existingHash}: two visible windows, restoring old + tiling ${fmtWin(liveNew)}`);
   try {
     const rawHash = Number(liveNew.hash());

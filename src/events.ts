@@ -1,8 +1,10 @@
+import { getActiveContextWindow } from './actions';
 import { renderFrameTabBars, renderPersistentHUD, syncMacDesktopBgDaemon } from './hud';
 import { dlog, fmtCtx, fmtRect, fmtWin } from './debug';
 import { isNonMac } from './platform';
-import { applyLayout } from './layout';
+import { applyLayout, focusWindowReliably } from './layout';
 import { syncManagedHotkeysRegistration } from './modes';
+import { dismissOpenPanelsOnFocusLoss } from './prompts';
 import { applyAllWorkspaceRulesAcrossScreens, applyRulesToNewWindow } from './rules';
 import {
   STATE,
@@ -250,15 +252,23 @@ export function routeWindowToActiveSplit(win: Window | null | undefined, options
     return false;
   }
 
-  // If this is a new native macOS tab (Cmd+T in Ghostty/Finder/Safari) inside an already-tracked
-  // NSWindowTabGroup, adopt it into the existing window entry instead of creating a phantom tile!
-  const tabOwnerHash = findNativeTabGroupOwnerHash(win);
-  if (tabOwnerHash && !findExistingRegisteredHash(win)) {
-    dlog('route', () => `ADOPT native-tab ${fmtWin(win)} into #${tabOwnerHash} (${STATE.windows[tabOwnerHash]?.title || '?'})`);
-    adoptNativeTabIntoExistingEntry(tabOwnerHash, win);
-    renderPersistentHUD();
-    renderFrameTabBars();
-    return true;
+  // If this is a new native macOS tab (Cmd+T / tab switch in Ghostty/Finder/Safari) inside an
+  // already-tracked NSWindowTabGroup, adopt it into the existing window entry instead of
+  // creating a duplicate tile (which in `max` frames would park the shared physical window!).
+  const existingReg = findExistingRegisteredHash(win);
+  const existingRegLoc = existingReg !== null ? findWindowLocation(existingReg) : null;
+  if (!existingRegLoc) {
+    const tabOwnerHash = findNativeTabGroupOwnerHash(win);
+    if (tabOwnerHash && tabOwnerHash !== existingReg) {
+      if (existingReg !== null) {
+        delete STATE.windows[existingReg];
+      }
+      dlog('route', () => `ADOPT native-tab ${fmtWin(win)} into #${tabOwnerHash} (${STATE.windows[tabOwnerHash]?.title || '?'})`);
+      adoptNativeTabIntoExistingEntry(tabOwnerHash, win);
+      renderPersistentHUD();
+      renderFrameTabBars();
+      return true;
+    }
   }
 
   const h = registerWindow(win);
@@ -269,6 +279,21 @@ export function routeWindowToActiveSplit(win: Window | null | undefined, options
     dlog('route', () => `REJECT already-located #${h} (${existingLoc.type}) ${fmtWin(win)}`);
     return false;
   }
+
+  const clearRecentActivateUrgentForSamePid = (): void => {
+    const newPid = STATE.windows[h]?.pid;
+    if (existingLoc || !newPid) return;
+    const attachNow = nowMs();
+    for (const [uh, entry] of Array.from(STATE.urgent.entries())) {
+      if (
+        entry.reason === 'activate' &&
+        attachNow - entry.at <= 3000 &&
+        STATE.windows[uh]?.pid === newPid
+      ) {
+        STATE.urgent.delete(uh);
+      }
+    }
+  };
 
   // One-shot exec_on_tag routing: send the next newly opened window to the armed workspace or Scratchpad
   if (!existingLoc && STATE.pendingSpawnOnTag) {
@@ -309,6 +334,7 @@ export function routeWindowToActiveSplit(win: Window | null | undefined, options
               targetTiledFrame: destFrame,
             });
             if (attached) {
+              clearRecentActivateUrgentForSamePid();
               STATE.armedEmptyFrame = null;
               applyLayout(scrSpawn, {
                 forceResize: true,
@@ -335,7 +361,9 @@ export function routeWindowToActiveSplit(win: Window | null | undefined, options
       return false;
     }
     if (ruleOutcome === 'handled') {
+      clearRecentActivateUrgentForSamePid();
       STATE.armedEmptyFrame = null;
+      renderPersistentHUD();
       return true;
     }
   }
@@ -355,6 +383,7 @@ export function routeWindowToActiveSplit(win: Window | null | undefined, options
     targetTiledFrame: targetFrame,
   });
   if (attached) {
+    clearRecentActivateUrgentForSamePid();
     dlog(
       'route',
       () =>
@@ -403,13 +432,13 @@ export function pollAppForNewWindow(app: App | null | undefined): void {
         for (let i = 0; i < candidates.length; i++) {
           const mw = candidates[i];
           if (!mw || !isManageableWindow(mw, true)) continue;
-          const h = registerWindow(mw);
-          if (!h) continue;
-          const loc = findWindowLocation(h);
+          const existing = findExistingRegisteredHash(mw);
+          const loc = existing !== null ? findWindowLocation(existing) : null;
           if (!loc) {
-            dlog('route', () => `poll route unlocated #${h} ${fmtWin(mw)}`);
+            dlog('route', () => `poll route unlocated ${fmtWin(mw)}`);
             routeWindowToActiveSplit(mw, { allowUntitled: true, allowMoveExisting: false, src: 'poll' });
           } else {
+            const h = existing!;
             // Re-check STATE.armedEmptyFrame on every iteration (cleared once a window attaches)
             // and only pull the app's primary window (i === 0), never all sibling windows.
             const armed = Boolean(
@@ -839,6 +868,13 @@ export function registerEvents(): void {
 
   Event.on('appDidActivate', (app: App) => {
     if (STATE.wmPaused || !app) return;
+    if (STATE.promptModal || STATE.helpOpen || STATE.helpSearchModal) {
+      try {
+        if (app.bundleIdentifier() !== 'org.khirviko.Phoenix') {
+          dismissOpenPanelsOnFocusLoss();
+        }
+      } catch (e) {}
+    }
     if (STATE.windowRules.some((r) => r.actions.keysInactive !== undefined || r.actions.keysPanelEnable !== undefined)) {
       syncManagedHotkeysRegistration();
     }
@@ -858,7 +894,7 @@ export function registerEvents(): void {
       pollAppForNewWindow(app);
     } else if (
       nowMs() - STATE.lastWindowCloseAt > 650 &&
-      nowMs() - STATE.lastWorkspaceSwitchAt > 900
+      nowMs() - STATE.lastWorkspaceSwitchAt > 350
     ) {
       try {
         const isTrackedHidden = (ch: number, loc: ReturnType<typeof findWindowLocation>): boolean =>
@@ -891,7 +927,14 @@ export function registerEvents(): void {
           }
         }
 
-        const mw = app.mainWindow();
+        let fw: Window | undefined;
+        try {
+          const focused = Window.focused();
+          if (focused && focused.app()?.processIdentifier() === app.processIdentifier()) {
+            fw = focused;
+          }
+        } catch (e) {}
+        const mw = fw || app.mainWindow();
         const candidates: Window[] = mw ? [mw] : allAppWins;
         for (const w of candidates) {
           const ch = findExistingRegisteredHash(w);
@@ -900,20 +943,76 @@ export function registerEvents(): void {
           if (isTrackedHidden(ch, loc)) {
             if (!hasVisibleTrackedWindow) {
               markWindowUrgent(ch, 'activate');
+              // If still parked (demand_auto_jump excludes activate), bounce OS focus back
+              // to the active visible window so input isn't stranded on an off-screen window.
+              if (STATE.parked.has(ch)) {
+                const activeWin = getActiveContextWindow();
+                if (activeWin) {
+                  const activeH = findExistingRegisteredHash(activeWin);
+                  if (activeH !== ch && (!activeH || !STATE.parked.has(activeH))) {
+                    setEventGuard(180);
+                    focusWindowReliably(activeWin);
+                  }
+                }
+              }
             }
             break;
           }
           if (loc && loc.type === 'floating_frame') {
-            if (loc.isScratchpad) loc.screenState.scratchpad.activeFloatingFrameId = loc.frame.id;
-            else if (loc.workspace) loc.workspace.activeFloatingFrameId = loc.frame.id;
+            loc.frame.activeTab = loc.tabIndex;
+            normalizeFrameTabsAndScroll(loc.frame);
+            recordWindowFocus(ch);
+            if (loc.isScratchpad) {
+              loc.screenState.scratchpad.focused = true;
+              loc.screenState.scratchpad.activeFloatingFrameId = loc.frame.id;
+            } else if (loc.workspace) {
+              const matchingVm = loc.screenState.virtualMonitors.find(
+                (v) => v.visible && v.wsIndex === loc.workspace!.index
+              );
+              if (matchingVm) {
+                loc.screenState.scratchpad.focused = false;
+                loc.screenState.activeVirtualMonitorId = matchingVm.id;
+                loc.screenState.lastVirtualMonitorId = matchingVm.id;
+                loc.workspace.activeFloatingFrameId = loc.frame.id;
+              } else if (loc.workspace.index === loc.screenState.activeWsIndex) {
+                loc.screenState.scratchpad.focused = false;
+                loc.screenState.activeVirtualMonitorId = null;
+                loc.workspace.activeFloatingFrameId = loc.frame.id;
+              }
+            }
             renderPersistentHUD();
             renderFrameTabBars();
           } else if (loc && loc.type === 'scratchpad') {
+            loc.screenState.scratchpad.focused = true;
+            loc.screenState.scratchpad.activeFrameId = loc.frame.id;
             loc.screenState.scratchpad.activeFloatingFrameId = null;
+            loc.frame.activeTab = loc.tabIndex;
+            normalizeFrameTabsAndScroll(loc.frame);
+            recordWindowFocus(ch);
             renderPersistentHUD();
             renderFrameTabBars();
           } else if (loc && loc.type === 'workspace') {
-            loc.workspace.activeFloatingFrameId = null;
+            const matchingVm = loc.screenState.virtualMonitors.find(
+              (v) => v.visible && v.wsIndex === loc.workspace.index
+            );
+            if (matchingVm) {
+              loc.screenState.scratchpad.focused = false;
+              loc.screenState.activeVirtualMonitorId = matchingVm.id;
+              loc.screenState.lastVirtualMonitorId = matchingVm.id;
+              loc.workspace.activeFrameId = loc.frame.id;
+              loc.workspace.activeFloatingFrameId = null;
+              loc.frame.activeTab = loc.tabIndex;
+              normalizeFrameTabsAndScroll(loc.frame);
+              recordWindowFocus(ch);
+            } else if (loc.workspace.index === loc.screenState.activeWsIndex) {
+              loc.screenState.scratchpad.focused = false;
+              loc.screenState.activeVirtualMonitorId = null;
+              loc.workspace.activeFrameId = loc.frame.id;
+              loc.workspace.activeFloatingFrameId = null;
+              loc.frame.activeTab = loc.tabIndex;
+              normalizeFrameTabsAndScroll(loc.frame);
+              recordWindowFocus(ch);
+            }
             renderPersistentHUD();
             renderFrameTabBars();
           }
@@ -941,15 +1040,15 @@ export function registerEvents(): void {
       dlog('route', () => `unmin-defer (guarded) ${fmtWin(win)}`);
       deferPastGuard(() => {
         if (!isManageableWindow(win, true)) return;
-        const h = registerWindow(win);
-        if (!h || findWindowLocation(h)) return;
+        const h = findExistingRegisteredHash(win);
+        if (h && findWindowLocation(h)) return;
         routeWindowToActiveSplit(win, { allowUntitled: true, allowMoveExisting: false, src: 'guarded-unmin' });
       });
       return;
     }
     if (!isManageableWindow(win, true)) return;
-    const h = registerWindow(win);
-    if (!h || findWindowLocation(h)) return;
+    const h = findExistingRegisteredHash(win);
+    if (h && findWindowLocation(h)) return;
     routeWindowToActiveSplit(win, { allowUntitled: true, allowMoveExisting: false, src: 'unmin' });
   });
 
@@ -1101,6 +1200,14 @@ export function registerEvents(): void {
 
   Event.on('windowDidFocus', (win: Window) => {
     if (STATE.wmPaused || !win) return;
+    if (STATE.promptModal || STATE.helpOpen || STATE.helpSearchModal) {
+      try {
+        const app = win.app();
+        if (!app || app.bundleIdentifier() !== 'org.khirviko.Phoenix') {
+          dismissOpenPanelsOnFocusLoss();
+        }
+      } catch (e) {}
+    }
     if (STATE.windowRules.some((r) => r.actions.keysInactive !== undefined || r.actions.keysPanelEnable !== undefined)) {
       syncManagedHotkeysRegistration();
     }
@@ -1146,9 +1253,22 @@ export function registerEvents(): void {
         dlog('focus', () => `parked-block focus #${h}`);
         if (
           nowMs() - STATE.lastWindowCloseAt > 650 &&
-          nowMs() - STATE.lastWorkspaceSwitchAt > 900
+          nowMs() - STATE.lastWorkspaceSwitchAt > 350
         ) {
           markWindowUrgent(h, 'activate');
+        }
+        // If still parked (demand_auto_jump excludes activate, or inside cooldown),
+        // bounce OS focus back to the active visible window so keyboard focus never
+        // gets stranded on an off-screen parked window (e.g. Cmd+~ or Cmd+Tab).
+        if (STATE.parked.has(h)) {
+          const activeWin = getActiveContextWindow();
+          if (activeWin) {
+            const activeH = findExistingRegisteredHash(activeWin);
+            if (activeH !== h && (!activeH || !STATE.parked.has(activeH))) {
+              setEventGuard(180);
+              focusWindowReliably(activeWin);
+            }
+          }
         }
         return;
       }
@@ -1296,10 +1416,7 @@ export function registerEvents(): void {
       if (nowMs() - lastUntrackedAdoptAt < 100) return;
       lastUntrackedAdoptAt = nowMs();
       if (isManageableWindow(win, true)) {
-        const nh = registerWindow(win);
-        if (nh && !findWindowLocation(nh)) {
-          routeWindowToActiveSplit(win, { allowUntitled: true, allowMoveExisting: false, src: 'move-adopt' });
-        }
+        routeWindowToActiveSplit(win, { allowUntitled: true, allowMoveExisting: false, src: 'move-adopt' });
       }
       return;
     }
@@ -1427,6 +1544,8 @@ function sweepFrontmostAppForOrphans(): void {
     return;
   }
   const now = nowMs();
+  const usesNativeTabs = appUsesNativeMacOSTabs(app);
+  let recentOnScreen: Window[] | null | undefined;
   for (const w of wins) {
     let rawHash = 0;
     try {
@@ -1451,6 +1570,30 @@ function sweepFrontmostAppForOrphans(): void {
       continue;
     }
     if (!vis) continue;
+    // On macOS, PHWindow.isVisible() returns true for inactive NSWindowTabGroup tabs too.
+    // For native-tab apps, require the window to be actually on-screen in WindowServer
+    // (Window.recent()) so background tabs are never swept and re-adopted every tick.
+    if (usesNativeTabs) {
+      if (recentOnScreen === undefined) {
+        try {
+          recentOnScreen = Window.recent() || [];
+        } catch (e) {
+          recentOnScreen = null;
+        }
+      }
+      if (
+        recentOnScreen &&
+        !recentOnScreen.some((rw) => {
+          try {
+            return rw.isEqual(w);
+          } catch (e) {
+            return false;
+          }
+        })
+      ) {
+        continue;
+      }
+    }
     // Never sweep a window parked off-screen (e.g. at parkPoint(scr) from another workspace).
     try {
       const wf = w.frame();

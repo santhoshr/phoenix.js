@@ -29,6 +29,8 @@ import {
   getEffectivePhysicalBounds,
   getFocusedVirtualMonitor,
   getScreenState,
+  getVisibleWorkspaceIndices,
+  isEventGuarded,
   nextNodeId,
   nowMs,
   recordWindowFocus,
@@ -52,6 +54,7 @@ import {
   findExistingRegisteredHash,
   findWindowLocation,
   getWindowShortName,
+  IGNORED_BUNDLE_IDS,
   isManageableWindow,
   registerWindow,
   syncActiveTabFromFocusedWindow,
@@ -526,8 +529,82 @@ export function findPreviousTabInCurrentContext(
   return null;
 }
 
+function isLiveFocusedWindowEligible(fw: Window | null | undefined): boolean {
+  if (!fw) return false;
+  try {
+    if (!fw.isVisible() || fw.isMinimized()) return false;
+    const app = fw.app();
+    if (!app || app.isHidden() || app.isTerminated()) return false;
+    const bid = app.bundleIdentifier();
+    if (bid && IGNORED_BUNDLE_IDS.has(bid)) return false;
+    const appName = app.name();
+    if (appName && appName.trim().toLowerCase() === 'phoenix-hlwm-bg') return false;
+    if (fw.isFullScreen()) return true;
+
+    const fh = findExistingRegisteredHash(fw);
+    if (fh !== null) {
+      if (STATE.parked.has(fh)) return false;
+      const loc = findWindowLocation(fh);
+      if (loc) {
+        if (loc.type === 'workspace') {
+          return getVisibleWorkspaceIndices(loc.screenState).has(loc.workspace.index);
+        }
+        if (loc.type === 'scratchpad') {
+          return Boolean(loc.screenState.scratchpad.visible);
+        }
+        if (loc.type === 'floating_frame') {
+          if (loc.isScratchpad) return Boolean(loc.screenState.scratchpad.visible);
+          return Boolean(
+            loc.workspace && getVisibleWorkspaceIndices(loc.screenState).has(loc.workspace.index)
+          );
+        }
+        return true;
+      }
+      if (STATE.floating.has(fh)) return true;
+    }
+
+    // Untracked/unmanaged window (e.g. manage=off rule, dialog, Settings, native tab):
+    // require isNormal() so Finder desktop backdrop or helper overlays are never targeted.
+    return Boolean(fw.isNormal());
+  } catch (e) {
+    return false;
+  }
+}
+
 export function getActiveContextWindow(): Window | undefined {
   const ctx = getActiveTreeContext();
+  const isArmedEmpty = Boolean(
+    STATE.armedEmptyFrame && STATE.armedEmptyFrame.frameId === ctx.activeFrameId
+  );
+  const guarded = isEventGuarded();
+
+  // Outside an active WM event guard, live OS Window.focused() is authoritative for any
+  // visible, unparked window (tiled, floating, or unmanaged) — preventing stale frame.activeTab
+  // or activeFrameId drift (e.g. after guarded clicks or appDidActivate without windowDidFocus)
+  // from targeting a different window/app in grid/split layouts.
+  if (!isArmedEmpty && !guarded) {
+    try {
+      const fw = Window.focused();
+      if (fw && isLiveFocusedWindowEligible(fw)) {
+        return fw;
+      }
+    } catch (e) {}
+  }
+
+  // During a WM event guard (rapid keyboard focus hop -> immediate action), prefer a
+  // just-focused standalone floating window before falling back to the frame model.
+  if (!isArmedEmpty && guarded) {
+    const historyTop = STATE.focusHistory.length > 0 ? STATE.focusHistory[0] : null;
+    if (
+      historyTop &&
+      STATE.floating.has(historyTop) &&
+      !STATE.parked.has(historyTop) &&
+      STATE.windows[historyTop]?.win
+    ) {
+      return STATE.windows[historyTop].win;
+    }
+  }
+
   const ff = findFocusedFloatingFrameInContext(ctx);
   if (ff && ff.tabs.length > 0) {
     normalizeFrameTabsAndScroll(ff);
@@ -537,14 +614,11 @@ export function getActiveContextWindow(): Window | undefined {
     }
   }
 
-  const isArmedEmpty = Boolean(
-    STATE.armedEmptyFrame && STATE.armedEmptyFrame.frameId === ctx.activeFrameId
-  );
   if (!isArmedEmpty) {
     try {
       const fw = Window.focused();
       if (fw) {
-        const fh = registerWindow(fw);
+        const fh = findExistingRegisteredHash(fw) ?? registerWindow(fw);
         if (fh && STATE.floating.has(fh) && !STATE.parked.has(fh)) {
           return fw;
         }
@@ -560,7 +634,14 @@ export function getActiveContextWindow(): Window | undefined {
       return STATE.windows[h].win;
     }
   }
-  return Window.focused();
+
+  try {
+    const fw = Window.focused();
+    if (fw && isLiveFocusedWindowEligible(fw)) {
+      return fw;
+    }
+  } catch (e) {}
+  return undefined;
 }
 
 export function getContextFloatingHashes(ctx: TreeContext): number[] {
