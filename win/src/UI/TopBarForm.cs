@@ -36,10 +36,6 @@ public sealed class TopBarForm : Form
     private readonly List<HitRegion> _hitRegions = [];
     private string? _hoveredRowKey;
     private int _hoveredTabIndex = -1;
-    private Point _pendingDragStart;
-    private TabDragSource? _pendingDragSource;
-    private string? _pendingClickJson;
-    private bool _isDragging;
 
     public event Action<string>? HudClicked;
 
@@ -218,26 +214,7 @@ public sealed class TopBarForm : Form
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
-        if (_pendingDragSource is not null)
-        {
-            var cur = Cursor.Position;
-            if (!_isDragging)
-            {
-                double dx = cur.X - _pendingDragStart.X;
-                double dy = cur.Y - _pendingDragStart.Y;
-                if (Math.Sqrt(dx * dx + dy * dy) >= 5.0)
-                {
-                    _isDragging = true;
-                    Cursor = Cursors.SizeAll;
-                }
-            }
-            if (_isDragging)
-            {
-                bool forceFloat = (ModifierKeys & (Keys.Shift | Keys.Alt)) != 0;
-                TabDragCoordinator.UpdateDragGhost(_pendingDragSource, cur, forceFloat, DeviceDpi);
-            }
-            return;
-        }
+        if (TabDragCoordinator.IsDragActive) return;
         string? nextRow = null;
         int nextTab = -1;
         if (_hoveredRowKey is not null && _hoveredTabIndex >= 0)
@@ -315,8 +292,7 @@ public sealed class TopBarForm : Form
                     windowHash = hit.WindowHash,
                     tabIndex = hit.TabIndex,
                 });
-                _pendingDragStart = Cursor.Position;
-                _pendingDragSource = new TabDragSource(
+                var src = new TabDragSource(
                     screenId,
                     hit.Layer ?? "tile",
                     hit.FrameId,
@@ -324,14 +300,17 @@ public sealed class TopBarForm : Form
                     hit.TabIndex,
                     hit.Label,
                     _snapshot?.IsNotionMode ?? false);
-                _pendingClickJson = clickJson;
-                _isDragging = false;
-                Capture = true;
+                TabDragCoordinator.BeginDrag(
+                    this,
+                    src,
+                    clickJson,
+                    Cursor.Position,
+                    DeviceDpi,
+                    json => HudClicked?.Invoke(json));
             }
             else if (hit.Kind == "title")
             {
-                _pendingDragStart = Cursor.Position;
-                _pendingDragSource = new TabDragSource(
+                var src = new TabDragSource(
                     screenId,
                     "active",
                     null,
@@ -339,9 +318,13 @@ public sealed class TopBarForm : Form
                     null,
                     string.IsNullOrWhiteSpace(hit.Label) ? (_snapshot?.EffectiveTitle ?? "Window") : hit.Label,
                     _snapshot?.IsNotionMode ?? false);
-                _pendingClickJson = null;
-                _isDragging = false;
-                Capture = true;
+                TabDragCoordinator.BeginDrag(
+                    this,
+                    src,
+                    null,
+                    Cursor.Position,
+                    DeviceDpi,
+                    json => HudClicked?.Invoke(json));
             }
         }
         else if (e.Button == MouseButtons.Right)
@@ -366,32 +349,6 @@ public sealed class TopBarForm : Form
                 string json = JsonSerializer.Serialize(new { kind = "stackCycle", screen = screenId, targets });
                 HudClicked?.Invoke(json);
             }
-        }
-    }
-
-    protected override void OnMouseUp(MouseEventArgs e)
-    {
-        base.OnMouseUp(e);
-        if (e.Button != MouseButtons.Left || _pendingDragSource is null) return;
-        var src = _pendingDragSource;
-        var clickJson = _pendingClickJson;
-        bool wasDragging = _isDragging;
-        _pendingDragSource = null;
-        _pendingClickJson = null;
-        _isDragging = false;
-        Capture = false;
-        Cursor = Cursors.Default;
-        if (wasDragging) TabDragCoordinator.HideDragGhost();
-
-        if (wasDragging)
-        {
-            bool forceFloat = (ModifierKeys & (Keys.Shift | Keys.Alt)) != 0;
-            string? moveJson = TabDragCoordinator.BuildMoveJson(src, Cursor.Position, forceFloat);
-            if (moveJson is not null) HudClicked?.Invoke(moveJson);
-        }
-        else if (clickJson is not null)
-        {
-            HudClicked?.Invoke(clickJson);
         }
     }
 

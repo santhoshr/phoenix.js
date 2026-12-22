@@ -87,11 +87,6 @@ public sealed class DesktopBgForm : Form
     private Font? _tabBoldFont;
     private float _tabFontPx;
 
-    private Point _pendingDragStart;
-    private TabDragSource? _pendingDragSource;
-    private string? _pendingClickJson;
-    private bool _isDragging;
-
     [StructLayout(LayoutKind.Sequential)]
     private struct WindowPos
     {
@@ -284,8 +279,7 @@ public sealed class DesktopBgForm : Form
                     tabLabel = matched.Id;
             }
         }
-        _pendingDragStart = Cursor.Position;
-        _pendingDragSource = new TabDragSource(
+        var src = new TabDragSource(
             screenId,
             "tile",
             hit.Value.FrameId,
@@ -293,59 +287,13 @@ public sealed class DesktopBgForm : Form
             hit.Value.TabIndex,
             tabLabel,
             _snapshot?.IsNotionMode ?? false);
-        _pendingClickJson = clickJson;
-        _isDragging = false;
-        Capture = true;
-    }
-
-    protected override void OnMouseMove(MouseEventArgs e)
-    {
-        base.OnMouseMove(e);
-        if (_pendingDragSource is not null)
-        {
-            var cur = Cursor.Position;
-            if (!_isDragging)
-            {
-                double dx = cur.X - _pendingDragStart.X;
-                double dy = cur.Y - _pendingDragStart.Y;
-                if (Math.Sqrt(dx * dx + dy * dy) >= 5.0)
-                {
-                    _isDragging = true;
-                    Cursor = Cursors.SizeAll;
-                }
-            }
-            if (_isDragging)
-            {
-                bool forceFloat = (ModifierKeys & (Keys.Shift | Keys.Alt)) != 0;
-                TabDragCoordinator.UpdateDragGhost(_pendingDragSource, cur, forceFloat, DeviceDpi);
-            }
-        }
-    }
-
-    protected override void OnMouseUp(MouseEventArgs e)
-    {
-        base.OnMouseUp(e);
-        if (e.Button != MouseButtons.Left || _pendingDragSource is null) return;
-        var src = _pendingDragSource;
-        var clickJson = _pendingClickJson;
-        bool wasDragging = _isDragging;
-        _pendingDragSource = null;
-        _pendingClickJson = null;
-        _isDragging = false;
-        Capture = false;
-        Cursor = Cursors.Default;
-        if (wasDragging) TabDragCoordinator.HideDragGhost();
-
-        if (wasDragging)
-        {
-            bool forceFloat = (ModifierKeys & (Keys.Shift | Keys.Alt)) != 0;
-            string? moveJson = TabDragCoordinator.BuildMoveJson(src, Cursor.Position, forceFloat);
-            if (moveJson is not null) HudClicked?.Invoke(moveJson);
-        }
-        else if (clickJson is not null)
-        {
-            HudClicked?.Invoke(clickJson);
-        }
+        TabDragCoordinator.BeginDrag(
+            this,
+            src,
+            clickJson,
+            Cursor.Position,
+            DeviceDpi,
+            json => HudClicked?.Invoke(json));
     }
 
     protected override void WndProc(ref Message m)
@@ -798,6 +746,11 @@ internal sealed class DragGhostForm : Form
             true);
     }
 
+    private const int WmMouseActivate = 0x0021;
+    private const int WmNcHitTest = 0x0084;
+    private const int HtTransparent = -1;
+    private const int MaNoActivate = 3;
+
     protected override bool ShowWithoutActivation => true;
 
     protected override CreateParams CreateParams
@@ -811,6 +764,21 @@ internal sealed class DragGhostForm : Form
                         | (int)WINDOW_EX_STYLE.WS_EX_TRANSPARENT;
             return cp;
         }
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == WmNcHitTest)
+        {
+            m.Result = (IntPtr)HtTransparent;
+            return;
+        }
+        if (m.Msg == WmMouseActivate)
+        {
+            m.Result = (IntPtr)MaNoActivate;
+            return;
+        }
+        base.WndProc(ref m);
     }
 
     private static Font CreateFont(float px)
@@ -837,8 +805,24 @@ internal sealed class DragGhostForm : Form
         bool dirty = _text != text || _isNotion != isNotion || Width != w || Height != h;
         _text = text;
         _isNotion = isNotion;
-        SetBounds(x, y, w, h);
-        if (!Visible) Show();
+        if (!IsHandleCreated)
+        {
+            Bounds = new Rectangle(x, y, w, h);
+            CreateHandle();
+        }
+        if (!Visible)
+        {
+            PInvoke.ShowWindow(new HWND(Handle), SHOW_WINDOW_CMD.SW_SHOWNOACTIVATE);
+            Visible = true;
+        }
+        PInvoke.SetWindowPos(
+            new HWND(Handle),
+            new HWND(-1), // HWND_TOPMOST
+            x,
+            y,
+            w,
+            h,
+            SET_WINDOW_POS_FLAGS.SWP_NOACTIVATE | SET_WINDOW_POS_FLAGS.SWP_SHOWWINDOW);
         if (dirty) Invalidate();
     }
 
@@ -868,23 +852,254 @@ internal sealed class DragGhostForm : Form
 
 internal static class TabDragCoordinator
 {
+    private const uint WmMouseMove = 0x0200;
+    private const uint WmLButtonUp = 0x0202;
+    private const uint WmRButtonDown = 0x0204;
+    private const uint WmMButtonDown = 0x0207;
+    private const int VkLButton = 0x01;
+    private const int VkShift = 0x10;
+    private const int VkMenu = 0x12;
+    private const int VkEscape = 0x1B;
+
+    private sealed class DragSession
+    {
+        public required Form Owner { get; init; }
+        public required TabDragSource Source { get; init; }
+        public string? ClickJson { get; init; }
+        public required Point StartPoint { get; init; }
+        public required int Dpi { get; init; }
+        public required Action<string> Emit { get; init; }
+        public bool IsDragging { get; set; }
+        public Point LastGhostPoint { get; set; } = new(int.MinValue, int.MinValue);
+        public bool LastGhostForceFloat { get; set; }
+        public bool GhostShown { get; set; }
+    }
+
     private static readonly List<TopBarForm> TopBarForms = [];
     private static readonly List<DesktopBgForm> BgForms = [];
+    private static readonly HOOKPROC MouseHookProc = LowLevelMouseProc;
     private static DragGhostForm? _ghostForm;
+    private static DragSession? _session;
+    private static HHOOK _mouseHook;
+    private static System.Windows.Forms.Timer? _pollTimer;
+    private static Point _latestHookPoint;
+    private static volatile bool _moveQueued;
+
+    public static bool IsDragActive => _session is not null;
 
     public static void Register(TopBarForm form)
     {
         if (!TopBarForms.Contains(form)) TopBarForms.Add(form);
     }
 
-    public static void Unregister(TopBarForm form) => TopBarForms.Remove(form);
+    public static void Unregister(TopBarForm form)
+    {
+        TopBarForms.Remove(form);
+        if (_session is { } s && ReferenceEquals(s.Owner, form)) CancelDrag(s);
+    }
 
     public static void Register(DesktopBgForm form)
     {
         if (!BgForms.Contains(form)) BgForms.Add(form);
     }
 
-    public static void Unregister(DesktopBgForm form) => BgForms.Remove(form);
+    public static void Unregister(DesktopBgForm form)
+    {
+        BgForms.Remove(form);
+        if (_session is { } s && ReferenceEquals(s.Owner, form)) CancelDrag(s);
+    }
+
+    /// <summary>
+    /// Tracks a mouse drag globally across all windows/monitors via a temporary
+    /// WH_MOUSE_LL hook + 16ms UIPI fallback timer. Standard SetCapture fails on
+    /// WS_EX_NOACTIVATE / MA_NOACTIVATE windows as soon as the cursor leaves the
+    /// window's visible bounds.
+    /// </summary>
+    public static void BeginDrag(
+        Form owner,
+        TabDragSource src,
+        string? clickJson,
+        Point startPt,
+        int dpi,
+        Action<string> emit)
+    {
+        CancelDrag();
+        _session = new DragSession
+        {
+            Owner = owner,
+            Source = src,
+            ClickJson = clickJson,
+            StartPoint = startPt,
+            Dpi = dpi,
+            Emit = emit,
+        };
+        _latestHookPoint = startPt;
+        _moveQueued = false;
+
+        InstallHook();
+        EnsurePollTimer();
+    }
+
+    private static void InstallHook()
+    {
+        if (_mouseHook != HHOOK.Null) return;
+        var hMod = PInvoke.GetModuleHandle((PCWSTR)null);
+        _mouseHook = PInvoke.SetWindowsHookEx(WINDOWS_HOOK_ID.WH_MOUSE_LL, MouseHookProc, hMod, 0);
+    }
+
+    private static void UninstallHook()
+    {
+        if (_mouseHook != HHOOK.Null)
+        {
+            PInvoke.UnhookWindowsHookEx(_mouseHook);
+            _mouseHook = HHOOK.Null;
+        }
+    }
+
+    private static void EnsurePollTimer()
+    {
+        if (_pollTimer is null)
+        {
+            _pollTimer = new System.Windows.Forms.Timer { Interval = 16 };
+            _pollTimer.Tick += (_, _) => OnPollTick();
+        }
+        if (!_pollTimer.Enabled) _pollTimer.Start();
+    }
+
+    private static void StopPollTimer()
+    {
+        _pollTimer?.Stop();
+    }
+
+    private static bool IsKeyDown(int vk) => (PInvoke.GetAsyncKeyState(vk) & 0x8000) != 0;
+
+    private static bool IsForceFloatDown() => IsKeyDown(VkShift) || IsKeyDown(VkMenu);
+
+    private static LRESULT LowLevelMouseProc(int nCode, WPARAM wParam, LPARAM lParam)
+    {
+        if (nCode >= 0 && _session is { } session && !session.Owner.IsDisposed && session.Owner.IsHandleCreated)
+        {
+            uint msg = (uint)wParam.Value;
+            if (msg == WmMouseMove)
+            {
+                var info = Marshal.PtrToStructure<MSLLHOOKSTRUCT>(lParam);
+                _latestHookPoint = new Point(info.pt.X, info.pt.Y);
+                if (!_moveQueued)
+                {
+                    _moveQueued = true;
+                    try { session.Owner.BeginInvoke(ProcessPendingMove); }
+                    catch { _moveQueued = false; }
+                }
+            }
+            else if (msg == WmLButtonUp)
+            {
+                var info = Marshal.PtrToStructure<MSLLHOOKSTRUCT>(lParam);
+                var dropPt = new Point(info.pt.X, info.pt.Y);
+                UninstallHook();
+                try { session.Owner.BeginInvoke(() => CompleteDrag(session, dropPt)); }
+                catch { }
+            }
+            else if (msg == WmRButtonDown || msg == WmMButtonDown)
+            {
+                if (session.IsDragging)
+                {
+                    UninstallHook();
+                    try { session.Owner.BeginInvoke(() => CancelDrag(session)); }
+                    catch { }
+                }
+            }
+        }
+        return PInvoke.CallNextHookEx(HHOOK.Null, nCode, wParam, lParam);
+    }
+
+    private static void ProcessPendingMove()
+    {
+        _moveQueued = false;
+        if (_session is { } session)
+        {
+            UpdateSessionAt(session, _latestHookPoint);
+        }
+    }
+
+    private static void OnPollTick()
+    {
+        var session = _session;
+        if (session is null)
+        {
+            StopPollTimer();
+            UninstallHook();
+            return;
+        }
+        if (session.Owner.IsDisposed)
+        {
+            CancelDrag(session);
+            return;
+        }
+        if (session.IsDragging && IsKeyDown(VkEscape))
+        {
+            CancelDrag(session);
+            return;
+        }
+        if (!IsKeyDown(VkLButton))
+        {
+            CompleteDrag(session, Cursor.Position);
+            return;
+        }
+        UpdateSessionAt(session, Cursor.Position);
+    }
+
+    private static void UpdateSessionAt(DragSession session, Point screenPt)
+    {
+        if (!ReferenceEquals(_session, session)) return;
+        if (!session.IsDragging)
+        {
+            double dx = screenPt.X - session.StartPoint.X;
+            double dy = screenPt.Y - session.StartPoint.Y;
+            if (dx * dx + dy * dy < 25.0) return;
+            session.IsDragging = true;
+        }
+        bool forceFloat = IsForceFloatDown();
+        if (!session.GhostShown || session.LastGhostPoint != screenPt || session.LastGhostForceFloat != forceFloat)
+        {
+            session.LastGhostPoint = screenPt;
+            session.LastGhostForceFloat = forceFloat;
+            session.GhostShown = true;
+            UpdateDragGhost(session.Source, screenPt, forceFloat, session.Dpi);
+        }
+    }
+
+    private static void CompleteDrag(DragSession session, Point dropPt)
+    {
+        if (!ReferenceEquals(_session, session)) return;
+        _session = null;
+        _moveQueued = false;
+        StopPollTimer();
+        UninstallHook();
+        if (session.GhostShown) HideDragGhost();
+
+        if (session.IsDragging)
+        {
+            bool forceFloat = IsForceFloatDown();
+            string? moveJson = BuildMoveJson(session.Source, dropPt, forceFloat);
+            if (moveJson is not null) session.Emit(moveJson);
+        }
+        else if (session.ClickJson is not null)
+        {
+            session.Emit(session.ClickJson);
+        }
+    }
+
+    public static void CancelDrag() => CancelDrag(null);
+
+    private static void CancelDrag(DragSession? expected)
+    {
+        if (expected is not null && !ReferenceEquals(_session, expected)) return;
+        _session = null;
+        _moveQueued = false;
+        StopPollTimer();
+        UninstallHook();
+        HideDragGhost();
+    }
 
     public static void UpdateDragGhost(TabDragSource src, Point screenPt, bool forceFloat, int dpi)
     {

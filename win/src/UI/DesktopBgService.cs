@@ -200,7 +200,7 @@ public sealed class LiveHudSnapshot
         }
         string hType = string.IsNullOrEmpty(HeaderType) ? "top_bar" : HeaderType;
         sb.Append(CultureInfo.InvariantCulture,
-            $"htype:{hType}|m:{minuteBucket}|t:{EffectiveTitle}|f:{(Floating ? 1 : 0)}|p:{(Paused ? 1 : 0)}|");
+            $"htype:{hType}|m:{minuteBucket}|t:{EffectiveTitle}|f:{(Floating ? 1 : 0)}|p:{(Paused ? 1 : 0)}|hud:{(HudVisible ? 1 : 0)}|");
         if (!IsNotionMode)
         {
             AppendHeaderTabsKey(sb);

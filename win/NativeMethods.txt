@@ -54,6 +54,7 @@ SendInput
 VkKeyScanExW
 GetKeyboardLayout
 GetModuleHandleW
+GetAsyncKeyState
 
 // WinEvents
 SetWinEventHook
@@ -72,6 +73,7 @@ WINDOW_STYLE
 WINDOW_EX_STYLE
 KBDLLHOOKSTRUCT
 KBDLLHOOKSTRUCT_FLAGS
+MSLLHOOKSTRUCT
 TOKEN_ELEVATION
 WM_*
 SC_*
