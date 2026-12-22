@@ -13,7 +13,8 @@ use crate::host::keysyms::{
 };
 use crate::host::script_host::{HostState, ScriptHost};
 use crate::ui::desktop_bg::{
-    HudHitSurface, LiveHudSnapshot, TOP_BAR_LOGICAL_HEIGHT, TopBarRenderer, clock_minute_bucket,
+    HudHitSurface, HudHitTarget, LiveHudSnapshot, TOP_BAR_LOGICAL_HEIGHT, TopBarRenderer,
+    clock_minute_bucket,
 };
 use crate::ui::shm::create_shm_file_with_bytes;
 use crate::wayland::protocols::{
@@ -32,8 +33,8 @@ use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use wayland_client::protocol::{
-    wl_buffer, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_registry, wl_seat, wl_shm,
-    wl_shm_pool, wl_surface,
+    wl_buffer, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_region, wl_registry, wl_seat,
+    wl_shm, wl_shm_pool, wl_surface,
 };
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum};
 use wayland_protocols::wp::fractional_scale::v1::client::{
@@ -219,6 +220,20 @@ const BG_SURFACE_ID_BASE: u32 = 0x8000_0000;
 const BAR_SURFACE_ID_BASE: u32 = 0x4000_0000;
 const HEADER_BAR_SURFACE_ID_BASE: u32 = 0x2000_0000;
 const HEADER_BAND_SURFACE_ID_BASE: u32 = 0x1000_0000;
+const DRAG_GHOST_SURFACE_ID: u32 = 0x0800_0000;
+
+struct DragGhostSurface {
+    surface: wl_surface::WlSurface,
+    layer_surface: zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+    viewport: Option<wp_viewport::WpViewport>,
+    scale: f32,
+    configured: bool,
+    last_text: String,
+    last_is_notion: bool,
+    last_margin: (i32, i32),
+    last_size: (u32, u32),
+    active_buffer: Option<wl_buffer::WlBuffer>,
+}
 
 struct DesktopBgSurface {
     surface: wl_surface::WlSurface,
@@ -245,6 +260,20 @@ struct LayerModalSurface {
     last_size: (u32, u32),
     last_is_input: bool,
     active_buffer: Option<wl_buffer::WlBuffer>,
+}
+
+#[derive(Debug, Clone)]
+struct PendingHudDrag {
+    surface: HudHitSurface,
+    output_id: u32,
+    screen: String,
+    start_x: f32,
+    start_y: f32,
+    source: HudHitTarget,
+    fallback_click_json: Option<String>,
+    label: String,
+    is_notion: bool,
+    dragging: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -305,6 +334,7 @@ pub struct RiverAppState {
     bar_surfaces: BTreeMap<u32, DesktopBgSurface>,
     header_bar_surfaces: BTreeMap<u32, DesktopBgSurface>,
     header_band_surfaces: BTreeMap<u32, DesktopBgSurface>,
+    drag_ghost_surface: Option<DragGhostSurface>,
     bar_renderer: TopBarRenderer,
     wl_seat: Option<wl_seat::WlSeat>,
     wl_keyboard: Option<wl_keyboard::WlKeyboard>,
@@ -312,6 +342,7 @@ pub struct RiverAppState {
     pointer_hud_surface: Option<(HudHitSurface, u32)>,
     pointer_x: f32,
     pointer_y: f32,
+    pending_hud_drag: Option<PendingHudDrag>,
     focused_modal_id: Option<u32>,
     keyboard_mods: u32,
     repeat_rate: i32,
@@ -361,6 +392,7 @@ impl RiverAppState {
             bar_surfaces: BTreeMap::new(),
             header_bar_surfaces: BTreeMap::new(),
             header_band_surfaces: BTreeMap::new(),
+            drag_ghost_surface: None,
             bar_renderer: TopBarRenderer::new(),
             wl_seat: None,
             wl_keyboard: None,
@@ -368,6 +400,7 @@ impl RiverAppState {
             pointer_hud_surface: None,
             pointer_x: 0.0,
             pointer_y: 0.0,
+            pending_hud_drag: None,
             focused_modal_id: None,
             keyboard_mods: 0,
             repeat_rate: 30,
@@ -889,6 +922,153 @@ impl RiverAppState {
                 ms.surface.attach(Some(buf), 0, 0);
                 ms.surface.damage_buffer(0, 0, w as i32, h as i32);
                 ms.surface.commit();
+            }
+        }
+    }
+
+    fn hide_drag_ghost(&mut self) {
+        if let Some(gs) = self.drag_ghost_surface.take() {
+            if let Some(buf) = gs.active_buffer {
+                buf.destroy();
+            }
+            if let Some(vp) = gs.viewport {
+                vp.destroy();
+            }
+            gs.layer_surface.destroy();
+            gs.surface.destroy();
+        }
+    }
+
+    fn update_drag_ghost(
+        &mut self,
+        output_id: u32,
+        text: &str,
+        is_notion: bool,
+        margin_left: i32,
+        margin_top: i32,
+        qh: &QueueHandle<Self>,
+    ) {
+        let (Some(compositor), Some(layer_shell)) =
+            (self.compositor.clone(), self.layer_shell.clone())
+        else {
+            return;
+        };
+        let scale = self
+            .bg_surfaces
+            .get(&output_id)
+            .map(|s| s.scale.max(1.0))
+            .unwrap_or(1.0);
+        if self.drag_ghost_surface.is_none() {
+            let wl_out = self.wl_outputs.get(&output_id);
+            let surface = compositor.create_surface(qh, DRAG_GHOST_SURFACE_ID);
+            let empty_region = compositor.create_region(qh, ());
+            surface.set_input_region(Some(&empty_region));
+            empty_region.destroy();
+            let viewport = self.viewporter.as_ref().map(|vp| vp.get_viewport(&surface, qh, ()));
+            let layer_surface = layer_shell.get_layer_surface(
+                &surface,
+                wl_out,
+                zwlr_layer_shell_v1::Layer::Overlay,
+                "phoenix-river-drag".to_string(),
+                qh,
+                DRAG_GHOST_SURFACE_ID,
+            );
+            layer_surface.set_anchor(
+                zwlr_layer_surface_v1::Anchor::Top | zwlr_layer_surface_v1::Anchor::Left,
+            );
+            layer_surface.set_exclusive_zone(-1);
+            layer_surface.set_keyboard_interactivity(
+                zwlr_layer_surface_v1::KeyboardInteractivity::None,
+            );
+            layer_surface.set_size(120, 20);
+            layer_surface.set_margin(margin_top.max(0), 0, 0, margin_left.max(0));
+            surface.commit();
+            self.drag_ghost_surface = Some(DragGhostSurface {
+                surface,
+                layer_surface,
+                viewport,
+                scale,
+                configured: false,
+                last_text: text.to_string(),
+                last_is_notion: is_notion,
+                last_margin: (margin_left.max(0), margin_top.max(0)),
+                last_size: (120, 20),
+                active_buffer: None,
+            });
+            return;
+        }
+
+        let mut needs_redraw = false;
+        if let Some(gs) = self.drag_ghost_surface.as_mut() {
+            let m = (margin_left.max(0), margin_top.max(0));
+            if gs.last_margin != m {
+                gs.layer_surface.set_margin(m.1, 0, 0, m.0);
+                gs.last_margin = m;
+                if gs.configured {
+                    gs.surface.commit();
+                }
+            }
+            if gs.last_text != text || gs.last_is_notion != is_notion {
+                gs.last_text = text.to_string();
+                gs.last_is_notion = is_notion;
+                needs_redraw = true;
+            }
+        }
+        if needs_redraw && self.drag_ghost_surface.as_ref().is_some_and(|g| g.configured) {
+            self.render_drag_ghost_surface(qh);
+        }
+    }
+
+    fn render_drag_ghost_surface(&mut self, qh: &QueueHandle<Self>) {
+        let Some(shm) = &self.shm else {
+            return;
+        };
+        let (text, is_notion, scale, has_vp) = match self.drag_ghost_surface.as_ref() {
+            Some(gs) => (
+                gs.last_text.clone(),
+                gs.last_is_notion,
+                gs.scale.max(1.0),
+                gs.viewport.is_some(),
+            ),
+            None => return,
+        };
+        let render_scale = if has_vp { scale } else { scale.round().max(1.0) };
+        let (lw, lh, px_w, px_h, bytes) =
+            self.bar_renderer
+                .render_drag_ghost_bgra(&text, is_notion, render_scale);
+        let Ok(file) = create_shm_file_with_bytes(&bytes) else {
+            return;
+        };
+        let stride = (px_w * 4) as i32;
+        let pool = shm.create_pool(file.as_fd(), bytes.len() as i32, qh, ());
+        let buffer = pool.create_buffer(
+            0,
+            px_w as i32,
+            px_h as i32,
+            stride,
+            wl_shm::Format::Argb8888,
+            qh,
+            (),
+        );
+        pool.destroy();
+        if let Some(gs) = self.drag_ghost_surface.as_mut() {
+            if gs.last_size != (lw, lh) {
+                gs.layer_surface.set_size(lw, lh);
+                gs.last_size = (lw, lh);
+            }
+            if let Some(old) = gs.active_buffer.replace(buffer) {
+                old.destroy();
+            }
+            if let Some(vp) = &gs.viewport {
+                gs.surface.set_buffer_scale(1);
+                vp.set_destination(lw as i32, lh as i32);
+            } else {
+                gs.surface.set_buffer_scale(render_scale as i32);
+            }
+            if let Some(buf) = &gs.active_buffer {
+                gs.surface.attach(Some(buf), 0, 0);
+                gs.surface.damage_buffer(0, 0, px_w as i32, px_h as i32);
+                gs.surface.commit();
             }
         }
     }
@@ -2586,6 +2766,18 @@ impl Dispatch<wl_buffer::WlBuffer, ()> for RiverAppState {
     }
 }
 
+impl Dispatch<wl_region::WlRegion, ()> for RiverAppState {
+    fn event(
+        _: &mut Self,
+        _: &wl_region::WlRegion,
+        _: wl_region::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
 impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, u32> for RiverAppState {
     fn event(
         state: &mut Self,
@@ -2602,6 +2794,13 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, u32> for RiverAppState 
                 height,
             } => {
                 proxy.ack_configure(serial);
+                if modal_id == DRAG_GHOST_SURFACE_ID {
+                    if let Some(gs) = state.drag_ghost_surface.as_mut() {
+                        gs.configured = true;
+                    }
+                    state.render_drag_ghost_surface(qh);
+                    return;
+                }
                 if (modal_id & BG_SURFACE_ID_BASE) != 0 {
                     let oid = modal_id & !BG_SURFACE_ID_BASE;
                     if let Some(bg) = state.bg_surfaces.get_mut(&oid) {
@@ -2883,6 +3082,64 @@ impl Dispatch<wl_pointer::WlPointer, ()> for RiverAppState {
             } => {
                 state.pointer_x = surface_x as f32;
                 state.pointer_y = surface_y as f32;
+                if let Some(ref mut drag) = state.pending_hud_drag {
+                    if !drag.dragging {
+                        let dx = state.pointer_x - drag.start_x;
+                        let dy = state.pointer_y - drag.start_y;
+                        if (dx * dx + dy * dy).sqrt() >= 5.0 {
+                            drag.dragging = true;
+                        }
+                    }
+                    if drag.dragging {
+                        let out_id = drag.output_id;
+                        let surf = drag.surface;
+                        let label = drag.label.clone();
+                        let is_notion = drag.is_notion;
+                        let out_h = state
+                            .bg_surfaces
+                            .get(&out_id)
+                            .map(|s| s.height as f32)
+                            .or_else(|| state.outputs.get(&out_id).map(|o| o.height as f32))
+                            .unwrap_or(0.0);
+                        let bar_y = state
+                            .bar_surfaces
+                            .get(&out_id)
+                            .map(|s| {
+                                if s.anchored_bottom {
+                                    (out_h - s.height as f32).max(0.0)
+                                } else {
+                                    0.0
+                                }
+                            })
+                            .unwrap_or(0.0);
+                        let band_y = state
+                            .header_bar_surfaces
+                            .get(&out_id)
+                            .map(|s| s.height as f32)
+                            .unwrap_or(18.0);
+                        let (ox, oy) = match surf {
+                            HudHitSurface::Bg => (state.pointer_x, state.pointer_y),
+                            HudHitSurface::Bar => (state.pointer_x, bar_y + state.pointer_y),
+                            HudHitSurface::HeaderBar => (state.pointer_x, state.pointer_y),
+                            HudHitSurface::HeaderBand => (state.pointer_x, band_y + state.pointer_y),
+                        };
+                        let force_float = (state.keyboard_mods & (1 | 8)) != 0;
+                        let ghost_text = if force_float {
+                            format!("⧉ {label}")
+                        } else {
+                            label
+                        };
+                        state.update_drag_ghost(
+                            out_id,
+                            &ghost_text,
+                            is_notion,
+                            (ox + 12.0).round() as i32,
+                            (oy + 16.0).round() as i32,
+                            qh,
+                        );
+                    }
+                    return;
+                }
                 if let Some((kind, oid)) = state.pointer_hud_surface
                     && kind != HudHitSurface::Bg
                 {
@@ -2921,10 +3178,92 @@ impl Dispatch<wl_pointer::WlPointer, ()> for RiverAppState {
                     if let Some(hit) = state
                         .bar_renderer
                         .hit_test(kind, state.pointer_x, state.pointer_y)
+                        .cloned()
                     {
-                        let json = TopBarRenderer::hit_to_click_json(&screen, &hit.target);
-                        state.queued_events.push(QueuedJsEvent::HudClick(json));
-                        state.request_manage_dirty_if_needed();
+                        match hit.target {
+                            HudHitTarget::Ws { .. }
+                            | HudHitTarget::Badge { .. }
+                            | HudHitTarget::Panel { .. } => {
+                                if let Some(json) =
+                                    TopBarRenderer::hit_to_click_json(&screen, &hit.target)
+                                {
+                                    state.queued_events.push(QueuedJsEvent::HudClick(json));
+                                    state.request_manage_dirty_if_needed();
+                                }
+                            }
+                            HudHitTarget::Tab { .. } | HudHitTarget::Title => {
+                                let fallback =
+                                    TopBarRenderer::hit_to_click_json(&screen, &hit.target);
+                                let raw = state.host_state.borrow().live_hud_json.clone();
+                                let snap: Option<LiveHudSnapshot> =
+                                    serde_json::from_str(&raw).ok();
+                                let is_notion = snap.as_ref().is_some_and(|s| s.is_notion());
+                                let label = snap
+                                    .as_ref()
+                                    .and_then(|s| match &hit.target {
+                                        HudHitTarget::Title => {
+                                            let t = s.title().trim();
+                                            if t.is_empty() { None } else { Some(t.to_string()) }
+                                        }
+                                        HudHitTarget::Tab {
+                                            layer,
+                                            frame_id,
+                                            window_hash,
+                                            tab_index,
+                                        } => {
+                                            if *layer == "tile" {
+                                                if let Some(fid) = frame_id {
+                                                    if let Some(f) =
+                                                        s.frames.iter().find(|f| f.id == *fid)
+                                                    {
+                                                        return f
+                                                            .tabs
+                                                            .get(*tab_index)
+                                                            .cloned()
+                                                            .or_else(|| Some(f.title.clone()));
+                                                    }
+                                                }
+                                            }
+                                            if let Some(ref ht) = s.header_tabs {
+                                                if (frame_id.is_some() && ht.frame_id == *frame_id)
+                                                    || (window_hash.is_some()
+                                                        && ht.window_hash == *window_hash)
+                                                {
+                                                    if let Some(t) = ht.tabs.get(*tab_index) {
+                                                        return Some(t.clone());
+                                                    }
+                                                }
+                                            }
+                                            for fb in &s.floating_bars {
+                                                if (frame_id.is_some() && fb.frame_id == *frame_id)
+                                                    || (window_hash.is_some()
+                                                        && fb.window_hash == *window_hash)
+                                                {
+                                                    if let Some(t) = fb.tabs.get(*tab_index) {
+                                                        return Some(t.clone());
+                                                    }
+                                                }
+                                            }
+                                            None
+                                        }
+                                        _ => None,
+                                    })
+                                    .filter(|l| !l.trim().is_empty())
+                                    .unwrap_or_else(|| "Window".to_string());
+                                state.pending_hud_drag = Some(PendingHudDrag {
+                                    surface: kind,
+                                    output_id: oid,
+                                    screen,
+                                    start_x: state.pointer_x,
+                                    start_y: state.pointer_y,
+                                    source: hit.target,
+                                    fallback_click_json: fallback,
+                                    label,
+                                    is_notion,
+                                    dragging: false,
+                                });
+                            }
+                        }
                     }
                 } else if button == BTN_RIGHT {
                     let stack = state
@@ -2934,6 +3273,138 @@ impl Dispatch<wl_pointer::WlPointer, ()> for RiverAppState {
                         state.queued_events.push(QueuedJsEvent::HudClick(json));
                         state.request_manage_dirty_if_needed();
                     }
+                }
+            }
+            wl_pointer::Event::Button {
+                button,
+                state: WEnum::Value(wl_pointer::ButtonState::Released),
+                ..
+            } => {
+                const BTN_LEFT: u32 = 272;
+                if button != BTN_LEFT {
+                    return;
+                }
+                let Some(drag) = state.pending_hud_drag.take() else {
+                    return;
+                };
+                state.hide_drag_ghost();
+                if !drag.dragging {
+                    if let Some(json) = drag.fallback_click_json {
+                        state.queued_events.push(QueuedJsEvent::HudClick(json));
+                        state.request_manage_dirty_if_needed();
+                    }
+                    return;
+                }
+                // Convert grabbed-surface logical coords to output-local logical coords.
+                let out_h = state
+                    .bg_surfaces
+                    .get(&drag.output_id)
+                    .map(|s| s.height as f32)
+                    .or_else(|| state.outputs.get(&drag.output_id).map(|o| o.height as f32))
+                    .unwrap_or(0.0);
+                let out_w = state
+                    .bg_surfaces
+                    .get(&drag.output_id)
+                    .map(|s| s.width as f32)
+                    .or_else(|| state.outputs.get(&drag.output_id).map(|o| o.width as f32))
+                    .unwrap_or(0.0);
+                let bar_y = state
+                    .bar_surfaces
+                    .get(&drag.output_id)
+                    .map(|s| {
+                        if s.anchored_bottom {
+                            (out_h - s.height as f32).max(0.0)
+                        } else {
+                            0.0
+                        }
+                    })
+                    .unwrap_or(0.0);
+                let band_y = state
+                    .header_bar_surfaces
+                    .get(&drag.output_id)
+                    .map(|s| s.height as f32)
+                    .unwrap_or(18.0);
+                let (ox, oy) = match drag.surface {
+                    HudHitSurface::Bg => (state.pointer_x, state.pointer_y),
+                    HudHitSurface::Bar => (state.pointer_x, bar_y + state.pointer_y),
+                    HudHitSurface::HeaderBar => (state.pointer_x, state.pointer_y),
+                    HudHitSurface::HeaderBand => (state.pointer_x, band_y + state.pointer_y),
+                };
+
+                // Shift (1) or Alt (8) in river_seat_v1 modifiers forces float-at-point
+                let force_float = (state.keyboard_mods & (1 | 8)) != 0;
+
+                // Check bar surfaces first (unless force_float, which always targets the screen point)
+                let mut dst: Option<serde_json::Value> = None;
+                if !force_float {
+                    if let Some(hs) = state.header_bar_surfaces.get(&drag.output_id)
+                        && hs.configured
+                        && oy >= 0.0
+                        && oy <= hs.height as f32
+                        && let Some(hit) = state.bar_renderer.hit_test(HudHitSurface::HeaderBar, ox, oy)
+                    {
+                        dst = TopBarRenderer::target_to_drop_json(&hit.target);
+                    }
+                    if dst.is_none()
+                        && let Some(bs) = state.header_band_surfaces.get(&drag.output_id)
+                        && bs.configured
+                        && oy >= band_y
+                        && oy <= band_y + bs.height as f32
+                        && let Some(hit) = state
+                            .bar_renderer
+                            .hit_test(HudHitSurface::HeaderBand, ox, oy - band_y)
+                    {
+                        dst = TopBarRenderer::target_to_drop_json(&hit.target);
+                    }
+                    if dst.is_none()
+                        && let Some(bs) = state.bar_surfaces.get(&drag.output_id)
+                        && bs.configured
+                        && oy >= bar_y
+                        && oy <= bar_y + bs.height as f32
+                        && let Some(hit) = state
+                            .bar_renderer
+                            .hit_test(HudHitSurface::Bar, ox, oy - bar_y)
+                    {
+                        dst = TopBarRenderer::target_to_drop_json(&hit.target);
+                    }
+                }
+                if dst.is_none() {
+                    let norm_pt = if out_w > 0.0 && out_h > 0.0 {
+                        Some(((ox / out_w).clamp(0.0, 1.0), (oy / out_h).clamp(0.0, 1.0)))
+                    } else {
+                        None
+                    };
+                    if !force_float
+                        && let Some(hit) = state.bar_renderer.hit_test(HudHitSurface::Bg, ox, oy)
+                        && let Some(mut val) = TopBarRenderer::target_to_drop_json(&hit.target)
+                    {
+                        if let Some((nx, ny)) = norm_pt {
+                            val["nx"] = serde_json::json!(nx);
+                            val["ny"] = serde_json::json!(ny);
+                        }
+                        dst = Some(val);
+                    }
+                    if dst.is_none()
+                        && let Some((nx, ny)) = norm_pt
+                    {
+                        dst = Some(serde_json::json!({
+                            "kind": "point",
+                            "nx": nx,
+                            "ny": ny,
+                        }));
+                    }
+                }
+
+                if let Some(dst_val) = dst
+                    && let Some(json) = TopBarRenderer::build_tab_move_json(
+                        &drag.screen,
+                        &drag.source,
+                        dst_val,
+                        force_float,
+                    )
+                {
+                    state.queued_events.push(QueuedJsEvent::HudClick(json));
+                    state.request_manage_dirty_if_needed();
                 }
             }
             _ => {}

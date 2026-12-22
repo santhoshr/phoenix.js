@@ -69,6 +69,12 @@ pub struct LiveHudHeaderTabs {
     pub urgent_tabs: Vec<bool>,
     #[serde(rename = "pseudoTabs", default)]
     pub pseudo_tabs: Vec<bool>,
+    #[serde(rename = "frameId", default)]
+    pub frame_id: Option<String>,
+    #[serde(rename = "windowHash", default)]
+    pub window_hash: Option<i64>,
+    #[serde(default)]
+    pub layer: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -616,6 +622,10 @@ pub enum HudHitTarget {
     Badge {
         badge: &'static str,
     },
+    Panel {
+        panel: &'static str,
+    },
+    Title,
     Tab {
         layer: &'static str,
         frame_id: Option<String>,
@@ -747,29 +757,112 @@ impl TopBarRenderer {
         None
     }
 
-    pub fn hit_to_click_json(screen: &str, target: &HudHitTarget) -> String {
+    pub fn hit_to_click_json(screen: &str, target: &HudHitTarget) -> Option<String> {
         match target {
-            HudHitTarget::Ws { index } => {
-                serde_json::json!({ "kind": "ws", "screen": screen, "index": index }).to_string()
-            }
-            HudHitTarget::Badge { badge } => {
-                serde_json::json!({ "kind": "badge", "screen": screen, "badge": badge }).to_string()
+            HudHitTarget::Ws { index } => Some(
+                serde_json::json!({ "kind": "ws", "screen": screen, "index": index }).to_string(),
+            ),
+            HudHitTarget::Badge { badge } => Some(
+                serde_json::json!({ "kind": "badge", "screen": screen, "badge": badge })
+                    .to_string(),
+            ),
+            HudHitTarget::Panel { panel } => Some(
+                serde_json::json!({ "kind": "panel", "screen": screen, "panel": panel })
+                    .to_string(),
+            ),
+            HudHitTarget::Title => None,
+            HudHitTarget::Tab {
+                layer,
+                frame_id,
+                window_hash,
+                tab_index,
+            } => Some(
+                serde_json::json!({
+                    "kind": "tab",
+                    "screen": screen,
+                    "layer": layer,
+                    "frameId": frame_id,
+                    "windowHash": window_hash,
+                    "tabIndex": tab_index,
+                })
+                .to_string(),
+            ),
+        }
+    }
+
+    pub fn target_to_drop_json(target: &HudHitTarget) -> Option<serde_json::Value> {
+        match target {
+            HudHitTarget::Ws { index } => Some(serde_json::json!({
+                "kind": "ws",
+                "index": index,
+            })),
+            HudHitTarget::Badge { badge } if *badge == "sp" || *badge == "float" => {
+                Some(serde_json::json!({
+                    "kind": "badge",
+                    "badge": badge,
+                }))
             }
             HudHitTarget::Tab {
                 layer,
                 frame_id,
                 window_hash,
                 tab_index,
-            } => serde_json::json!({
-                "kind": "tab",
-                "screen": screen,
-                "layer": layer,
-                "frameId": frame_id,
-                "windowHash": window_hash,
-                "tabIndex": tab_index,
-            })
-            .to_string(),
+            } => {
+                let mut obj = serde_json::json!({
+                    "kind": "tab",
+                    "layer": layer,
+                    "tabIndex": tab_index,
+                });
+                if let Some(fid) = frame_id {
+                    obj["frameId"] = serde_json::json!(fid);
+                }
+                if let Some(wh) = window_hash {
+                    obj["windowHash"] = serde_json::json!(wh);
+                }
+                Some(obj)
+            }
+            _ => None,
         }
+    }
+
+    pub fn build_tab_move_json(
+        screen: &str,
+        src: &HudHitTarget,
+        dst: serde_json::Value,
+        force_float: bool,
+    ) -> Option<String> {
+        let src_val = match src {
+            HudHitTarget::Title => serde_json::json!({ "layer": "active" }),
+            HudHitTarget::Tab {
+                layer,
+                frame_id,
+                window_hash,
+                tab_index,
+            } => {
+                let mut obj = serde_json::json!({
+                    "layer": layer,
+                    "tabIndex": tab_index,
+                });
+                if let Some(fid) = frame_id {
+                    obj["frameId"] = serde_json::json!(fid);
+                }
+                if let Some(wh) = window_hash {
+                    obj["windowHash"] = serde_json::json!(wh);
+                }
+                obj
+            }
+            _ => return None,
+        };
+        let mut payload = serde_json::json!({
+            "kind": "tabMove",
+            "screen": screen,
+            "src": src_val,
+            "dst": dst,
+        });
+        if force_float {
+            payload["forceFloat"] = serde_json::json!(true);
+        }
+        Some(payload.to_string())
     }
 
     pub fn stack_to_click_json(screen: &str, hits: &[&HudHitRegion]) -> Option<String> {
@@ -1312,8 +1405,19 @@ impl TopBarRenderer {
                             line_h,
                             title_fg,
                         );
-                        ws_region_min =
-                            cursor_x + self.measure_text_width(&clipped, font_size, line_h).min(max_title_w);
+                        let drawn_w = self.measure_text_width(&clipped, font_size, line_h).min(max_title_w);
+                        self.push_hit(
+                            HudHitSurface::Bar,
+                            HudHitRegion {
+                                x0: cursor_x / scale,
+                                y0: 0.0,
+                                x1: (cursor_x + drawn_w) / scale,
+                                y1: bar_h / scale,
+                                target: HudHitTarget::Title,
+                                row_key: String::new(),
+                            },
+                        );
+                        ws_region_min = cursor_x + drawn_w;
                     }
                 }
             }
@@ -1362,11 +1466,17 @@ impl TopBarRenderer {
             clock_x = ((px_w as f32) - total_w - (6.0 * scale)).max(cursor_x + 8.0);
             let mut rx = clock_x;
 
-            // Right-side status badges before the clock: float (⧉N), scratchpad (SP:N), VMs (VM:N).
+            // Right-side status badges + panel buttons before the clock.
+            let mut right_limit_x = clock_x - 6.0 * scale;
             if let Some(s) = snap {
-                let mut badge_right = clock_x - 6.0 * scale;
+                let mut badge_right = right_limit_x;
                 let badge_pad = (4.0 * scale).round();
-                let badge_gap = (4.0 * scale).round();
+                let badge_gap = (3.0 * scale).round();
+                let panel_bg = if is_notion {
+                    Color::from_rgba8(0x28, 0x28, 0x3e, 0xff)
+                } else {
+                    Color::from_rgba8(0x24, 0x24, 0x24, 0xff)
+                };
 
                 let mut draw_badge = |text: &str, badge_id: &'static str, highlight: bool| {
                     let tw = self.measure_text_width(text, font_size, line_h);
@@ -1413,10 +1523,56 @@ impl TopBarRenderer {
                     let ind = format!("SP:{}", s.sp_count);
                     draw_badge(&ind, "sp", s.sp_visible || s.sp_focused);
                 }
-                if s.vm_count > 0 {
+                let has_vm_badge = s.vm_count > 0;
+                if has_vm_badge {
                     let ind = format!("VM:{}", s.vm_count);
                     draw_badge(&ind, "vm", s.vm_active);
                 }
+
+                let mut draw_panel_btn = |text: &str, panel_id: &'static str| {
+                    let tw = self.measure_text_width(text, font_size, line_h);
+                    let bw = tw + badge_pad * 2.0;
+                    let bx = badge_right - bw;
+                    if bx <= cursor_x + 4.0 {
+                        return;
+                    }
+                    fill_rect(&mut pixmap, bx, 1.0, bw, (bar_h - 2.0).max(1.0), panel_bg);
+                    self.draw_text(
+                        &mut pixmap,
+                        text,
+                        (bx + badge_pad).round() as i32,
+                        text_y,
+                        font_size,
+                        line_h,
+                        title_fg,
+                    );
+                    self.push_hit(
+                        HudHitSurface::Bar,
+                        HudHitRegion {
+                            x0: bx / scale,
+                            y0: 0.0,
+                            x1: (bx + bw) / scale,
+                            y1: bar_h / scale,
+                            target: HudHitTarget::Panel { panel: panel_id },
+                            row_key: String::new(),
+                        },
+                    );
+                    badge_right = bx - badge_gap;
+                };
+
+                draw_panel_btn("$", "shell");
+                draw_panel_btn("KB", "kb");
+                draw_panel_btn("MON", "mon");
+                if !has_vm_badge {
+                    draw_panel_btn("VM", "vm");
+                }
+                draw_panel_btn("WS", "ws");
+                draw_panel_btn("G", "goto");
+                draw_panel_btn("R", "rules");
+                draw_panel_btn(":", "cmd");
+                draw_panel_btn("?", "help");
+
+                right_limit_x = badge_right;
             }
 
             self.draw_text(&mut pixmap, sep_l, rx.round() as i32, text_y, font_size, line_h, sep_color);
@@ -1428,6 +1584,7 @@ impl TopBarRenderer {
             self.draw_text(&mut pixmap, &dd, rx.round() as i32, text_y, font_size, line_h, title_fg);
             rx += w_dd;
             self.draw_text(&mut pixmap, sep_r, rx.round() as i32, text_y, font_size, line_h, sep_color);
+            clock_x = right_limit_x;
         }
 
         // Momentary center-aligned beveled tab strip (hlwm top bar only; Notion bottom bar excludes header_tabs)
@@ -1461,6 +1618,18 @@ impl TopBarRenderer {
                             font_size,
                             line_h,
                             title_fg,
+                        );
+                        let drawn_w = self.measure_text_width(title, font_size, line_h).min(max_title_w);
+                        self.push_hit(
+                            HudHitSurface::Bar,
+                            HudHitRegion {
+                                x0: cursor_x / scale,
+                                y0: 0.0,
+                                x1: (cursor_x + drawn_w) / scale,
+                                y1: bar_h / scale,
+                                target: HudHitTarget::Title,
+                                row_key: String::new(),
+                            },
                         );
                     }
                 }
@@ -2159,6 +2328,39 @@ impl TopBarRenderer {
                 continue;
             }
             fill_rect(pixmap, gx, 0.0, w, bar_h, it.bg);
+            if !ht.tabs.is_empty() {
+                let hit_surface = if is_notion {
+                    HudHitSurface::HeaderBar
+                } else {
+                    HudHitSurface::Bar
+                };
+                let layer: &'static str = match ht.layer.as_deref() {
+                    Some("tile") => "tile",
+                    _ => "float",
+                };
+                self.push_hit(
+                    hit_surface,
+                    HudHitRegion {
+                        x0: gx / scale,
+                        y0: 0.0,
+                        x1: (gx + w) / scale,
+                        y1: bar_h / scale,
+                        target: HudHitTarget::Tab {
+                            layer,
+                            frame_id: ht.frame_id.clone(),
+                            window_hash: ht.window_hash,
+                            tab_index: idx,
+                        },
+                        row_key: format!(
+                            "ht:{}",
+                            ht.frame_id
+                                .as_deref()
+                                .map(str::to_string)
+                                .unwrap_or_else(|| ht.window_hash.unwrap_or(0).to_string())
+                        ),
+                    },
+                );
+            }
             fill_rect(pixmap, gx, 0.0, w, bevel.min(bar_h), it.hi);
             fill_rect(pixmap, gx, 0.0, bevel.min(w), bar_h, it.hi);
             fill_rect(pixmap, gx, (bar_h - bevel).max(0.0), w, bevel.min(bar_h), it.lo);
@@ -2208,6 +2410,91 @@ impl TopBarRenderer {
             gx += w + if idx + 1 < items.len() { seg_gap } else { 0.0 };
         }
         Some(start_x)
+    }
+
+    /// Renders a translucent beveled drag-ghost pill as premultiplied ARGB8888 (BGRA bytes)
+    /// for Wayland `wl_shm::Format::Argb8888`. Returns `(logical_w, logical_h, px_w, px_h, bytes)`.
+    pub fn render_drag_ghost_bgra(
+        &mut self,
+        text: &str,
+        is_notion: bool,
+        scale: f32,
+    ) -> (u32, u32, u32, u32, Vec<u8>) {
+        let scale = scale.max(1.0);
+        let font_size = (11.0 * scale).clamp(9.0, 32.0);
+        let line_h = (font_size * 1.35).ceil();
+        let measured = self.measure_text_width(text, font_size, line_h);
+        let logical_w = ((measured / scale) + 20.0).round().clamp(72.0, 220.0) as u32;
+        let logical_h: u32 = 20;
+        let px_w = ((logical_w as f32) * scale).round().max(1.0) as u32;
+        let px_h = ((logical_h as f32) * scale).round().max(1.0) as u32;
+
+        let mut pixmap = Pixmap::new(px_w, px_h).unwrap_or_else(|| Pixmap::new(1, 1).unwrap());
+        let (bg, hi, lo) = if is_notion {
+            (
+                Color::from_rgba8(0x3f, 0x3f, 0x6b, 0xff),
+                Color::from_rgba8(0x7f, 0x7f, 0xb3, 0xff),
+                Color::from_rgba8(0x1e, 0x1e, 0x36, 0xff),
+            )
+        } else {
+            (
+                Color::from_rgba8(0x34, 0x5e, 0x0a, 0xff),
+                Color::from_rgba8(0x5d, 0x9e, 0x1c, 0xff),
+                Color::from_rgba8(0x1a, 0x32, 0x05, 0xff),
+            )
+        };
+        let bevel = (1.0 * scale).round().max(1.0);
+        let fw = px_w as f32;
+        let fh = px_h as f32;
+        fill_rect(&mut pixmap, 0.0, 0.0, fw, fh, bg);
+        fill_rect(&mut pixmap, 0.0, 0.0, fw, bevel, hi);
+        fill_rect(&mut pixmap, 0.0, 0.0, bevel, fh, hi);
+        fill_rect(&mut pixmap, 0.0, (fh - bevel).max(0.0), fw, bevel, lo);
+        fill_rect(&mut pixmap, (fw - bevel).max(0.0), 0.0, bevel, fh, lo);
+
+        let pad = (6.0 * scale).round().max(4.0);
+        let inner_w = (fw - pad * 2.0).max(0.0);
+        if inner_w > 6.0 {
+            let mut label = text.trim().to_string();
+            let mut tw = self.measure_text_width(&label, font_size, line_h);
+            if tw > inner_w {
+                let max_chars = (inner_w / (font_size * 0.62)).floor().max(1.0) as usize;
+                if label.chars().count() > max_chars {
+                    let mut c: String = label.chars().take(max_chars.saturating_sub(1)).collect();
+                    c.push('~');
+                    label = c;
+                    tw = self.measure_text_width(&label, font_size, line_h);
+                }
+            }
+            let tx = (pad + ((inner_w - tw).max(0.0) * 0.5)).round() as i32;
+            let ty = ((fh - line_h) * 0.5).round().max(0.0) as i32;
+            let clip_r = (fw - pad).round() as i32;
+            self.draw_text_in_bounds(
+                &mut pixmap,
+                &label,
+                tx,
+                ty,
+                Some(clip_r),
+                font_size,
+                line_h,
+                Color::from_rgba8(0xff, 0xff, 0xff, 0xff),
+            );
+        }
+
+        // Convert RGBA -> premultiplied BGRA at ~80% opacity (alpha = 204)
+        const ALPHA: u16 = 204;
+        let src = pixmap.data();
+        let mut out = Vec::with_capacity(src.len());
+        for px in src.chunks_exact(4) {
+            let r = ((px[0] as u16) * ALPHA / 255) as u8;
+            let g = ((px[1] as u16) * ALPHA / 255) as u8;
+            let b = ((px[2] as u16) * ALPHA / 255) as u8;
+            out.push(b);
+            out.push(g);
+            out.push(r);
+            out.push(ALPHA as u8);
+        }
+        (logical_w, logical_h, px_w, px_h, out)
     }
 
     fn measure_text_width(&mut self, text: &str, font_size: f32, line_h: f32) -> f32 {

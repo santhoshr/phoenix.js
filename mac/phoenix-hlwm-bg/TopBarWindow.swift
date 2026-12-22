@@ -13,6 +13,7 @@ final class TopBarView: NSView {
         var windowHash: Int64? = nil
         var tabIndex: Int = 0
         var rowKey: String = ""
+        var label: String = ""
     }
 
     private var snapshot: LiveHudSnapshot?
@@ -20,6 +21,10 @@ final class TopBarView: NSView {
     private var hoveredRowKey: String? = nil
     private var hoveredTabIndex: Int = -1
     private var hoverTrackingArea: NSTrackingArea?
+    private var pendingDragStart: CGPoint = .zero
+    private var pendingDragSource: TabDragSource?
+    private var pendingClickPayload: [String: Any]?
+    private var isDragging: Bool = false
     var isHeaderOnly: Bool = false
     var isBandOnly: Bool = false
     private let font: NSFont = NSFont(name: "Menlo", size: 11.5)
@@ -32,6 +37,40 @@ final class TopBarView: NSView {
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        TabDragCoordinator.shared.register(topBarView: self)
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        TabDragCoordinator.shared.register(topBarView: self)
+    }
+
+    func dropTargetAt(_ pt: CGPoint) -> [String: Any]? {
+        guard let hit = hitTestTopmost(pt) else { return nil }
+        switch hit.kind {
+        case "ws":
+            return ["kind": "ws", "index": hit.wsIndex]
+        case "badge":
+            if let badge = hit.badge, badge == "sp" || badge == "float" {
+                return ["kind": "badge", "badge": badge]
+            }
+            return nil
+        case "tab":
+            var dst: [String: Any] = [
+                "kind": "tab",
+                "layer": hit.layer ?? "tile",
+                "tabIndex": hit.tabIndex,
+            ]
+            if let fid = hit.frameId { dst["frameId"] = fid }
+            if let wh = hit.windowHash { dst["windowHash"] = wh }
+            return dst
+        default:
+            return nil
+        }
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -107,6 +146,10 @@ final class TopBarView: NSView {
             if let badge = hit.badge {
                 postHudClick(["kind": "badge", "screen": screenId, "badge": badge])
             }
+        case "panel":
+            if let panel = hit.badge {
+                postHudClick(["kind": "panel", "screen": screenId, "panel": panel])
+            }
         case "tab":
             var payload: [String: Any] = [
                 "kind": "tab",
@@ -116,9 +159,74 @@ final class TopBarView: NSView {
             ]
             if let fid = hit.frameId { payload["frameId"] = fid }
             if let wh = hit.windowHash { payload["windowHash"] = wh }
-            postHudClick(payload)
+            pendingDragStart = NSEvent.mouseLocation
+            pendingDragSource = TabDragSource(
+                screenId: screenId,
+                layer: hit.layer ?? "tile",
+                frameId: hit.frameId,
+                windowHash: hit.windowHash,
+                tabIndex: hit.tabIndex,
+                label: hit.label,
+                isNotion: snapshot?.isNotionMode ?? false
+            )
+            pendingClickPayload = payload
+            isDragging = false
+        case "title":
+            pendingDragStart = NSEvent.mouseLocation
+            pendingDragSource = TabDragSource(
+                screenId: screenId,
+                layer: "active",
+                frameId: nil,
+                windowHash: nil,
+                tabIndex: nil,
+                label: hit.label.isEmpty ? (snapshot?.resolvedTitle ?? "Window") : hit.label,
+                isNotion: snapshot?.isNotionMode ?? false
+            )
+            pendingClickPayload = nil
+            isDragging = false
         default:
             break
+        }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let src = pendingDragSource else { return }
+        let cur = NSEvent.mouseLocation
+        if !isDragging {
+            let dist = hypot(cur.x - pendingDragStart.x, cur.y - pendingDragStart.y)
+            if dist >= 5.0 {
+                isDragging = true
+                NSCursor.closedHand.set()
+            }
+        }
+        if isDragging {
+            let mods = event.modifierFlags.union(NSEvent.modifierFlags)
+            let forceFloat = mods.contains(.shift) || mods.contains(.option)
+            TabDragCoordinator.shared.updateDragGhost(source: src, screenPoint: cur, forceFloat: forceFloat)
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        defer {
+            if isDragging {
+                TabDragCoordinator.shared.hideDragGhost()
+                NSCursor.arrow.set()
+            }
+            pendingDragSource = nil
+            pendingClickPayload = nil
+            isDragging = false
+        }
+        guard let src = pendingDragSource else { return }
+        if isDragging {
+            let mods = event.modifierFlags.union(NSEvent.modifierFlags)
+            let forceFloat = mods.contains(.shift) || mods.contains(.option)
+            TabDragCoordinator.shared.finishDrag(
+                source: src,
+                screenPoint: NSEvent.mouseLocation,
+                forceFloat: forceFloat
+            )
+        } else if let clickPayload = pendingClickPayload {
+            postHudClick(clickPayload)
         }
     }
 
@@ -240,52 +348,13 @@ final class TopBarView: NSView {
             let sepW = measure(sep).width
             drawText(sep, x: cursorX, y: textY, color: sepFg)
             cursorX += sepW
-
-            // Only show momentary headerTabs inside the main bar when it IS a top bar (!isNotion).
-            // In Notion mode, main bar sits at the bottom (notion bar) while headerTabs show in the separate momentary top bar.
-            let showInlineHeaderTabs = !isNotion && (snap.headerType ?? "top_bar_active") != "hud_bar" && snap.headerTabs != nil
-            // ws_bar: floating buttons after the title and a divider,
-            // position-matched and clipped to the leftover title zone.
-            let showWsBars = isNotion && (snap.headerType ?? "") == "ws_bar" && !snap.resolvedFloatingBars.isEmpty
-            var wsRegionMin = cursorX
-            if !showInlineHeaderTabs {
-                let title = snap.resolvedTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !title.isEmpty {
-                    let maxTitleW = max(0.0, barW - cursorX - 180.0)
-                    if maxTitleW > 24.0 {
-                        let clipped: String
-                        if title.count > 64 {
-                            clipped = String(title.prefix(63)) + "~"
-                        } else {
-                            clipped = title
-                        }
-                        drawText(clipped, x: cursorX, y: textY, color: titleFg)
-                        wsRegionMin = cursorX + min(measure(clipped).width, maxTitleW)
-                    }
-                }
-            }
-            if showWsBars {
-                if wsRegionMin > cursorX {
-                    let div = "| "
-                    drawText(div, x: wsRegionMin + 4.0, y: textY, color: sepFg)
-                    wsRegionMin += 4.0 + measure(div).width
-                }
-                let regionMax = max(wsRegionMin + 24.0, barW - 180.0)
-                drawFloatingRows(
-                    ctx: ctx,
-                    snap: snap,
-                    barW: barW,
-                    y: 0.0,
-                    h: barH,
-                    regionMin: wsRegionMin,
-                    regionMax: regionMax
-                )
-            }
         }
 
-        // Compute right-aligned clock width & origin first so centered headerTabs never collide
+        // Compute right-aligned clock, status badges, and panel buttons first so title,
+        // ws_bar, and centered headerTabs never collide with them.
         let (hhmm, midDate, dd) = formatLocalClockParts()
         var clockX = barW - 6.0
+        var rightLimitX = barW - 6.0
         if !hhmm.isEmpty {
             let sepL = "| "
             let sepR = " |"
@@ -296,36 +365,8 @@ final class TopBarView: NSView {
             let wSepR = measure(sepR).width
             let totalW = wSepL + wHm + wMid + wDd + wSepR
             clockX = max(cursorX + 8.0, barW - totalW - 6.0)
+            rightLimitX = clockX - 6.0
             var rx = clockX
-
-            // Right-side status badges before the clock: float (⧉N), scratchpad (SP:N), VMs (VM:N).
-            if let snap = snapshot {
-                var badgeRight = clockX - 6.0
-                let badgePad: CGFloat = 4.0
-                let badgeGap: CGFloat = 4.0
-
-                func drawBadge(_ text: String, _ badgeId: String, highlight: Bool) {
-                    let tw = measure(text).width
-                    let bw = tw + badgePad * 2.0
-                    let bx = badgeRight - bw
-                    guard bx > cursorX + 4.0 else { return }
-                    if highlight {
-                        ctx.setFillColor(activeTagBg.cgColor)
-                        ctx.fill(CGRect(x: bx, y: 0, width: bw, height: barH))
-                    }
-                    drawText(text, x: bx + badgePad, y: textY, color: highlight ? .hlwmTagOccupiedFg : titleFg)
-                    hitRegions.append(HitRegion(rect: CGRect(x: bx, y: 0, width: bw, height: barH), kind: "badge", badge: badgeId))
-                    badgeRight = bx - badgeGap
-                }
-
-                if snap.floatCount > 0 { drawBadge("⧉\(snap.floatCount)", "float", highlight: false) }
-                if let spc = snap.spCount, spc > 0 {
-                    drawBadge("SP:\(spc)", "sp", highlight: (snap.spVisible ?? false) || (snap.spFocused ?? false))
-                }
-                if let vmc = snap.vmCount, vmc > 0 {
-                    drawBadge("VM:\(vmc)", "vm", highlight: snap.vmActive ?? false)
-                }
-            }
 
             drawText(sepL, x: rx, y: textY, color: sepFg)
             rx += wSepL
@@ -338,6 +379,118 @@ final class TopBarView: NSView {
             drawText(sepR, x: rx, y: textY, color: sepFg)
         }
 
+        // Right-side status badges + panel buttons (drawn right-to-left)
+        if let snap = snapshot {
+            var badgeRight = rightLimitX
+            let badgePad: CGFloat = 4.0
+            let badgeGap: CGFloat = 3.0
+            let panelBg: CGColor = isNotion
+                ? NSColor.srgbHex(0x28, 0x28, 0x3e).cgColor
+                : NSColor.srgbHex(0x24, 0x24, 0x24).cgColor
+
+            func drawBadge(_ text: String, _ badgeId: String, highlight: Bool) {
+                let tw = measure(text).width
+                let bw = tw + badgePad * 2.0
+                let bx = badgeRight - bw
+                guard bx > cursorX + 4.0 else { return }
+                if highlight {
+                    ctx.setFillColor(activeTagBg.cgColor)
+                    ctx.fill(CGRect(x: bx, y: 0, width: bw, height: barH))
+                }
+                drawText(text, x: bx + badgePad, y: textY, color: highlight ? .hlwmTagOccupiedFg : titleFg)
+                hitRegions.append(HitRegion(rect: CGRect(x: bx, y: 0, width: bw, height: barH), kind: "badge", badge: badgeId))
+                badgeRight = bx - badgeGap
+            }
+
+            func drawPanelBtn(_ text: String, _ panelId: String) {
+                let tw = measure(text).width
+                let bw = tw + badgePad * 2.0
+                let bx = badgeRight - bw
+                guard bx > cursorX + 4.0 else { return }
+                ctx.setFillColor(panelBg)
+                ctx.fill(CGRect(x: bx, y: 1.0, width: bw, height: max(1.0, barH - 2.0)))
+                drawText(text, x: bx + badgePad, y: textY, color: titleFg)
+                hitRegions.append(HitRegion(rect: CGRect(x: bx, y: 0, width: bw, height: barH), kind: "panel", badge: panelId))
+                badgeRight = bx - badgeGap
+            }
+
+            // Status badges
+            if snap.floatCount > 0 { drawBadge("⧉\(snap.floatCount)", "float", highlight: false) }
+            if let spc = snap.spCount, spc > 0 {
+                drawBadge("SP:\(spc)", "sp", highlight: (snap.spVisible ?? false) || (snap.spFocused ?? false))
+            }
+            let hasVmBadge = (snap.vmCount ?? 0) > 0
+            if let vmc = snap.vmCount, vmc > 0 {
+                drawBadge("VM:\(vmc)", "vm", highlight: snap.vmActive ?? false)
+            }
+
+            // Panel buttons (right-to-left -> reads [?] [:] [R] [G] [WS] [VM] [MON] [KB] [$])
+            drawPanelBtn("$", "shell")
+            drawPanelBtn("KB", "kb")
+            drawPanelBtn("MON", "mon")
+            if !hasVmBadge {
+                drawPanelBtn("VM", "vm")
+            }
+            drawPanelBtn("WS", "ws")
+            drawPanelBtn("G", "goto")
+            drawPanelBtn("R", "rules")
+            drawPanelBtn(":", "cmd")
+            drawPanelBtn("?", "help")
+
+            rightLimitX = badgeRight
+        }
+
+        if let snap = snapshot {
+            // Only show momentary headerTabs inside the main bar when it IS a top bar (!isNotion).
+            // In Notion mode, main bar sits at the bottom (notion bar) while headerTabs show in the separate momentary top bar.
+            let showInlineHeaderTabs = !isNotion && (snap.headerType ?? "top_bar_active") != "hud_bar" && snap.headerTabs != nil
+            // ws_bar: floating buttons after the title and a divider,
+            // position-matched and clipped to the leftover title zone.
+            let showWsBars = isNotion && (snap.headerType ?? "") == "ws_bar" && !snap.resolvedFloatingBars.isEmpty
+            var wsRegionMin = cursorX
+            if !showInlineHeaderTabs {
+                let title = snap.resolvedTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !title.isEmpty {
+                    let maxTitleW = max(0.0, rightLimitX - cursorX - 6.0)
+                    if maxTitleW > 24.0 {
+                        let clipped: String
+                        if title.count > 64 {
+                            clipped = String(title.prefix(63)) + "~"
+                        } else {
+                            clipped = title
+                        }
+                        let titleRect = CGRect(x: cursorX, y: textY, width: maxTitleW, height: barH - textY)
+                        let style = NSMutableParagraphStyle()
+                        style.lineBreakMode = .byTruncatingTail
+                        (clipped as NSString).draw(
+                            in: titleRect,
+                            withAttributes: [.font: font, .foregroundColor: titleFg, .paragraphStyle: style]
+                        )
+                        let drawnTitleW = min(measure(clipped).width, maxTitleW)
+                        hitRegions.append(HitRegion(rect: CGRect(x: cursorX, y: 0, width: drawnTitleW, height: barH), kind: "title", label: clipped))
+                        wsRegionMin = cursorX + drawnTitleW
+                    }
+                }
+            }
+            if showWsBars {
+                if wsRegionMin > cursorX {
+                    let div = "| "
+                    drawText(div, x: wsRegionMin + 4.0, y: textY, color: sepFg)
+                    wsRegionMin += 4.0 + measure(div).width
+                }
+                let regionMax = max(wsRegionMin + 24.0, rightLimitX)
+                drawFloatingRows(
+                    ctx: ctx,
+                    snap: snap,
+                    barW: barW,
+                    y: 0.0,
+                    h: barH,
+                    regionMin: wsRegionMin,
+                    regionMax: regionMax
+                )
+            }
+        }
+
         // Momentary center-aligned beveled tab strip (hlwm top bar)
         if let snap = snapshot, !isNotion, (snap.headerType ?? "top_bar_active") != "hud_bar", let ht = snap.headerTabs {
             let drawnLeftX = drawHeaderTabs(
@@ -347,11 +500,11 @@ final class TopBarView: NSView {
                 barW: barW,
                 barH: barH,
                 minX: cursorX + 8.0,
-                maxRightX: clockX - 8.0,
+                maxRightX: rightLimitX - 6.0,
                 textY: textY
             )
             let title = snap.resolvedTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-            let titleLimitX = drawnLeftX ?? (clockX - 8.0)
+            let titleLimitX = drawnLeftX ?? (rightLimitX - 6.0)
             let maxTitleW = titleLimitX - cursorX - 8.0
             if !title.isEmpty && maxTitleW > 32.0 {
                 let titleRect = CGRect(x: cursorX, y: textY, width: maxTitleW, height: barH - textY)
@@ -361,6 +514,8 @@ final class TopBarView: NSView {
                     in: titleRect,
                     withAttributes: [.font: font, .foregroundColor: titleFg, .paragraphStyle: style]
                 )
+                let drawnTitleW = min(measure(title).width, maxTitleW)
+                hitRegions.append(HitRegion(rect: CGRect(x: cursorX, y: 0, width: drawnTitleW, height: barH), kind: "title", label: title))
             }
         }
     }
@@ -545,6 +700,18 @@ final class TopBarView: NSView {
             let w = ((item.width * scaleDown) * scale).rounded() / scale
             guard w >= 8.0 else { continue }
             let segRect = CGRect(x: gx, y: 0.0, width: w, height: barH)
+            if !tabs.isEmpty {
+                hitRegions.append(HitRegion(
+                    rect: segRect,
+                    kind: "tab",
+                    layer: ht.layer ?? "float",
+                    frameId: ht.frameId,
+                    windowHash: ht.windowHash,
+                    tabIndex: idx,
+                    rowKey: "ht:\(ht.frameId ?? "\(ht.windowHash ?? 0)")",
+                    label: item.text
+                ))
+            }
             drawBeveledBox(ctx: ctx, rect: segRect, fill: item.bg, hi: item.hi, lo: item.lo, bevel: borderT)
 
             if item.isTagged {
@@ -752,7 +919,8 @@ final class TopBarView: NSView {
                     frameId: frameId,
                     windowHash: windowHash,
                     tabIndex: i,
-                    rowKey: rowKey
+                    rowKey: rowKey,
+                    label: raw
                 ))
             }
             let isSel = i == sel

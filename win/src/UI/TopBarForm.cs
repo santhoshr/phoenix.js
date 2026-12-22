@@ -30,11 +30,16 @@ public sealed class TopBarForm : Form
         string? FrameId = null,
         long? WindowHash = null,
         int TabIndex = 0,
-        string RowKey = "");
+        string RowKey = "",
+        string Label = "");
 
     private readonly List<HitRegion> _hitRegions = [];
     private string? _hoveredRowKey;
     private int _hoveredTabIndex = -1;
+    private Point _pendingDragStart;
+    private TabDragSource? _pendingDragSource;
+    private string? _pendingClickJson;
+    private bool _isDragging;
 
     public event Action<string>? HudClicked;
 
@@ -127,6 +132,7 @@ public sealed class TopBarForm : Form
             | ControlStyles.Opaque
             | ControlStyles.OptimizedDoubleBuffer,
             true);
+        TabDragCoordinator.Register(this);
     }
 
     protected override bool ShowWithoutActivation => true;
@@ -189,9 +195,49 @@ public sealed class TopBarForm : Form
         return null;
     }
 
+    internal object? DropTargetAt(Point pt)
+    {
+        var hit = HitTestTopmost(pt);
+        if (hit is null) return null;
+        return hit.Kind switch
+        {
+            "ws" => new { kind = "ws", index = hit.WsIndex },
+            "badge" when hit.Badge is "sp" or "float" => new { kind = "badge", badge = hit.Badge },
+            "tab" => new
+            {
+                kind = "tab",
+                layer = hit.Layer ?? "tile",
+                frameId = hit.FrameId,
+                windowHash = hit.WindowHash,
+                tabIndex = hit.TabIndex,
+            },
+            _ => null,
+        };
+    }
+
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
+        if (_pendingDragSource is not null)
+        {
+            var cur = Cursor.Position;
+            if (!_isDragging)
+            {
+                double dx = cur.X - _pendingDragStart.X;
+                double dy = cur.Y - _pendingDragStart.Y;
+                if (Math.Sqrt(dx * dx + dy * dy) >= 5.0)
+                {
+                    _isDragging = true;
+                    Cursor = Cursors.SizeAll;
+                }
+            }
+            if (_isDragging)
+            {
+                bool forceFloat = (ModifierKeys & (Keys.Shift | Keys.Alt)) != 0;
+                TabDragCoordinator.UpdateDragGhost(_pendingDragSource, cur, forceFloat, DeviceDpi);
+            }
+            return;
+        }
         string? nextRow = null;
         int nextTab = -1;
         if (_hoveredRowKey is not null && _hoveredTabIndex >= 0)
@@ -246,11 +292,21 @@ public sealed class TopBarForm : Form
         {
             var hit = HitTestTopmost(e.Location);
             if (hit is null) return;
-            string? json = hit.Kind switch
+            if (hit.Kind == "ws")
             {
-                "ws" => JsonSerializer.Serialize(new { kind = "ws", screen = screenId, index = hit.WsIndex }),
-                "badge" => JsonSerializer.Serialize(new { kind = "badge", screen = screenId, badge = hit.Badge }),
-                "tab" => JsonSerializer.Serialize(new
+                HudClicked?.Invoke(JsonSerializer.Serialize(new { kind = "ws", screen = screenId, index = hit.WsIndex }));
+            }
+            else if (hit.Kind == "badge")
+            {
+                HudClicked?.Invoke(JsonSerializer.Serialize(new { kind = "badge", screen = screenId, badge = hit.Badge }));
+            }
+            else if (hit.Kind == "panel")
+            {
+                HudClicked?.Invoke(JsonSerializer.Serialize(new { kind = "panel", screen = screenId, panel = hit.Badge }));
+            }
+            else if (hit.Kind == "tab")
+            {
+                string clickJson = JsonSerializer.Serialize(new
                 {
                     kind = "tab",
                     screen = screenId,
@@ -258,10 +314,35 @@ public sealed class TopBarForm : Form
                     frameId = hit.FrameId,
                     windowHash = hit.WindowHash,
                     tabIndex = hit.TabIndex,
-                }),
-                _ => null,
-            };
-            if (json is not null) HudClicked?.Invoke(json);
+                });
+                _pendingDragStart = Cursor.Position;
+                _pendingDragSource = new TabDragSource(
+                    screenId,
+                    hit.Layer ?? "tile",
+                    hit.FrameId,
+                    hit.WindowHash,
+                    hit.TabIndex,
+                    hit.Label,
+                    _snapshot?.IsNotionMode ?? false);
+                _pendingClickJson = clickJson;
+                _isDragging = false;
+                Capture = true;
+            }
+            else if (hit.Kind == "title")
+            {
+                _pendingDragStart = Cursor.Position;
+                _pendingDragSource = new TabDragSource(
+                    screenId,
+                    "active",
+                    null,
+                    null,
+                    null,
+                    string.IsNullOrWhiteSpace(hit.Label) ? (_snapshot?.EffectiveTitle ?? "Window") : hit.Label,
+                    _snapshot?.IsNotionMode ?? false);
+                _pendingClickJson = null;
+                _isDragging = false;
+                Capture = true;
+            }
         }
         else if (e.Button == MouseButtons.Right)
         {
@@ -285,6 +366,32 @@ public sealed class TopBarForm : Form
                 string json = JsonSerializer.Serialize(new { kind = "stackCycle", screen = screenId, targets });
                 HudClicked?.Invoke(json);
             }
+        }
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        base.OnMouseUp(e);
+        if (e.Button != MouseButtons.Left || _pendingDragSource is null) return;
+        var src = _pendingDragSource;
+        var clickJson = _pendingClickJson;
+        bool wasDragging = _isDragging;
+        _pendingDragSource = null;
+        _pendingClickJson = null;
+        _isDragging = false;
+        Capture = false;
+        Cursor = Cursors.Default;
+        if (wasDragging) TabDragCoordinator.HideDragGhost();
+
+        if (wasDragging)
+        {
+            bool forceFloat = (ModifierKeys & (Keys.Shift | Keys.Alt)) != 0;
+            string? moveJson = TabDragCoordinator.BuildMoveJson(src, Cursor.Position, forceFloat);
+            if (moveJson is not null) HudClicked?.Invoke(moveJson);
+        }
+        else if (clickJson is not null)
+        {
+            HudClicked?.Invoke(clickJson);
         }
     }
 
@@ -510,7 +617,10 @@ public sealed class TopBarForm : Form
         {
             int badgeRight = rightLimitX;
             int badgePad = (int)Math.Round(4.0f * scale);
-            int badgeGap = (int)Math.Round(4.0f * scale);
+            int badgeGap = (int)Math.Round(3.0f * scale);
+            using var panelBrush = new SolidBrush(isNotion
+                ? Color.FromArgb(0x28, 0x28, 0x3E)
+                : Color.FromArgb(0x24, 0x24, 0x24));
 
             void DrawBadge(string text, string badgeId, bool highlight)
             {
@@ -527,9 +637,33 @@ public sealed class TopBarForm : Form
                 badgeRight = bx - badgeGap;
             }
 
+            void DrawPanelBtn(string text, string panelId)
+            {
+                int tw = MeasureWidth(g, text);
+                int bw = tw + badgePad * 2;
+                int bx = badgeRight - bw;
+                if (bx <= cursorX + 4) return;
+                g.FillRectangle(panelBrush, bx, 1, bw, Math.Max(1, Height - 2));
+                DrawSegment(g, text, bx + badgePad, tw, titleFg);
+                _hitRegions.Add(new HitRegion(new Rectangle(bx, 0, bw, Height), "panel", Badge: panelId));
+                badgeRight = bx - badgeGap;
+            }
+
             if (snap.FloatCount > 0) DrawBadge($"⧉{snap.FloatCount}", "float", false);
             if (snap.SpCount > 0) DrawBadge($"SP:{snap.SpCount}", "sp", snap.SpVisible || snap.SpFocused);
-            if (snap.VmCount > 0) DrawBadge($"VM:{snap.VmCount}", "vm", snap.VmActive);
+            bool hasVmBadge = snap.VmCount > 0;
+            if (hasVmBadge) DrawBadge($"VM:{snap.VmCount}", "vm", snap.VmActive);
+
+            DrawPanelBtn("$", "shell");
+            DrawPanelBtn("KB", "kb");
+            DrawPanelBtn("MON", "mon");
+            if (!hasVmBadge) DrawPanelBtn("VM", "vm");
+            DrawPanelBtn("WS", "ws");
+            DrawPanelBtn("G", "goto");
+            DrawPanelBtn("R", "rules");
+            DrawPanelBtn(":", "cmd");
+            DrawPanelBtn("?", "help");
+
             rightLimitX = badgeRight;
         }
 
@@ -561,7 +695,9 @@ public sealed class TopBarForm : Form
                         string clipped = title.Length > 64 ? string.Concat(title.AsSpan(0, 63), "~") : title;
                         var titleRect = new Rectangle(cursorX, 0, maxTitleW, Height);
                         TextRenderer.DrawText(g, clipped, _font, titleRect, titleFg, TitleDrawFlags);
-                        wsRegionMin = cursorX + Math.Min(MeasureWidth(g, clipped), maxTitleW);
+                        int drawnTitleW = Math.Min(MeasureWidth(g, clipped), maxTitleW);
+                        _hitRegions.Add(new HitRegion(new Rectangle(cursorX, 0, drawnTitleW, Height), "title", Label: clipped));
+                        wsRegionMin = cursorX + drawnTitleW;
                     }
                 }
             }
@@ -597,6 +733,8 @@ public sealed class TopBarForm : Form
             {
                 var titleRect = new Rectangle(cursorX, 0, maxTitleW, Height);
                 TextRenderer.DrawText(g, title, _font, titleRect, titleFg, TitleDrawFlags);
+                int drawnTitleW = Math.Min(MeasureWidth(g, title), maxTitleW);
+                _hitRegions.Add(new HitRegion(new Rectangle(cursorX, 0, drawnTitleW, Height), "title", Label: title));
             }
         }
     }
@@ -773,6 +911,18 @@ public sealed class TopBarForm : Form
             int bw = (int)Math.Round(it.Width * scaleDown);
             if (bw < 8) continue;
             var segRect = new Rectangle(gx, 0, bw, Height);
+            if (tabs.Count > 0)
+            {
+                _hitRegions.Add(new HitRegion(
+                    segRect,
+                    "tab",
+                    Layer: ht.Layer ?? "float",
+                    FrameId: ht.FrameId,
+                    WindowHash: ht.WindowHash,
+                    TabIndex: i,
+                    RowKey: $"ht:{ht.FrameId ?? ht.WindowHash?.ToString() ?? "0"}",
+                    Label: it.Text));
+            }
             DrawBeveledBox(g, segRect, it.Bg, it.Hi, it.Lo, bevel);
             if (it.IsTagged && segRect.Width > markInset * 2 + markArm && segRect.Height > markInset + markArm)
             {
@@ -967,7 +1117,8 @@ public sealed class TopBarForm : Form
                     FrameId: frameId,
                     WindowHash: windowHash,
                     TabIndex: i,
-                    RowKey: rowKey));
+                    RowKey: rowKey,
+                    Label: names[i]));
             }
 
             bool isSel = i == sel;
@@ -1088,6 +1239,7 @@ public sealed class TopBarForm : Form
     {
         if (disposing)
         {
+            TabDragCoordinator.Unregister(this);
             _font.Dispose();
             _tabFont.Dispose();
             _tabBoldFont.Dispose();

@@ -54,6 +54,9 @@ public sealed class LiveHudHeaderTabs
     [JsonPropertyName("taggedTabs")] public List<bool>? TaggedTabs { get; set; }
     [JsonPropertyName("urgentTabs")] public List<bool>? UrgentTabs { get; set; }
     [JsonPropertyName("pseudoTabs")] public List<bool>? PseudoTabs { get; set; }
+    [JsonPropertyName("frameId")] public string? FrameId { get; set; }
+    [JsonPropertyName("windowHash")] public long? WindowHash { get; set; }
+    [JsonPropertyName("layer")] public string? Layer { get; set; }
 }
 
 public sealed class LiveHudFloatingBar

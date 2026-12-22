@@ -28,6 +28,9 @@ interface LiveHeaderTabsPayload {
   taggedTabs: boolean[];
   urgentTabs: boolean[];
   pseudoTabs: boolean[];
+  frameId?: string;
+  windowHash?: number;
+  layer?: 'tile' | 'float';
 }
 
 function buildFrameHeaderTabsPayload(
@@ -44,6 +47,8 @@ function buildFrameHeaderTabsPayload(
     taggedTabs: f.tabs.map((h) => STATE.tagged.has(h)),
     urgentTabs: f.tabs.map((h) => STATE.urgent.has(h)),
     pseudoTabs: f.tabs.map((h) => STATE.pseudotiled.has(h)),
+    frameId: f.id,
+    layer: f.isFloating ? 'float' : 'tile',
   };
 }
 
@@ -175,6 +180,8 @@ function getVisibleFloatingOverlayInfo(
           taggedTabs: [STATE.tagged.has(h)],
           urgentTabs: [STATE.urgent.has(h)],
           pseudoTabs: [STATE.pseudotiled.has(h)],
+          windowHash: h,
+          layer: 'float',
         },
       };
     }

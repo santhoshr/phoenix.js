@@ -51,6 +51,9 @@ struct LiveHudHeaderTabs: Codable, Equatable {
     var taggedTabs: [Bool]?
     var urgentTabs: [Bool]?
     var pseudoTabs: [Bool]?
+    var frameId: String?
+    var windowHash: Int64?
+    var layer: String?
 }
 
 struct LiveHudFloatingBar: Codable, Equatable {

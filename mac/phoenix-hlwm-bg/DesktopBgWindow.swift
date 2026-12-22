@@ -2,6 +2,219 @@ import AppKit
 import CoreGraphics
 import Foundation
 
+struct TabDragSource {
+    let screenId: String
+    let layer: String // "tile" | "float" | "active"
+    let frameId: String?
+    let windowHash: Int64?
+    let tabIndex: Int?
+    let label: String
+    let isNotion: Bool
+
+    func toDict() -> [String: Any] {
+        var d: [String: Any] = ["layer": layer]
+        if let fid = frameId { d["frameId"] = fid }
+        if let wh = windowHash { d["windowHash"] = wh }
+        if let ti = tabIndex { d["tabIndex"] = ti }
+        return d
+    }
+}
+
+private final class DragGhostView: NSView {
+    private let tabFont: NSFont = NSFont(name: "Menlo-Bold", size: 11.0)
+        ?? NSFont.monospacedSystemFont(ofSize: 11.0, weight: .bold)
+    var displayText: String = ""
+    var isNotion: Bool = false
+
+    override var isFlipped: Bool { true }
+    override var isOpaque: Bool { false }
+
+    func preferredSize(for text: String) -> CGSize {
+        let measured = (text as NSString).size(withAttributes: [.font: tabFont]).width
+        let w = max(72.0, min(220.0, (measured + 20.0).rounded()))
+        return CGSize(width: w, height: 20.0)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        ctx.clear(bounds)
+        let scale = max(1.0, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 1.0)
+        let borderT = max(1.0 / scale, (1.0 * scale).rounded() / scale)
+
+        let bg: CGColor = isNotion ? NSColor.notionActiveMid.cgColor : NSColor.hlwmTagActiveBg.cgColor
+        let hi: CGColor = isNotion ? NSColor.notionActiveHi.cgColor : NSColor.srgbHex(0x5d, 0x9e, 0x1c).cgColor
+        let lo: CGColor = isNotion ? NSColor.notionActiveLo.cgColor : NSColor.srgbHex(0x1a, 0x32, 0x05).cgColor
+
+        ctx.setShouldAntialias(false)
+        ctx.setFillColor(bg)
+        ctx.fill(bounds)
+        ctx.setFillColor(hi)
+        ctx.fill(CGRect(x: 0, y: 0, width: bounds.width, height: borderT))
+        ctx.fill(CGRect(x: 0, y: 0, width: borderT, height: bounds.height))
+        ctx.setFillColor(lo)
+        ctx.fill(CGRect(x: 0, y: bounds.height - borderT, width: bounds.width, height: borderT))
+        ctx.fill(CGRect(x: bounds.width - borderT, y: 0, width: borderT, height: bounds.height))
+
+        let pad: CGFloat = 6.0
+        let style = NSMutableParagraphStyle()
+        style.alignment = .center
+        style.lineBreakMode = .byTruncatingTail
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: tabFont,
+            .foregroundColor: NSColor.white,
+            .paragraphStyle: style,
+        ]
+        let textH = (displayText as NSString).size(withAttributes: attrs).height
+        let textRect = CGRect(
+            x: pad,
+            y: max(0.0, ((bounds.height - textH) * 0.5).rounded()),
+            width: max(8.0, bounds.width - pad * 2.0),
+            height: min(bounds.height, textH + 2.0)
+        )
+        (displayText as NSString).draw(in: textRect, withAttributes: attrs)
+    }
+}
+
+private final class DragGhostWindow: NSPanel {
+    private let ghostView = DragGhostView()
+
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+
+    init() {
+        super.init(
+            contentRect: CGRect(x: 0, y: 0, width: 120, height: 20),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)) + 2)
+        collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
+        ignoresMouseEvents = true
+        hidesOnDeactivate = false
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
+        alphaValue = 0.80
+        isReleasedWhenClosed = false
+        contentView = ghostView
+    }
+
+    func show(text: String, isNotion: Bool, screenPoint: CGPoint) {
+        let size = ghostView.preferredSize(for: text)
+        let origin = CGPoint(x: (screenPoint.x + 12.0).rounded(), y: (screenPoint.y - size.height - 14.0).rounded())
+        let rect = CGRect(origin: origin, size: size)
+        let needsRedraw = ghostView.displayText != text || ghostView.isNotion != isNotion || frame.size != size
+        ghostView.displayText = text
+        ghostView.isNotion = isNotion
+        setFrame(rect, display: false)
+        if needsRedraw {
+            ghostView.needsDisplay = true
+        }
+        if !isVisible {
+            orderFront(nil)
+        }
+    }
+}
+
+final class TabDragCoordinator {
+    static let shared = TabDragCoordinator()
+
+    private final class WeakBox<T: AnyObject> {
+        weak var value: T?
+        init(_ value: T) { self.value = value }
+    }
+
+    private var topBarViews: [WeakBox<TopBarView>] = []
+    private var bgViews: [WeakBox<DesktopBgView>] = []
+    private var ghostWindow: DragGhostWindow?
+
+    func register(topBarView: TopBarView) {
+        topBarViews.removeAll { $0.value == nil || $0.value === topBarView }
+        topBarViews.append(WeakBox(topBarView))
+    }
+
+    func register(bgView: DesktopBgView) {
+        bgViews.removeAll { $0.value == nil || $0.value === bgView }
+        bgViews.append(WeakBox(bgView))
+    }
+
+    func updateDragGhost(source: TabDragSource, screenPoint: CGPoint, forceFloat: Bool) {
+        let base = source.label.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = forceFloat ? "⧉ \(base.isEmpty ? "Window" : base)" : (base.isEmpty ? "Window" : base)
+        let gw = ghostWindow ?? {
+            let w = DragGhostWindow()
+            ghostWindow = w
+            return w
+        }()
+        gw.show(text: text, isNotion: source.isNotion, screenPoint: screenPoint)
+    }
+
+    func hideDragGhost() {
+        ghostWindow?.orderOut(nil)
+    }
+
+    func postHudClick(_ dict: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: dict),
+              let json = String(data: data, encoding: .utf8) else { return }
+        DistributedNotificationCenter.default().postNotificationName(
+            Notification.Name("org.khirviko.Phoenix.hudClick"),
+            object: json,
+            userInfo: nil,
+            deliverImmediately: true
+        )
+    }
+
+    func finishDrag(source: TabDragSource, screenPoint: CGPoint, forceFloat: Bool) {
+        guard let dst = resolveDrop(screenPoint: screenPoint, forceFloat: forceFloat) else { return }
+        var payload: [String: Any] = [
+            "kind": "tabMove",
+            "screen": source.screenId,
+            "src": source.toDict(),
+            "dst": dst,
+        ]
+        if forceFloat {
+            payload["forceFloat"] = true
+        }
+        postHudClick(payload)
+    }
+
+    private func resolveDrop(screenPoint: CGPoint, forceFloat: Bool) -> [String: Any]? {
+        topBarViews.removeAll { $0.value == nil }
+        bgViews.removeAll { $0.value == nil }
+
+        // 1. Check visible TopBar windows first (unless forceFloat, which always targets the screen point)
+        if !forceFloat {
+            for box in topBarViews {
+                guard let view = box.value,
+                      let win = view.window,
+                      win.isVisible,
+                      win.frame.contains(screenPoint) else { continue }
+                let winPt = win.convertPoint(fromScreen: screenPoint)
+                let localPt = view.convert(winPt, from: nil)
+                if let dst = view.dropTargetAt(localPt) {
+                    return dst
+                }
+            }
+        }
+
+        // 2. Check DesktopBg windows (tiled frames or normalized screen point)
+        for box in bgViews {
+            guard let view = box.value,
+                  let win = view.window,
+                  win.isVisible,
+                  win.frame.contains(screenPoint) else { continue }
+            let winPt = win.convertPoint(fromScreen: screenPoint)
+            let localPt = view.convert(winPt, from: nil)
+            if let dst = view.dropTargetAt(localPt, forceFloat: forceFloat) {
+                return dst
+            }
+        }
+
+        return nil
+    }
+}
+
 final class DesktopBgView: NSView {
     private var snapshot: LiveHudSnapshot?
     private var visibleAreaInView: CGRect = .zero
@@ -10,15 +223,29 @@ final class DesktopBgView: NSView {
     private let tabBoldFont: NSFont = NSFont(name: "Menlo-Bold", size: 11.0)
         ?? NSFont.monospacedSystemFont(ofSize: 11.0, weight: .bold)
 
+    private var pendingDragStart: CGPoint = .zero
+    private var pendingDragSource: TabDragSource?
+    private var pendingClickPayload: [String: Any]?
+    private var isDragging: Bool = false
+
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    override func mouseDown(with event: NSEvent) {
-        guard let snap = snapshot, !snap.resolvedFrames.isEmpty else { return }
-        let pt = convert(event.locationInWindow, from: nil)
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        TabDragCoordinator.shared.register(bgView: self)
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        TabDragCoordinator.shared.register(bgView: self)
+    }
+
+    private func hitTestFrame(_ pt: CGPoint) -> (frame: LiveHudFrame, tabIndex: Int, onTabStrip: Bool)? {
+        guard let snap = snapshot, !snap.resolvedFrames.isEmpty else { return nil }
         let area = visibleAreaInView.width > 0 ? visibleAreaInView : bounds
-        guard area.width > 0, area.height > 0 else { return }
+        guard area.width > 0, area.height > 0 else { return nil }
         let tabBarH = snap.resolvedTabBarHeight
         for f in snap.resolvedFrames {
             let x0 = area.minX + CGFloat(f.x) * area.width
@@ -27,28 +254,118 @@ final class DesktopBgView: NSView {
             let y1 = area.minY + CGFloat(f.y + f.h) * area.height
             guard pt.x >= x0, pt.x <= x1, pt.y >= y0, pt.y <= y1 else { continue }
             var tabIdx = f.activeTab ?? 0
+            var onStrip = false
             if snap.isNotionMode && !(snap.hideTilingHeaders ?? false),
                let tabs = f.tabs, !tabs.isEmpty, pt.y <= y0 + tabBarH {
                 let fw = max(1.0, x1 - x0)
                 tabIdx = max(0, min(tabs.count - 1, Int(((pt.x - x0) / fw) * CGFloat(tabs.count))))
+                onStrip = true
             }
-            let payload: [String: Any] = [
+            return (f, tabIdx, onStrip)
+        }
+        return nil
+    }
+
+    func dropTargetAt(_ pt: CGPoint, forceFloat: Bool) -> [String: Any]? {
+        let area = visibleAreaInView.width > 0 ? visibleAreaInView : bounds
+        guard area.width > 0, area.height > 0 else { return nil }
+        let nx = Double(max(0.0, min(1.0, (pt.x - area.minX) / area.width)))
+        let ny = Double(max(0.0, min(1.0, (pt.y - area.minY) / area.height)))
+        if forceFloat {
+            return ["kind": "point", "nx": nx, "ny": ny]
+        }
+        if let hit = hitTestFrame(pt) {
+            var dst: [String: Any] = [
                 "kind": "tab",
-                "screen": snap.screen ?? "",
                 "layer": "tile",
-                "frameId": f.id,
-                "tabIndex": tabIdx,
+                "frameId": hit.frame.id,
+                "nx": nx,
+                "ny": ny,
             ]
-            if let data = try? JSONSerialization.data(withJSONObject: payload),
-               let json = String(data: data, encoding: .utf8) {
-                DistributedNotificationCenter.default().postNotificationName(
-                    Notification.Name("org.khirviko.Phoenix.hudClick"),
-                    object: json,
-                    userInfo: nil,
-                    deliverImmediately: true
-                )
+            if hit.onTabStrip {
+                dst["tabIndex"] = hit.tabIndex
             }
+            return dst
+        }
+        return ["kind": "point", "nx": nx, "ny": ny]
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let snap = snapshot, !snap.resolvedFrames.isEmpty else { return }
+        let pt = convert(event.locationInWindow, from: nil)
+        guard let hit = hitTestFrame(pt) else { return }
+        let screenId = snap.screen ?? ""
+        let clickPayload: [String: Any] = [
+            "kind": "tab",
+            "screen": screenId,
+            "layer": "tile",
+            "frameId": hit.frame.id,
+            "tabIndex": hit.tabIndex,
+        ]
+        // Only start a drag if the frame actually has a tab
+        let hasTabs = (hit.frame.count > 0) || !(hit.frame.tabs?.isEmpty ?? true)
+        if !hasTabs {
+            TabDragCoordinator.shared.postHudClick(clickPayload)
             return
+        }
+        let tabLabel: String
+        if let tabs = hit.frame.tabs, hit.tabIndex >= 0, hit.tabIndex < tabs.count {
+            tabLabel = tabs[hit.tabIndex]
+        } else {
+            tabLabel = hit.frame.title ?? hit.frame.id
+        }
+        pendingDragStart = NSEvent.mouseLocation
+        pendingDragSource = TabDragSource(
+            screenId: screenId,
+            layer: "tile",
+            frameId: hit.frame.id,
+            windowHash: nil,
+            tabIndex: hit.tabIndex,
+            label: tabLabel,
+            isNotion: snap.isNotionMode
+        )
+        pendingClickPayload = clickPayload
+        isDragging = false
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let src = pendingDragSource else { return }
+        let cur = NSEvent.mouseLocation
+        if !isDragging {
+            let dist = hypot(cur.x - pendingDragStart.x, cur.y - pendingDragStart.y)
+            if dist >= 5.0 {
+                isDragging = true
+                NSCursor.closedHand.set()
+            }
+        }
+        if isDragging {
+            let mods = event.modifierFlags.union(NSEvent.modifierFlags)
+            let forceFloat = mods.contains(.shift) || mods.contains(.option)
+            TabDragCoordinator.shared.updateDragGhost(source: src, screenPoint: cur, forceFloat: forceFloat)
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        defer {
+            if isDragging {
+                TabDragCoordinator.shared.hideDragGhost()
+                NSCursor.arrow.set()
+            }
+            pendingDragSource = nil
+            pendingClickPayload = nil
+            isDragging = false
+        }
+        guard let src = pendingDragSource else { return }
+        if isDragging {
+            let mods = event.modifierFlags.union(NSEvent.modifierFlags)
+            let forceFloat = mods.contains(.shift) || mods.contains(.option)
+            TabDragCoordinator.shared.finishDrag(
+                source: src,
+                screenPoint: NSEvent.mouseLocation,
+                forceFloat: forceFloat
+            )
+        } else if let clickPayload = pendingClickPayload {
+            TabDragCoordinator.shared.postHudClick(clickPayload)
         }
     }
 

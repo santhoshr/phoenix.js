@@ -87,6 +87,11 @@ public sealed class DesktopBgForm : Form
     private Font? _tabBoldFont;
     private float _tabFontPx;
 
+    private Point _pendingDragStart;
+    private TabDragSource? _pendingDragSource;
+    private string? _pendingClickJson;
+    private bool _isDragging;
+
     [StructLayout(LayoutKind.Sequential)]
     private struct WindowPos
     {
@@ -114,6 +119,7 @@ public sealed class DesktopBgForm : Form
             | ControlStyles.Opaque,
             true);
         SetStyle(ControlStyles.OptimizedDoubleBuffer, false);
+        TabDragCoordinator.Register(this);
     }
 
     protected override bool ShowWithoutActivation => true;
@@ -160,7 +166,7 @@ public sealed class DesktopBgForm : Form
         return new Point(sx, sy);
     }
 
-    public static (string FrameId, int TabIndex)? ResolveFrameHit(
+    public static (string FrameId, int TabIndex, bool OnTabStrip, bool HasTabs)? ResolveFrameHitDetailed(
         LiveHudSnapshot? snap,
         int width,
         int height,
@@ -178,34 +184,168 @@ public sealed class DesktopBgForm : Form
             int y1 = (int)Math.Round((f.Y + f.H) * height);
             if (pt.X < x0 || pt.X >= x1 || pt.Y < y0 || pt.Y >= y1) continue;
             int tabIdx = f.ActiveTab;
+            bool onStrip = false;
             if (snap.IsNotionMode && !snap.HideTilingHeaders && f.Tabs is { Count: > 0 } tabs && pt.Y < y0 + tabBarH)
             {
                 int fw = Math.Max(1, x1 - x0);
                 tabIdx = Math.Clamp((int)((pt.X - x0) * (long)tabs.Count / fw), 0, tabs.Count - 1);
+                onStrip = true;
             }
-            return (f.Id, tabIdx);
+            bool hasTabs = f.Count > 0 || (f.Tabs is { Count: > 0 });
+            return (f.Id, tabIdx, onStrip, hasTabs);
         }
         return null;
     }
 
+    public static (string FrameId, int TabIndex)? ResolveFrameHit(
+        LiveHudSnapshot? snap,
+        int width,
+        int height,
+        int dpi,
+        Point pt)
+    {
+        var hit = ResolveFrameHitDetailed(snap, width, height, dpi, pt);
+        return hit is null ? null : (hit.Value.FrameId, hit.Value.TabIndex);
+    }
+
+    private (string FrameId, int TabIndex, bool OnTabStrip, bool HasTabs)? ResolveFrameHitDetailed(Point pt)
+        => ResolveFrameHitDetailed(_snapshot, Width, Height, DeviceDpi, pt);
+
     private (string FrameId, int TabIndex)? ResolveFrameHit(Point pt)
         => ResolveFrameHit(_snapshot, Width, Height, DeviceDpi, pt);
+
+    internal object? DropTargetAt(Point pt, bool forceFloat)
+    {
+        if (Width <= 0 || Height <= 0) return null;
+        double nx = Math.Clamp(pt.X / (double)Width, 0.0, 1.0);
+        double ny = Math.Clamp(pt.Y / (double)Height, 0.0, 1.0);
+        if (forceFloat)
+        {
+            return new { kind = "point", nx, ny };
+        }
+        var hit = ResolveFrameHitDetailed(pt);
+        if (hit is not null)
+        {
+            if (hit.Value.OnTabStrip)
+            {
+                return new
+                {
+                    kind = "tab",
+                    layer = "tile",
+                    frameId = hit.Value.FrameId,
+                    tabIndex = hit.Value.TabIndex,
+                    nx,
+                    ny,
+                };
+            }
+            return new
+            {
+                kind = "tab",
+                layer = "tile",
+                frameId = hit.Value.FrameId,
+                nx,
+                ny,
+            };
+        }
+        return new { kind = "point", nx, ny };
+    }
 
     protected override void OnMouseDown(MouseEventArgs e)
     {
         base.OnMouseDown(e);
         if (e.Button != MouseButtons.Left) return;
-        var hit = ResolveFrameHit(e.Location);
+        var hit = ResolveFrameHitDetailed(e.Location);
         if (hit is null) return;
-        string json = JsonSerializer.Serialize(new
+        string screenId = _snapshot?.Screen ?? string.Empty;
+        string clickJson = JsonSerializer.Serialize(new
         {
             kind = "tab",
-            screen = _snapshot?.Screen ?? string.Empty,
+            screen = screenId,
             layer = "tile",
             frameId = hit.Value.FrameId,
             tabIndex = hit.Value.TabIndex,
         });
-        HudClicked?.Invoke(json);
+        if (!hit.Value.HasTabs)
+        {
+            HudClicked?.Invoke(clickJson);
+            return;
+        }
+        string tabLabel = "Window";
+        if (_snapshot?.Frames is { } frames)
+        {
+            var matched = frames.FirstOrDefault(f => f.Id == hit.Value.FrameId);
+            if (matched is not null)
+            {
+                if (matched.Tabs is { Count: > 0 } mt && hit.Value.TabIndex >= 0 && hit.Value.TabIndex < mt.Count)
+                    tabLabel = mt[hit.Value.TabIndex] ?? matched.Id;
+                else if (!string.IsNullOrWhiteSpace(matched.Title))
+                    tabLabel = matched.Title;
+                else
+                    tabLabel = matched.Id;
+            }
+        }
+        _pendingDragStart = Cursor.Position;
+        _pendingDragSource = new TabDragSource(
+            screenId,
+            "tile",
+            hit.Value.FrameId,
+            null,
+            hit.Value.TabIndex,
+            tabLabel,
+            _snapshot?.IsNotionMode ?? false);
+        _pendingClickJson = clickJson;
+        _isDragging = false;
+        Capture = true;
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        if (_pendingDragSource is not null)
+        {
+            var cur = Cursor.Position;
+            if (!_isDragging)
+            {
+                double dx = cur.X - _pendingDragStart.X;
+                double dy = cur.Y - _pendingDragStart.Y;
+                if (Math.Sqrt(dx * dx + dy * dy) >= 5.0)
+                {
+                    _isDragging = true;
+                    Cursor = Cursors.SizeAll;
+                }
+            }
+            if (_isDragging)
+            {
+                bool forceFloat = (ModifierKeys & (Keys.Shift | Keys.Alt)) != 0;
+                TabDragCoordinator.UpdateDragGhost(_pendingDragSource, cur, forceFloat, DeviceDpi);
+            }
+        }
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        base.OnMouseUp(e);
+        if (e.Button != MouseButtons.Left || _pendingDragSource is null) return;
+        var src = _pendingDragSource;
+        var clickJson = _pendingClickJson;
+        bool wasDragging = _isDragging;
+        _pendingDragSource = null;
+        _pendingClickJson = null;
+        _isDragging = false;
+        Capture = false;
+        Cursor = Cursors.Default;
+        if (wasDragging) TabDragCoordinator.HideDragGhost();
+
+        if (wasDragging)
+        {
+            bool forceFloat = (ModifierKeys & (Keys.Shift | Keys.Alt)) != 0;
+            string? moveJson = TabDragCoordinator.BuildMoveJson(src, Cursor.Position, forceFloat);
+            if (moveJson is not null) HudClicked?.Invoke(moveJson);
+        }
+        else if (clickJson is not null)
+        {
+            HudClicked?.Invoke(clickJson);
+        }
     }
 
     protected override void WndProc(ref Message m)
@@ -600,6 +740,7 @@ public sealed class DesktopBgForm : Form
     {
         if (disposing)
         {
+            TabDragCoordinator.Unregister(this);
             _backBuffer?.Dispose();
             _backBuffer = null;
             _bufferWidth = 0;
@@ -608,5 +749,199 @@ public sealed class DesktopBgForm : Form
             _tabBoldFont?.Dispose();
         }
         base.Dispose(disposing);
+    }
+}
+
+internal sealed record TabDragSource(
+    string ScreenId,
+    string Layer,
+    string? FrameId,
+    long? WindowHash,
+    int? TabIndex,
+    string Label,
+    bool IsNotion);
+
+internal sealed class DragGhostForm : Form
+{
+    private static readonly SolidBrush NotionBg = new(Color.FromArgb(0x3F, 0x3F, 0x6B));
+    private static readonly SolidBrush NotionHi = new(Color.FromArgb(0x7F, 0x7F, 0xB3));
+    private static readonly SolidBrush NotionLo = new(Color.FromArgb(0x1E, 0x1E, 0x36));
+    private static readonly SolidBrush HlwmBg = new(Color.FromArgb(0x34, 0x5E, 0x0A));
+    private static readonly SolidBrush HlwmHi = new(Color.FromArgb(0x5D, 0x9E, 0x1C));
+    private static readonly SolidBrush HlwmLo = new(Color.FromArgb(0x1A, 0x32, 0x05));
+    private const TextFormatFlags GhostTextFlags =
+        TextFormatFlags.NoPrefix
+        | TextFormatFlags.SingleLine
+        | TextFormatFlags.EndEllipsis
+        | TextFormatFlags.HorizontalCenter
+        | TextFormatFlags.VerticalCenter;
+
+    private string _text = string.Empty;
+    private bool _isNotion;
+    private Font _font;
+    private float _fontPx;
+
+    public DragGhostForm()
+    {
+        FormBorderStyle = FormBorderStyle.None;
+        StartPosition = FormStartPosition.Manual;
+        ShowInTaskbar = false;
+        TopMost = true;
+        Opacity = 0.80;
+        _fontPx = 11.0f;
+        _font = CreateFont(_fontPx);
+        SetStyle(
+            ControlStyles.AllPaintingInWmPaint
+            | ControlStyles.UserPaint
+            | ControlStyles.Opaque
+            | ControlStyles.OptimizedDoubleBuffer,
+            true);
+    }
+
+    protected override bool ShowWithoutActivation => true;
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var cp = base.CreateParams;
+            cp.ExStyle |= (int)WINDOW_EX_STYLE.WS_EX_NOACTIVATE
+                        | (int)WINDOW_EX_STYLE.WS_EX_TOOLWINDOW
+                        | (int)WINDOW_EX_STYLE.WS_EX_TOPMOST
+                        | (int)WINDOW_EX_STYLE.WS_EX_TRANSPARENT;
+            return cp;
+        }
+    }
+
+    private static Font CreateFont(float px)
+    {
+        try { return new Font("Cascadia Mono", px, FontStyle.Bold, GraphicsUnit.Pixel); }
+        catch { return new Font("Consolas", px, FontStyle.Bold, GraphicsUnit.Pixel); }
+    }
+
+    public void UpdateGhost(string text, bool isNotion, Point screenPt, int dpi)
+    {
+        float scale = Math.Max(1.0f, dpi / 96.0f);
+        float targetPx = Math.Clamp(11.0f * scale, 9.0f, 32.0f);
+        if (Math.Abs(targetPx - _fontPx) > 0.25f)
+        {
+            _font.Dispose();
+            _fontPx = targetPx;
+            _font = CreateFont(_fontPx);
+        }
+        int textW = TextRenderer.MeasureText(text, _font, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding).Width;
+        int w = Math.Clamp(textW + (int)Math.Round(20.0f * scale), (int)Math.Round(72.0f * scale), (int)Math.Round(220.0f * scale));
+        int h = Math.Max(18, (int)Math.Round(20.0f * scale));
+        int x = screenPt.X + (int)Math.Round(12.0f * scale);
+        int y = screenPt.Y + (int)Math.Round(16.0f * scale);
+        bool dirty = _text != text || _isNotion != isNotion || Width != w || Height != h;
+        _text = text;
+        _isNotion = isNotion;
+        SetBounds(x, y, w, h);
+        if (!Visible) Show();
+        if (dirty) Invalidate();
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        int t = Math.Max(1, (int)Math.Round(Math.Max(1.0f, DeviceDpi / 96.0f)));
+        var bg = _isNotion ? NotionBg : HlwmBg;
+        var hi = _isNotion ? NotionHi : HlwmHi;
+        var lo = _isNotion ? NotionLo : HlwmLo;
+        g.FillRectangle(bg, 0, 0, Width, Height);
+        g.FillRectangle(hi, 0, 0, Width, t);
+        g.FillRectangle(hi, 0, 0, t, Height);
+        g.FillRectangle(lo, 0, Height - t, Width, t);
+        g.FillRectangle(lo, Width - t, 0, t, Height);
+        int pad = Math.Max(4, t * 4);
+        var rect = new Rectangle(pad, 0, Math.Max(8, Width - pad * 2), Height);
+        TextRenderer.DrawText(g, _text, _font, rect, Color.White, GhostTextFlags);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _font.Dispose();
+        base.Dispose(disposing);
+    }
+}
+
+internal static class TabDragCoordinator
+{
+    private static readonly List<TopBarForm> TopBarForms = [];
+    private static readonly List<DesktopBgForm> BgForms = [];
+    private static DragGhostForm? _ghostForm;
+
+    public static void Register(TopBarForm form)
+    {
+        if (!TopBarForms.Contains(form)) TopBarForms.Add(form);
+    }
+
+    public static void Unregister(TopBarForm form) => TopBarForms.Remove(form);
+
+    public static void Register(DesktopBgForm form)
+    {
+        if (!BgForms.Contains(form)) BgForms.Add(form);
+    }
+
+    public static void Unregister(DesktopBgForm form) => BgForms.Remove(form);
+
+    public static void UpdateDragGhost(TabDragSource src, Point screenPt, bool forceFloat, int dpi)
+    {
+        string baseLabel = string.IsNullOrWhiteSpace(src.Label) ? "Window" : src.Label.Trim();
+        string text = forceFloat ? $"⧉ {baseLabel}" : baseLabel;
+        if (_ghostForm is null || _ghostForm.IsDisposed)
+        {
+            _ghostForm = new DragGhostForm();
+        }
+        _ghostForm.UpdateGhost(text, src.IsNotion, screenPt, dpi);
+    }
+
+    public static void HideDragGhost()
+    {
+        if (_ghostForm is not null && !_ghostForm.IsDisposed && _ghostForm.Visible)
+        {
+            _ghostForm.Hide();
+        }
+    }
+
+    public static string? BuildMoveJson(TabDragSource src, Point screenPt, bool forceFloat)
+    {
+        object? dst = ResolveDrop(screenPt, forceFloat);
+        if (dst is null) return null;
+        var srcObj = new Dictionary<string, object?> { ["layer"] = src.Layer };
+        if (src.FrameId is not null) srcObj["frameId"] = src.FrameId;
+        if (src.WindowHash is not null) srcObj["windowHash"] = src.WindowHash.Value;
+        if (src.TabIndex is not null) srcObj["tabIndex"] = src.TabIndex.Value;
+
+        var payload = new Dictionary<string, object?>
+        {
+            ["kind"] = "tabMove",
+            ["screen"] = src.ScreenId,
+            ["src"] = srcObj,
+            ["dst"] = dst,
+        };
+        if (forceFloat) payload["forceFloat"] = true;
+        return JsonSerializer.Serialize(payload);
+    }
+
+    private static object? ResolveDrop(Point screenPt, bool forceFloat)
+    {
+        if (!forceFloat)
+        {
+            foreach (var bar in TopBarForms)
+            {
+                if (bar.IsDisposed || !bar.Visible || !bar.Bounds.Contains(screenPt)) continue;
+                var dst = bar.DropTargetAt(bar.PointToClient(screenPt));
+                if (dst is not null) return dst;
+            }
+        }
+        foreach (var bg in BgForms)
+        {
+            if (bg.IsDisposed || !bg.Visible || !bg.Bounds.Contains(screenPt)) continue;
+            var dst = bg.DropTargetAt(bg.PointToClient(screenPt), forceFloat);
+            if (dst is not null) return dst;
+        }
+        return null;
     }
 }

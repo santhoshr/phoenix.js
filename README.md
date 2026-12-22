@@ -554,6 +554,41 @@ desktop_bg toggle   # Toggle on/off
 
 Default: `on` on Linux, `off` on Windows and macOS (`hlwm_user_prefs_v1.desktopBg`).
 
+### Clickable HUD & Mouse Gestures
+
+Available when `desktop_bg on` is enabled (macOS, Windows, Linux).
+
+**Click gestures**
+
+| Gesture | Target | Action |
+|---|---|---|
+| Left-click | Workspace pill (`1`, `2`, ...) | Switch to workspace |
+| Left-click | `SP:<N>` badge | Toggle Scratchpad |
+| Left-click | `VM:<N>` / `VM` | Open Virtual Monitor menu (`META + F8`) |
+| Left-click | `⧉<N>` badge | Cycle visible floating windows |
+| Left-click | `?` / `:` / `R` / `G` / `WS` / `MON` / `KB` / `$` | Open Help, Command, Rules, Go To Window, Workspace Menu, Monitor Layout, App/Window Shortcuts, or Shell panel |
+| Left-click | Frame tab / floating tab / empty frame | Focus tab or arm empty frame |
+| Right-click | Overlapping stacked header tabs | Cycle through stacked rows |
+
+**Drag-and-drop gestures** (`>= 5px` drag threshold)
+
+Drag sources:
+- `fnwm`: any tiled frame 20px tab strip, any floating/header tab bar, or the active window title in the bar.
+- `hlwm`: the active window title in the top bar (primary tiled drag source), or any floating/header tab bar.
+
+| Gesture | Source -> Drop Target | Behavior (`fnwm` / `hlwm`) |
+|---|---|---|
+| Reorder tabs | Tab -> another slot in same frame strip | Reorders `frame.tabs[]` (`fnwm`: tab order; `hlwm`: pane/tab order) |
+| Frame -> frame / tiled client | Tab or title -> any tiled frame or tiled client window | Moves window into target tiled frame (`fnwm`: adds tab at hovered slot; `hlwm`: tiles/stacks per target frame layout) |
+| Tile -> existing float | Tab or title -> existing floating tab bar or floating client window body (with or without `Shift`) | `fnwm`: attaches into that `WFloatFrame` (single floating group, tabs side-by-side); `hlwm`: floats window alongside it |
+| Tile -> new float (centered) | Tab or title -> `⧉<N>` badge | `fnwm`: creates new `WFloatFrame`; `hlwm`: moves to `STATE.floating` |
+| Tile -> float at point | `Shift` or `Alt` (`Option` on macOS) + drop on tiled area / empty space | Floats window centered at drop point (`WFloatFrame` in `fnwm`, `STATE.floating` in `hlwm`) |
+| Reposition float | Single-tab float -> `Shift`/`Alt` (`Option`) + drop at point | Moves floating frame/window to drop point |
+| Float -> tile | Floating tab -> any tiled frame or tiled client window | Detaches from float (removing empty `WFloatFrame`) and tiles into target frame |
+| Tab -> workspace | Tab or title -> workspace pill (`1`, `2`, ...) | Moves window to target workspace without switching away |
+| Tab -> Scratchpad | Tab or title -> `SP:<N>` badge | Moves window into Scratchpad |
+| Cancel drag | Drop back on same tab/slot | No-op |
+
 ### Linux (`phoenix-river` on River 0.4+ / 0.5+)
 
 Rendered in-process via `zwlr_layer_shell_v1` (`Layer::Background` + `Layer::Top`), with an in-memory snapshot mirror at `$XDG_RUNTIME_DIR/phoenix-river-hud.json` for external tools such as [scripts/hlwm-bg.mjs](scripts/hlwm-bg.mjs).
