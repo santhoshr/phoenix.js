@@ -112,7 +112,19 @@ let promptSubModal: Modal | null = null;
 let promptPriorWin: Window | null = null;
 let lastPanelOpenedAt = 0;
 
+function preserveArmedEmptyFrameOnModalClose(): boolean {
+  if (!STATE.armedEmptyFrame) return false;
+  // Closing a focusable input/help modal causes the OS to auto-focus the prior
+  // client window (originWinHash). Refresh the armed timestamp and guard
+  // windowDidFocus/appDidActivate so that OS focus-return does not clear
+  // armedEmptyFrame or pull activeFrameId back to the previous split.
+  STATE.armedEmptyFrame.timestamp = nowMs();
+  setEventGuard(350);
+  return true;
+}
+
 function restoreFocusToWindow(win: Window | null | undefined): void {
+  if (preserveArmedEmptyFrameOnModalClose()) return;
   const target = win || getActiveContextWindow();
   if (!target) return;
   try {
@@ -147,6 +159,7 @@ export function closeActiveInputPrompt(restoreFocus = false): void {
   const prior = promptPriorWin;
   promptPriorWin = null;
   if (STATE.promptModal) {
+    preserveArmedEmptyFrameOnModalClose();
     try {
       STATE.promptModal.origin = OFFSCREEN_ORIGIN;
       STATE.promptModal.close();
@@ -239,6 +252,7 @@ export function openInputPrompt(
     closePromptSubModal();
     const prior = promptPriorWin || savedPriorWin;
     promptPriorWin = null;
+    preserveArmedEmptyFrameOnModalClose();
     try {
       m.origin = OFFSCREEN_ORIGIN;
       m.close();
@@ -4344,6 +4358,7 @@ function openHelpSearchInput(asCommandMode = false, asRulesMode = false): void {
 }
 
 export function closeHelpOverlay(restoreFocus = true): void {
+  const hadArmedEmpty = preserveArmedEmptyFrameOnModalClose();
   clearHelpKeys();
   closeHelpSearchInputOnly();
   STATE.helpOpen = false;
@@ -4362,7 +4377,7 @@ export function closeHelpOverlay(restoreFocus = true): void {
   const returnFs = STATE.helpReturnFs;
   STATE.helpReturnFs = null;
 
-  if (!restoreFocus) return;
+  if (!restoreFocus || hadArmedEmpty) return;
 
   if (returnFs) {
     const targetScr =

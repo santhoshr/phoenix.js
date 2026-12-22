@@ -2458,7 +2458,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
       sessionHeaderQueued = true;
       const mode = STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm";
       chunk = `
-===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-22 14:14"} =====
+===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-22 15:02"} =====
 ` + chunk;
     }
     const script = [
@@ -16987,7 +16987,14 @@ tell application "System Events" to tell appearance preferences to get dark mode
   var promptSubModal = null;
   var promptPriorWin = null;
   var lastPanelOpenedAt = 0;
+  function preserveArmedEmptyFrameOnModalClose() {
+    if (!STATE.armedEmptyFrame) return false;
+    STATE.armedEmptyFrame.timestamp = nowMs();
+    setEventGuard(350);
+    return true;
+  }
   function restoreFocusToWindow(win) {
+    if (preserveArmedEmptyFrameOnModalClose()) return;
     const target = win || getActiveContextWindow();
     if (!target) return;
     try {
@@ -17022,6 +17029,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
     const prior = promptPriorWin;
     promptPriorWin = null;
     if (STATE.promptModal) {
+      preserveArmedEmptyFrameOnModalClose();
       try {
         STATE.promptModal.origin = OFFSCREEN_ORIGIN;
         STATE.promptModal.close();
@@ -17104,6 +17112,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
       closePromptSubModal();
       const prior = promptPriorWin || savedPriorWin;
       promptPriorWin = null;
+      preserveArmedEmptyFrameOnModalClose();
       try {
         m.origin = OFFSCREEN_ORIGIN;
         m.close();
@@ -20527,6 +20536,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
     m.focus();
   }
   function closeHelpOverlay(restoreFocus = true) {
+    const hadArmedEmpty = preserveArmedEmptyFrameOnModalClose();
     clearHelpKeys();
     closeHelpSearchInputOnly();
     STATE.helpOpen = false;
@@ -20544,7 +20554,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
     }
     const returnFs = STATE.helpReturnFs;
     STATE.helpReturnFs = null;
-    if (!restoreFocus) return;
+    if (!restoreFocus || hadArmedEmpty) return;
     if (returnFs) {
       const targetScr = Screen.all().find((s) => s.identifier() === returnFs.screenId) || currentScreen();
       if (targetScr) {
@@ -23433,7 +23443,7 @@ ${pct}${padLine}`;
     const tSyncMs = Date.now() - tSync0;
     const tPostSyncScheduled = Date.now();
     STATE.startupDebugLog = [
-      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-22 14:14"}`,
+      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-22 15:02"}`,
       `scriptLoad=${tScriptMs}ms (registerEvents=${tEvMs}ms, registerKeys=${tKeyMs}ms)`,
       `firstTimerDelay=${tFirstTimerDelayMs}ms (expected ~50ms) | syncExistingWindows=${tSyncMs}ms`,
       syncReport
