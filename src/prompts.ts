@@ -1886,7 +1886,7 @@ export const HELP_KEYBINDING_LINES: string[] = [
   'META+Space             : Toggle Scratchpad (supports its own splits, tabs & resize)',
   'ALTMETA+Space          : Move focused window into / out of Scratchpad',
   'ALTMETA+D              : Detach (float) window or reattach floating window to active split',
-  'META+R / ALTMETA+R     : Toggle Resize mode (Arrows/HJKL, = reset, Esc exit) / Raise focused window',
+  'META+R / ALTMETA+R     : Toggle Resize mode (Arrows/HJKL, c center, = reset, Esc exit) / Raise focused window',
   'META+H / META+V        : Maximize/restore current frame full width / full height',
   'META+1..0              : Switch to Workspace 1..10 (repeat alternates to previous workspace)',
   'META+` / ALTMETA+`     : Cycle next / previous non-empty workspace & full-screen apps',
@@ -2251,6 +2251,7 @@ function buildRulesTabCompletionCandidates(rawText: string, curInfo?: CurrentWin
         hasMatcher = true;
       }
       usedKeys.add(k);
+      if (k.includes('-')) usedKeys.add(k.replace(/-/g, '_'));
     }
 
     // Complete value after '='
@@ -2314,7 +2315,30 @@ function buildRulesTabCompletionCandidates(rawText: string, curInfo?: CurrentWin
         }
         return candidates;
       }
-      if (k === 'keys_panel_enable' || k === 'keyspanelenable' || k === 'panel_enable') {
+      if (
+        k === 'keys_inactive' ||
+        k === 'keys-inactive' ||
+        k === 'keysinactive' ||
+        k === 'passthrough'
+      ) {
+        const commaIdx = vPart.lastIndexOf(',');
+        const listPrefix = commaIdx >= 0 ? partial.slice(0, eqIdx + 1 + commaIdx + 1) : partial.slice(0, eqIdx + 1);
+        const itemPart = commaIdx >= 0 ? vPart.slice(commaIdx + 1) : vPart;
+        const kiOpts = commaIdx >= 0 ? ['nav', 'split', 'move', 'resize'] : ['on', 'off', 'nav', 'split', 'move', 'resize'];
+        for (const o of kiOpts) {
+          if (o.startsWith(itemPart)) push(`${prefixStr}${listPrefix}${o}`);
+        }
+        return candidates;
+      }
+      if (
+        k === 'keys_panel_enable' ||
+        k === 'keys-panel-enable' ||
+        k === 'keyspanelenable' ||
+        k === 'panel_enable' ||
+        k === 'panel-enable' ||
+        k === 'keys_enable' ||
+        k === 'keys-enable'
+      ) {
         const commaIdx = vPart.lastIndexOf(',');
         const listPrefix = commaIdx >= 0 ? partial.slice(0, eqIdx + 1 + commaIdx + 1) : partial.slice(0, eqIdx + 1);
         const itemPart = commaIdx >= 0 ? vPart.slice(commaIdx + 1) : vPart;
@@ -2331,6 +2355,10 @@ function buildRulesTabCompletionCandidates(rawText: string, curInfo?: CurrentWin
           'ws',
           'keybind',
           'shell',
+          'nav',
+          'split',
+          'move',
+          'resize',
         ];
         for (const o of panelOpts) {
           if (o.startsWith(itemPart)) push(`${prefixStr}${listPrefix}${o}`);
@@ -2469,6 +2497,14 @@ function buildRulesTabCompletionCandidates(rawText: string, curInfo?: CurrentWin
       { key: 'keys_panel_enable', text: 'keys_panel_enable=' },
       { key: 'floatplacement', text: 'floatplacement=center ' },
     ];
+    if (partialLow.startsWith('keys-')) {
+      attrSuggestions.push(
+        { key: 'keys_inactive', text: 'keys-inactive=on ' },
+        { key: 'keys_inactive', text: 'keys-inactive=off ' },
+        { key: 'keys_panel_enable', text: 'keys-panel-enable=all ' },
+        { key: 'keys_panel_enable', text: 'keys-panel-enable=' }
+      );
+    }
     for (const a of attrSuggestions) {
       if (usedKeys.has(a.key)) continue;
       if (a.text.toLowerCase().startsWith(partialLow)) {

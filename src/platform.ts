@@ -335,7 +335,34 @@ export function setSystemTheme(
     return;
   }
   if (isWindows()) {
-    if (onDone) onDone({ ok: false, message: 'Theme toggle not supported on Windows' });
+    const ps = [
+      `$t = '${mode}'`,
+      `$p = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize'`,
+      `if (!(Test-Path $p)) { New-Item -Path $p -Force | Out-Null }`,
+      `if ($t -eq 'toggle') { $cur = (Get-ItemProperty -Path $p -Name AppsUseLightTheme -ErrorAction SilentlyContinue).AppsUseLightTheme; if ($cur -eq 0) { $t = 'light' } else { $t = 'dark' } }`,
+      `$v = if ($t -eq 'dark') { 0 } else { 1 }`,
+      `Set-ItemProperty -Path $p -Name AppsUseLightTheme -Value $v -Type DWord`,
+      `Set-ItemProperty -Path $p -Name SystemUsesLightTheme -Value $v -Type DWord`,
+      `Add-Type -Namespace Win32 -Name ThemeBroadcast -MemberDefinition '[DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);' -ErrorAction SilentlyContinue`,
+      `$res = [UIntPtr]::Zero`,
+      `[Win32.ThemeBroadcast]::SendMessageTimeout([IntPtr]0xffff, 0x001A, [UIntPtr]::Zero, 'ImmersiveColorSet', 0x0002, 1000, [ref]$res) | Out-Null`,
+      `Write-Output $t`,
+    ].join('; ');
+    Task.run(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', ps],
+      (task) => {
+        if (!onDone) return;
+        if (task.status === 0) {
+          const out = String(task.output || '').trim().toLowerCase();
+          const applied: 'dark' | 'light' = out === 'light' ? 'light' : 'dark';
+          onDone({ ok: true, mode: applied, message: `Theme: ${applied}` });
+        } else {
+          const err = String(task.error || task.output || 'failed').trim();
+          onDone({ ok: false, message: `Theme error: ${err}` });
+        }
+      }
+    );
     return;
   }
   const osa =

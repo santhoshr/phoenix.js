@@ -16,7 +16,7 @@ Manual tiling, tabbed, scratchpad, and Virtual Monitor window manager modeled af
 8. [Interactive Panels & Commands](#8-interactive-panels--commands)
 9. [Window & Workspace Rules](#9-window--workspace-rules)
 10. [Persistence & Snapshots](#10-persistence--snapshots)
-11. [Customization & Remapping](#11-customization--remapping)
+11. [Customization & Keys Configuration](#11-customization--keys-configuration)
 12. [Live Desktop Background & Status Bar (`desktop_bg`)](#12-live-desktop-background--status-bar-desktop_bg)
 13. [Platform Notes & Troubleshooting](#13-platform-notes--troubleshooting)
 
@@ -340,8 +340,8 @@ Open the **Rules & App Info Panel** with `CTRL + META + /`. Displays focused win
 | `switchtag=on\|off` | Switch to `tag=<ws>` when opened |
 | `manage=on\|off` | `off` ignores window completely |
 | `once=on\|off` | Delete rule after first match |
-| `keys_inactive=on\|off\|<keys>` | Disable all (`on`) or comma-separated keys while window is focused |
-| `keys_panel_enable=all\|off\|<list>` | Keep specified panels (`help,command,rules`) or key specs active during `keys_inactive` |
+| `keys_inactive=on\|off\|<keys>` (`keys-inactive=`) | Disable all (`on`) or comma-separated keys while window is focused (see [Section 11](#per-app-key-disabling--exemptions-keys_inactive--keys_panel_enable)) |
+| `keys_panel_enable=all\|off\|<list>` (`keys-panel-enable=`) | Keep specified panels (`help,command,rules,...`) or key specs active during `keys_inactive` |
 
 Geometry attributes (`size*`, `pos*`) are reactive and take effect whenever a window enters float, pin, `FLOAT-WS`, `FLOAT-SP`, or pseudotile.
 
@@ -392,38 +392,148 @@ Stored separately per mode (`hlwm_saved_*` vs `fakenotion_saved_*`); never auto-
 
 ---
 
-## 11. Customization & Remapping
+## 11. Customization & Keys Configuration
+
+All runtime key configuration (`meta`, `kb`/`ukb`, window shortcuts, `keys_inactive` rules) auto-saves to `hlwm_user_prefs_v1` and takes effect immediately without restarting. Press `META + /` to inspect active bindings and override indices (`#`).
+
+### Key Spec Syntax
+
+Used by `kb`, `ukb`, `keys_inactive`, `keys_panel_enable`, App/Window shortcuts, and VM keybinds.
+
+- **Format**: `[mod-][mod-]<key>` (case-insensitive; `-` or `+` separators; optional `<...>` angle brackets). Modifier-less keys are valid (`f13`, `home`, `-`).
+- **Canonical form**: modifiers ordered `c-a-s-m-<key>` (e.g. `c-a-space`, `a-s-j`, `m-1`).
+
+| Modifier Token | Meaning |
+| :--- | :--- |
+| `c`, `ctrl`, `control` | Control |
+| `a`, `alt`, `opt`, `option` | Alt (`Option` on macOS) |
+| `s`, `shift` | Shift |
+| `m`, `cmd`, `command`, `super` | Cmd (macOS), Win (Windows), Super (Linux) |
+| `meta`, `mod` | Current `META` modifier set (tracks `meta` remaps dynamically) |
+| `altmeta`, `altmod` | Current `ALTMETA` modifier set (tracks `meta` remaps dynamically) |
+
+| Key Alias | Canonical Key |
+| :--- | :--- |
+| `cr`, `enter`, `ret`, `return` | `return` |
+| `esc`, `escape` | `escape` |
+| `bs`, `backspace` | `delete` |
+| `del` | `forwardDelete` |
+| `spc`, `space` | `space` |
+| `tab`, `left`, `right`, `up`, `down`, `home`, `end` | (same) |
+| `pageup`, `pgup` / `pagedown`, `pgdn` | `pageUp` / `pageDown` |
+| `help`, `insert` | `help` |
+| `grave`, `backtick` | `` ` `` |
+| `minus`, `dash`, trailing `--` (e.g. `c--`) | `-` |
+| `equal`, `plus` | `=` |
+| `comma`, `period`/`dot`, `slash`, `backslash` | `,`, `.`, `/`, `\` |
+| `f1`..`f19` | Function keys |
+| `keypad0`..`keypad9`, `keypadenter`, `keypadclear`, `keypadequals`, `keypaddivide`, `keypadmultiply`, `keypadminus`, `keypadplus`, `keypaddecimal` | Keypad keys |
+| Any single character (`a`, `1`, `[`, `§`, ...) | Literal key |
 
 ### Remapping `META` / `ALTMETA` (`meta`)
 
-Modifiers: `c` (Ctrl), `a` (Alt/Option), `s` (Shift), `m` (Cmd/Win/Super).
+Defaults: `META = Alt` (`['alt']`), `ALTMETA = Alt + Shift` (`['alt', 'shift']`). Run in `ALTMETA + /`:
+
+| Command | Effect |
+| :--- | :--- |
+| `meta` | Show current `META` and `ALTMETA` |
+| `meta <mods>` | Set `META`; auto-derives `ALTMETA = META + Shift` |
+| `meta <meta_mods> <altmeta_mods>` | Set `META` and `ALTMETA` explicitly |
+| `meta altmeta <mods>` (`altmod`) | Change `ALTMETA` only |
+| `meta reset` | Restore defaults (`Alt` / `Alt + Shift`) |
 
 ```text
 meta c-a            # META = Ctrl+Alt, ALTMETA = Ctrl+Alt+Shift
-meta c-a-m          # META = Ctrl+Alt+Cmd, ALTMETA = +Shift
+meta c-a-m          # META = Ctrl+Alt+Cmd, ALTMETA = Ctrl+Alt+Cmd+Shift
 meta a c-s          # Explicit META = Alt, ALTMETA = Ctrl+Shift
 meta altmeta m-s    # Change ALTMETA only
 meta reset          # Restore Alt / Alt+Shift
 ```
 
+Overrides defined with symbolic `meta-` / `altmeta-` specs automatically follow `meta` changes.
+
 ### Custom Key Overrides (`kb` / `ukb`)
 
-Accepts action-first or herbstluftwm-style key-first ordering, including multi-word commands (quote arguments containing spaces):
+Aliases: `keybind` (`kb`), `unkeybind` (`ukb`). Run in `ALTMETA + /` (Tab-completes all action names and options):
+
+| Command | Effect |
+| :--- | :--- |
+| `kb <key> <action> [args...]` | Bind `<key>` to `<action>` (key-first; supports multi-word args) |
+| `kb <action> [arg] <key>` | Bind `<action>` to `<key>` (action-first shorthand; same as `kb add`) |
+| `kb rebind <old_key> <new_key>` | Move built-in binding from `<old_key>` to `<new_key>` |
+| `kb add <src_key> <new_key>` | Duplicate built-in binding from `<src_key>` onto `<new_key>` |
+| `ukb <key>` | Remove custom override on `<key>`, or disable built-in binding on `<key>` |
+| `ukb <#> [# ...]` | Remove override(s) by 1-based `#` shown in `META + /` |
+| `kb reset` (`kb clear`) | Remove all overrides and restore defaults |
 
 ```text
-kb zoom m-z                               # Bind action to key (action-first)
+kb zoom m-z                               # Action-first binding
 kb focus left a-left                      # Action with option
-kb a-3 spawn grim "$HOME/Pictures/$(date +%Y-%m-%d-%H%M%S).png"  # Key-first with command args
-kb rebind a-r a-x                         # Move existing shortcut
-kb add a-space c-space                    # Duplicate existing shortcut
-ukb a-r                                   # Disable shortcut or remove custom binding
-ukb 1 2                                   # Remove override(s) by #
+kb meta-z zen                             # Symbolic META modifier (follows `meta` remaps)
+kb a-3 spawn grim "$HOME/Pictures/$(date +%Y-%m-%d-%H%M%S).png"  # Key-first shell command
+kb rebind a-r a-x                         # Move built-in shortcut
+kb add a-space c-space                    # Duplicate built-in shortcut
+ukb a-r                                   # Disable built-in or remove custom binding
+ukb 1 2                                   # Remove overrides #1 and #2
 kb reset                                  # Clear all overrides
 ```
 
+Common bindable actions (full catalog via Tab completion in `ALTMETA + /` or `KEYBIND_ACTIONS` in `src/keybindings.ts`):
+`focus`, `shift`, `resize`, `split`, `explode`, `remove`, `close_or_remove`, `close_and_remove`, `close_or_kill`, `rotate`, `transpose`, `flip_ratio`, `swap_sides`, `mirror`, `set_layout`, `cycle_layout`, `layout_preset`, `root_ratio`, `fast_strip`, `gap`, `pad`, `zoom`, `fullscreen`, `float`, `workspace_float`, `pseudotile`, `shade`, `minimize`, `unminimize`, `unminimize_fifo`, `zen`, `expose`, `scratchpad`, `scratchpad_move`, `use_ws`, `move_ws`, `move_ws_follow`, `merge_tag`, `cycle_ws`, `cycle_monitor`, `dualhead`, `floatmon`, `vm_preset`, `shift_to_monitor`, `spawn`, `terminal`, `shell`, `rule`, `unrule`, `exec_on_tag`, `repeat_last`, `repeat_nav`, `pause`, `passthrough`, `wm_mode`, `reload`, `quit`.
+
+### Per-App Key Disabling & Exemptions (`keys_inactive` / `keys_panel_enable`)
+
+Disable WM hotkeys automatically while matching windows are focused via `rule` (`ALTMETA + /` or `CTRL + META + /`):
+
+- **`keys_inactive`** (aliases: `keys-inactive`, `keysinactive`, `passthrough`):
+  - `on` (or bare `keys_inactive`): disable all managed hotkeys while focused.
+  - `off`: re-enable hotkeys (overrides an earlier matching rule).
+  - `<item1>,<item2>,...`: disable only listed key groups and/or key specs (e.g. `nav,split`, `a-h,a-j`, `meta-space`).
+- **`keys_panel_enable`** (aliases: `keys-panel-enable`, `keyspanelenable`, `panel_enable`, `panel-enable`, `keys_enable`, `keys-enable`):
+  - `all` (or bare `keys_panel_enable`): keep all interactive panels active during `keys_inactive`.
+  - `off`: no exemptions.
+  - `<item1>,<item2>,...`: comma-separated panel names, key groups, and/or key specs (`meta-h`, `a-l`).
+  - Panel names: `help`, `command` (`cmd`, `command_panel`), `rules` (`rule`, `rules_panel`), `goto`, `pull`, `send` (`send_ws`), `vm` (`vm_menu`), `ws` (`ws_menu`), `keybind` (`kb`, `window_keybind`), `shell`.
+  - Key groups (accepted in both `keys_inactive` and `keys_panel_enable`; track `meta` remaps and `kb` overrides):
+    - `nav` (`focus`): directional focus (`META + H/J/K/L`, `META + Arrows`)
+    - `split`: frame splits (`META + U/O` in `hlwm`; `META/ALTMETA + I` in `fnwm`)
+    - `move` (`shift`): directional shift (`ALTMETA + H/J/K/L`, `ALTMETA + Arrows`)
+    - `resize`: directional resize (`CTRL + META + H/J/K/L`, `CTRL + META + Arrows`) and Resize Mode (`ALTMETA + R` / `META + R`)
+
+```text
+rule class="VirtualBox" keys-inactive=on
+rule class="VirtualBox" keys-inactive=on keys-panel-enable=all,nav,split,move,resize
+rule class="Code" keys-inactive=a-h,a-j,a-k,a-l
+rule class="Remote Desktop" keys-inactive=on keys-panel-enable=help,command,nav,resize
+```
+
+For temporary global overrides without a rule: `ALTMETA + F12` (`passthrough`) passes all managed hotkeys through; `META + F12` (`pause`) pauses layout management.
+
 ### App / Window Goto Shortcuts (`CTRL + ALTMETA + K`)
 
-Bind a specific window (`c-s-1`) or app class (`class f12`) to a jump hotkey. Multiple matches cycle on repeated presses.
+Bind jump hotkeys to specific windows or app classes. Sharing one key across multiple entries cycles through matching windows on repeated presses.
+
+| Input in `CTRL + ALTMETA + K` | Effect |
+| :--- | :--- |
+| `<key>` (or `kb <key>`) | Bind `<key>` to focused window |
+| `class <key>` / `<key> class` | Bind `<key>` to focused window's app class |
+| `rm <#> [# ...]` | Remove shortcut(s) by 1-based `#` |
+| `rm <key> [app]` / `rm <app>` | Remove matching shortcut(s) |
+| `rm class [key\|app]` | Remove class shortcut(s) (`rm class` removes all class binds) |
+| `clear` | Remove all app/window shortcuts |
+
+`rm` aliases: `del`, `delete`, `unbind`, `ukb`, `unkeybind`.
+
+### Per-VM Keybinds (`META + F8`)
+
+Inside VM Menu (`META + F8`): `keybind [toggle|show|hide] [vm] <key>` binds a global hotkey (same key spec syntax) to a Virtual Monitor (default action: `toggle`). Saved with VM snapshots (`ALTMETA + F5`).
+
+### Source-Level Defaults
+
+To change compile-time defaults before building (`./build.sh`):
+
+- Default `META` / `ALTMETA`: `DEFAULT_META` and `DEFAULT_ALTMETA` in `src/config.ts`.
+- Built-in bindings and action catalog: `KEYBIND_ACTIONS` and mode registrations in `src/keybindings.ts`.
 
 ---
 

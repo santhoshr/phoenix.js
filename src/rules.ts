@@ -122,6 +122,22 @@ const INPUT_PANEL_ALIASES: Record<string, string> = {
   shell: 'shell',
 };
 
+const KEY_GROUP_ALIASES: Record<string, string> = {
+  nav: 'nav',
+  focus: 'nav',
+  split: 'split',
+  move: 'move',
+  shift: 'move',
+  resize: 'resize',
+};
+
+const KEY_GROUP_ACTIONS: Record<string, string[]> = {
+  nav: ['focus'],
+  split: ['split'],
+  move: ['shift'],
+  resize: ['resize', 'resize_mode'],
+};
+
 export const RULE_ACTION_CLI_NAMES: Record<RuleActionKey, string> = {
   tag: 'tag',
   floating: 'floating',
@@ -175,12 +191,16 @@ const ACTION_KEY_ALIASES: Record<string, RuleActionKey> = {
   manage: 'manage',
   once: 'once',
   keys_inactive: 'keysInactive',
+  'keys-inactive': 'keysInactive',
   keysinactive: 'keysInactive',
   passthrough: 'keysInactive',
   keys_panel_enable: 'keysPanelEnable',
+  'keys-panel-enable': 'keysPanelEnable',
   keyspanelenable: 'keysPanelEnable',
   panel_enable: 'keysPanelEnable',
+  'panel-enable': 'keysPanelEnable',
   keys_enable: 'keysPanelEnable',
+  'keys-enable': 'keysPanelEnable',
 };
 
 const MATCH_KEYWORD_MAP: Record<string, keyof WindowRuleMatch> = {
@@ -649,6 +669,11 @@ export function parseRuleArgs(rawArgs: string, curInfo?: CurrentWindowInfo): Par
               if (!mapped.includes(resolvedPanel)) mapped.push(resolvedPanel);
               continue;
             }
+            const resolvedGroup = KEY_GROUP_ALIASES[it];
+            if (resolvedGroup) {
+              if (!mapped.includes(resolvedGroup)) mapped.push(resolvedGroup);
+              continue;
+            }
             const parsedKey = parseVimKeySpec(it);
             if (parsedKey) {
               // Keep symbolic spec (e.g. meta-h) if user wrote meta/altmeta, else canonical spec (e.g. a-l)
@@ -661,7 +686,7 @@ export function parseRuleArgs(rawArgs: string, curInfo?: CurrentWindowInfo): Par
               match,
               actions,
               defaultedToCurrentClass: false,
-              error: `Invalid keys_panel_enable item "${it}" (use all, panel name, or key spec like meta-h, a-l)`,
+              error: `Invalid keys_panel_enable item "${it}" (use all, panel/group name like help/nav/split/move/resize, or key spec like meta-h)`,
             };
           }
           if (mapped.length === 0) {
@@ -705,6 +730,12 @@ export function parseRuleArgs(rawArgs: string, curInfo?: CurrentWindowInfo): Par
           const rawSpecs = vRaw.split(',').map((s) => s.trim()).filter(Boolean);
           const parsedSpecs: string[] = [];
           for (const rs of rawSpecs) {
+            const low = rs.toLowerCase();
+            const resolvedGroup = KEY_GROUP_ALIASES[low];
+            if (resolvedGroup) {
+              if (!parsedSpecs.includes(resolvedGroup)) parsedSpecs.push(resolvedGroup);
+              continue;
+            }
             const p = parseVimKeySpec(rs);
             if (!p) {
               return {
@@ -712,10 +743,11 @@ export function parseRuleArgs(rawArgs: string, curInfo?: CurrentWindowInfo): Par
                 match,
                 actions,
                 defaultedToCurrentClass: false,
-                error: `Invalid key spec "${rs}" in keys_inactive (use on, off, or comma-separated specs like a-h,a-j)`,
+                error: `Invalid key spec "${rs}" in keys_inactive (use on, off, groups nav/split/move/resize, or key specs like a-h,a-j)`,
               };
             }
-            parsedSpecs.push(p.spec);
+            const storedSpec = /^(?:meta|altmeta|mod|altmod)[-+]/i.test(rs) ? low : p.spec;
+            if (!parsedSpecs.includes(storedSpec)) parsedSpecs.push(storedSpec);
           }
           if (parsedSpecs.length === 0) {
             return {
@@ -723,7 +755,7 @@ export function parseRuleArgs(rawArgs: string, curInfo?: CurrentWindowInfo): Par
               match,
               actions,
               defaultedToCurrentClass: false,
-              error: 'keys_inactive requires on, off, or key specs (e.g. a-h,a-j)',
+              error: 'keys_inactive requires on, off, groups (nav/split/move/resize), or key specs (e.g. a-h,a-j)',
             };
           }
           actions.keysInactive = parsedSpecs;
@@ -2583,6 +2615,7 @@ export function setRulesAutoApply(mode?: string): RuleCommandResult {
 export interface ActiveKeysInactiveState {
   mode: 'none' | 'all' | 'specs';
   disabledSpecs: Set<string>;
+  disabledActions: Set<string>;
   exemptActions: Set<string>;
   exemptSpecs: Set<string>;
 }
@@ -2594,6 +2627,7 @@ export function getActiveKeysInactiveForFocusedWindow(): ActiveKeysInactiveState
   const empty: ActiveKeysInactiveState = {
     mode: 'none',
     disabledSpecs: new Set(),
+    disabledActions: new Set(),
     exemptActions: new Set(),
     exemptSpecs: new Set(),
   };
@@ -2626,6 +2660,7 @@ export function getActiveKeysInactiveForFocusedWindow(): ActiveKeysInactiveState
 
   let disableAll = false;
   const disabledSpecs = new Set<string>();
+  const disabledActions = new Set<string>();
   const exemptActions = new Set<string>();
   const exemptSpecs = new Set<string>();
 
@@ -2636,10 +2671,17 @@ export function getActiveKeysInactiveForFocusedWindow(): ActiveKeysInactiveState
     } else if (ki === false) {
       disableAll = false;
       disabledSpecs.clear();
+      disabledActions.clear();
     } else if (Array.isArray(ki)) {
       for (const s of ki) {
-        const parsed = parseVimKeySpec(s);
-        disabledSpecs.add(parsed ? parsed.spec : s.toLowerCase());
+        const low = s.toLowerCase();
+        const grp = KEY_GROUP_ALIASES[low];
+        if (grp && KEY_GROUP_ACTIONS[grp]) {
+          for (const act of KEY_GROUP_ACTIONS[grp]) disabledActions.add(act);
+        } else {
+          const parsed = parseVimKeySpec(s);
+          disabledSpecs.add(parsed ? parsed.spec : low);
+        }
       }
     }
 
@@ -2656,6 +2698,8 @@ export function getActiveKeysInactiveForFocusedWindow(): ActiveKeysInactiveState
           for (const p of ALL_INPUT_PANEL_ACTIONS) exemptActions.add(p);
         } else if (INPUT_PANEL_ALIASES[low]) {
           exemptActions.add(INPUT_PANEL_ALIASES[low]);
+        } else if (KEY_GROUP_ALIASES[low] && KEY_GROUP_ACTIONS[KEY_GROUP_ALIASES[low]]) {
+          for (const act of KEY_GROUP_ACTIONS[KEY_GROUP_ALIASES[low]]) exemptActions.add(act);
         } else {
           const parsed = parseVimKeySpec(item);
           if (parsed) exemptSpecs.add(parsed.spec);
@@ -2665,10 +2709,10 @@ export function getActiveKeysInactiveForFocusedWindow(): ActiveKeysInactiveState
   }
 
   if (disableAll) {
-    return { mode: 'all', disabledSpecs, exemptActions, exemptSpecs };
+    return { mode: 'all', disabledSpecs, disabledActions, exemptActions, exemptSpecs };
   }
-  if (disabledSpecs.size > 0) {
-    return { mode: 'specs', disabledSpecs, exemptActions, exemptSpecs };
+  if (disabledSpecs.size > 0 || disabledActions.size > 0) {
+    return { mode: 'specs', disabledSpecs, disabledActions, exemptActions, exemptSpecs };
   }
   return empty;
 }

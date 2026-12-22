@@ -32,6 +32,7 @@ import {
 import {
   hlwmAdjustGap,
   hlwmSetMonitorPadding,
+  centerFocusedWindow,
   hlwmApplyLayoutPreset,
   hlwmCloseAndRemove,
   hlwmCloseOrKill,
@@ -931,12 +932,30 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
   },
   {
     name: 'resize',
-    options: '<left|down|up|right>',
+    options: '<left|down|up|right|center>',
     defaultKeys: 'CTRL+META+H/J/K/L, Arrows',
-    desc: 'Resize active split, floating window, or pseudotile directionally',
+    desc: 'Resize active split, floating window, or pseudotile directionally (or center)',
     resolve: (arg) => {
+      const a = (arg || '').trim().toLowerCase();
+      if (a === 'center' || a === 'c') {
+        return () => {
+          if (!centerFocusedWindow()) {
+            notifyToast('Focus a floating/pseudotile window, Scratchpad, or VM to center', 1.4);
+          }
+        };
+      }
       const dir = resolveDirectionArg(arg);
       return dir ? () => hlwmResizeDirection(dir) : null;
+    },
+  },
+  {
+    name: 'center',
+    defaultKeys: 'Resize Mode: c',
+    desc: 'Center focused floating/pseudotile window, Scratchpad, or VM on screen',
+    resolve: () => () => {
+      if (!centerFocusedWindow()) {
+        notifyToast('Focus a floating/pseudotile window, Scratchpad, or VM to center', 1.4);
+      }
     },
   },
   {

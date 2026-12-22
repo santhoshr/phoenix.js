@@ -758,6 +758,55 @@ export function centerFocusedFloatingWindow(): boolean {
 }
 
 /**
+ * Centers the focused floating window, pseudotiled window, Scratchpad, or Virtual Monitor
+ * while preserving its current width & height.
+ */
+export function centerFocusedWindow(): boolean {
+  if (centerFocusedFloatingWindow()) return true;
+
+  const pt = getFocusedPseudotiledWindow();
+  if (pt) {
+    const meta = STATE.windows[pt.hash];
+    if (meta) {
+      const ctx = getActiveTreeContext();
+      const cur = meta.floatRect || {
+        x: ctx.bounds.x,
+        y: ctx.bounds.y,
+        width: Math.round(ctx.bounds.width * 0.65),
+        height: Math.round(ctx.bounds.height * 0.65),
+      };
+      meta.floatRect = {
+        x: Math.round(ctx.bounds.x + (ctx.bounds.width - cur.width) / 2),
+        y: Math.round(ctx.bounds.y + (ctx.bounds.height - cur.height) / 2),
+        width: cur.width,
+        height: cur.height,
+      };
+      meta.lastAppliedRect = null;
+      applyLayout(ctx.screen, { forceResize: true, focusActive: false });
+      return true;
+    }
+  }
+
+  const ctx = getActiveTreeContext();
+  if (ctx.isScratchpad) {
+    const box = ctx.screenState.scratchpad.box;
+    box.x = Math.max(0, (1 - box.w) / 2);
+    box.y = Math.max(0, (1 - box.h) / 2);
+    applyLayout(ctx.screen, { forceResize: true, focusActive: false });
+    return true;
+  }
+  if (ctx.virtualMonitor) {
+    const box = ctx.virtualMonitor.box;
+    box.x = Math.max(0, (1 - box.w) / 2);
+    box.y = Math.max(0, (1 - box.h) / 2);
+    applyLayout(ctx.screen, { forceResize: true, focusActive: false });
+    return true;
+  }
+
+  return false;
+}
+
+/**
  * Smoothly free-moves (nudges) the focused floating window in `dir` by ~5% of screen size
  * without snapping to edges or neighbors.
  */
@@ -1217,6 +1266,7 @@ export function hlwmShiftDirection(dir: CardinalDirection): void {
  */
 export function hlwmResizeDirection(dir: CardinalDirection, step?: number): void {
   if (hlwmResizeFloatingWindow(dir)) return;
+  if (hlwmResizePseudotileWindow(dir)) return;
 
   const ctx = getActiveTreeContext();
   const inc = step || CONFIG.RESIZE_STEP;

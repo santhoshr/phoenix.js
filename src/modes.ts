@@ -1,6 +1,6 @@
 import { ALTMETA_LABEL, CONFIG, KEY_CONFIG, META_LABEL, OFFSCREEN_ORIGIN } from './config';
 import {
-  centerFocusedFloatingWindow,
+  centerFocusedWindow,
   getFocusedFloatingWindow,
   getFocusedPseudotiledWindow,
   hlwmNudgeFloatingWindow,
@@ -86,7 +86,9 @@ export function syncManagedHotkeysRegistration(): void {
         if (!isExempt) {
           disableThis =
             inactiveForApp.mode === 'all' ||
-            (inactiveForApp.mode === 'specs' && Boolean(spec) && inactiveForApp.disabledSpecs.has(spec));
+            (inactiveForApp.mode === 'specs' &&
+              ((Boolean(actionName) && inactiveForApp.disabledActions.has(actionName)) ||
+                (Boolean(spec) && inactiveForApp.disabledSpecs.has(spec))));
         }
       }
       if (disableThis) {
@@ -246,9 +248,9 @@ export function enterResizeMode(): void {
   bindTemp('k', ['ctrl'], () => ctrlResizeOrNudge('up'));
   bindTemp('j', ['ctrl'], () => ctrlResizeOrNudge('down'));
 
-  // c: Center focused floating window on screen (preserving current size)
+  // c: Center focused floating/pseudotile window, Scratchpad, or VM on screen (preserving current size)
   bindTemp('c', [], () => {
-    centerFocusedFloatingWindow();
+    centerFocusedWindow();
   });
 
   bindTemp('=', [], () => {
@@ -281,10 +283,10 @@ export function enterResizeMode(): void {
   const inVm = Boolean(getActiveTreeContext().virtualMonitor);
   notifyToast(
     inVm
-      ? 'Resize Mode (VM): Arrows=split, Ctrl+Arrows=VM size, Shift+Arrows=snap, = reset, Esc exit'
+      ? 'Resize Mode (VM): Arrows=split, Ctrl+Arrows=VM size, Shift+Arrows=snap, c center, = reset, Esc exit'
       : STATE.fakeNotionWM
-        ? `Resize Mode: Arrows/HJKL/FBPN resize split, ${META_LABEL}+Arrows/FBPN move float (= reset, Esc/Enter exit)`
-        : 'Resize Mode: Arrows/HJKL resize split (= reset, Esc/Enter exit)',
+        ? `Resize Mode: Arrows/HJKL/FBPN resize, ${META_LABEL}+Arrows/FBPN move float (c center, = reset, Esc/Enter exit)`
+        : 'Resize Mode: Arrows/HJKL resize (c center, = reset, Esc/Enter exit)',
     2.2
   );
 }

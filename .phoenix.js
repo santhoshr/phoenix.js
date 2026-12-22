@@ -301,7 +301,34 @@
       return;
     }
     if (isWindows()) {
-      if (onDone) onDone({ ok: false, message: "Theme toggle not supported on Windows" });
+      const ps = [
+        `$t = '${mode}'`,
+        `$p = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize'`,
+        `if (!(Test-Path $p)) { New-Item -Path $p -Force | Out-Null }`,
+        `if ($t -eq 'toggle') { $cur = (Get-ItemProperty -Path $p -Name AppsUseLightTheme -ErrorAction SilentlyContinue).AppsUseLightTheme; if ($cur -eq 0) { $t = 'light' } else { $t = 'dark' } }`,
+        `$v = if ($t -eq 'dark') { 0 } else { 1 }`,
+        `Set-ItemProperty -Path $p -Name AppsUseLightTheme -Value $v -Type DWord`,
+        `Set-ItemProperty -Path $p -Name SystemUsesLightTheme -Value $v -Type DWord`,
+        `Add-Type -Namespace Win32 -Name ThemeBroadcast -MemberDefinition '[DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);' -ErrorAction SilentlyContinue`,
+        `$res = [UIntPtr]::Zero`,
+        `[Win32.ThemeBroadcast]::SendMessageTimeout([IntPtr]0xffff, 0x001A, [UIntPtr]::Zero, 'ImmersiveColorSet', 0x0002, 1000, [ref]$res) | Out-Null`,
+        `Write-Output $t`
+      ].join("; ");
+      Task.run(
+        "powershell.exe",
+        ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps],
+        (task) => {
+          if (!onDone) return;
+          if (task.status === 0) {
+            const out = String(task.output || "").trim().toLowerCase();
+            const applied = out === "light" ? "light" : "dark";
+            onDone({ ok: true, mode: applied, message: `Theme: ${applied}` });
+          } else {
+            const err = String(task.error || task.output || "failed").trim();
+            onDone({ ok: false, message: `Theme error: ${err}` });
+          }
+        }
+      );
       return;
     }
     const osa = mode === "toggle" ? 'tell application "System Events" to tell appearance preferences to set dark mode to not dark mode\ntell application "System Events" to tell appearance preferences to get dark mode' : `tell application "System Events" to tell appearance preferences to set dark mode to ${mode === "dark" ? "true" : "false"}
@@ -2395,7 +2422,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
       sessionHeaderQueued = true;
       const mode = STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm";
       chunk = `
-===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-21 20:31"} =====
+===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-22 06:30"} =====
 ` + chunk;
     }
     const script = [
@@ -4054,6 +4081,47 @@ tell application "System Events" to tell appearance preferences to get dark mode
     }
     return true;
   }
+  function centerFocusedWindow() {
+    if (centerFocusedFloatingWindow()) return true;
+    const pt = getFocusedPseudotiledWindow();
+    if (pt) {
+      const meta = STATE.windows[pt.hash];
+      if (meta) {
+        const ctx2 = getActiveTreeContext();
+        const cur = meta.floatRect || {
+          x: ctx2.bounds.x,
+          y: ctx2.bounds.y,
+          width: Math.round(ctx2.bounds.width * 0.65),
+          height: Math.round(ctx2.bounds.height * 0.65)
+        };
+        meta.floatRect = {
+          x: Math.round(ctx2.bounds.x + (ctx2.bounds.width - cur.width) / 2),
+          y: Math.round(ctx2.bounds.y + (ctx2.bounds.height - cur.height) / 2),
+          width: cur.width,
+          height: cur.height
+        };
+        meta.lastAppliedRect = null;
+        applyLayout(ctx2.screen, { forceResize: true, focusActive: false });
+        return true;
+      }
+    }
+    const ctx = getActiveTreeContext();
+    if (ctx.isScratchpad) {
+      const box = ctx.screenState.scratchpad.box;
+      box.x = Math.max(0, (1 - box.w) / 2);
+      box.y = Math.max(0, (1 - box.h) / 2);
+      applyLayout(ctx.screen, { forceResize: true, focusActive: false });
+      return true;
+    }
+    if (ctx.virtualMonitor) {
+      const box = ctx.virtualMonitor.box;
+      box.x = Math.max(0, (1 - box.w) / 2);
+      box.y = Math.max(0, (1 - box.h) / 2);
+      applyLayout(ctx.screen, { forceResize: true, focusActive: false });
+      return true;
+    }
+    return false;
+  }
   function hlwmNudgeFloatingWindow(dir) {
     const fl = getFocusedFloatingWindow();
     if (!fl) return false;
@@ -4433,6 +4501,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
   }
   function hlwmResizeDirection(dir, step) {
     if (hlwmResizeFloatingWindow(dir)) return;
+    if (hlwmResizePseudotileWindow(dir)) return;
     const ctx = getActiveTreeContext();
     const inc = step || CONFIG.RESIZE_STEP;
     const axis = dir === "left" || dir === "right" ? "v" : "h";
@@ -8748,6 +8817,20 @@ tell application "System Events" to tell appearance preferences to get dark mode
     window_keybind: "window_keybind",
     shell: "shell"
   };
+  var KEY_GROUP_ALIASES = {
+    nav: "nav",
+    focus: "nav",
+    split: "split",
+    move: "move",
+    shift: "move",
+    resize: "resize"
+  };
+  var KEY_GROUP_ACTIONS = {
+    nav: ["focus"],
+    split: ["split"],
+    move: ["shift"],
+    resize: ["resize", "resize_mode"]
+  };
   var RULE_ACTION_CLI_NAMES = {
     tag: "tag",
     floating: "floating",
@@ -8800,12 +8883,16 @@ tell application "System Events" to tell appearance preferences to get dark mode
     manage: "manage",
     once: "once",
     keys_inactive: "keysInactive",
+    "keys-inactive": "keysInactive",
     keysinactive: "keysInactive",
     passthrough: "keysInactive",
     keys_panel_enable: "keysPanelEnable",
+    "keys-panel-enable": "keysPanelEnable",
     keyspanelenable: "keysPanelEnable",
     panel_enable: "keysPanelEnable",
-    keys_enable: "keysPanelEnable"
+    "panel-enable": "keysPanelEnable",
+    keys_enable: "keysPanelEnable",
+    "keys-enable": "keysPanelEnable"
   };
   var MATCH_KEYWORD_MAP = {
     class: "class",
@@ -9211,6 +9298,11 @@ tell application "System Events" to tell appearance preferences to get dark mode
                 if (!mapped.includes(resolvedPanel)) mapped.push(resolvedPanel);
                 continue;
               }
+              const resolvedGroup = KEY_GROUP_ALIASES[it];
+              if (resolvedGroup) {
+                if (!mapped.includes(resolvedGroup)) mapped.push(resolvedGroup);
+                continue;
+              }
               const parsedKey = parseVimKeySpec(it);
               if (parsedKey) {
                 const storedSpec = /^(?:meta|altmeta|mod|altmod)[-+]/i.test(it) ? it : parsedKey.spec;
@@ -9222,7 +9314,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
                 match,
                 actions,
                 defaultedToCurrentClass: false,
-                error: `Invalid keys_panel_enable item "${it}" (use all, panel name, or key spec like meta-h, a-l)`
+                error: `Invalid keys_panel_enable item "${it}" (use all, panel/group name like help/nav/split/move/resize, or key spec like meta-h)`
               };
             }
             if (mapped.length === 0) {
@@ -9266,6 +9358,12 @@ tell application "System Events" to tell appearance preferences to get dark mode
             const rawSpecs = vRaw.split(",").map((s) => s.trim()).filter(Boolean);
             const parsedSpecs = [];
             for (const rs of rawSpecs) {
+              const low2 = rs.toLowerCase();
+              const resolvedGroup = KEY_GROUP_ALIASES[low2];
+              if (resolvedGroup) {
+                if (!parsedSpecs.includes(resolvedGroup)) parsedSpecs.push(resolvedGroup);
+                continue;
+              }
               const p = parseVimKeySpec(rs);
               if (!p) {
                 return {
@@ -9273,10 +9371,11 @@ tell application "System Events" to tell appearance preferences to get dark mode
                   match,
                   actions,
                   defaultedToCurrentClass: false,
-                  error: `Invalid key spec "${rs}" in keys_inactive (use on, off, or comma-separated specs like a-h,a-j)`
+                  error: `Invalid key spec "${rs}" in keys_inactive (use on, off, groups nav/split/move/resize, or key specs like a-h,a-j)`
                 };
               }
-              parsedSpecs.push(p.spec);
+              const storedSpec = /^(?:meta|altmeta|mod|altmod)[-+]/i.test(rs) ? low2 : p.spec;
+              if (!parsedSpecs.includes(storedSpec)) parsedSpecs.push(storedSpec);
             }
             if (parsedSpecs.length === 0) {
               return {
@@ -9284,7 +9383,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
                 match,
                 actions,
                 defaultedToCurrentClass: false,
-                error: "keys_inactive requires on, off, or key specs (e.g. a-h,a-j)"
+                error: "keys_inactive requires on, off, groups (nav/split/move/resize), or key specs (e.g. a-h,a-j)"
               };
             }
             actions.keysInactive = parsedSpecs;
@@ -10800,6 +10899,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
     const empty = {
       mode: "none",
       disabledSpecs: /* @__PURE__ */ new Set(),
+      disabledActions: /* @__PURE__ */ new Set(),
       exemptActions: /* @__PURE__ */ new Set(),
       exemptSpecs: /* @__PURE__ */ new Set()
     };
@@ -10830,6 +10930,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
     if (matched.length === 0) return empty;
     let disableAll = false;
     const disabledSpecs = /* @__PURE__ */ new Set();
+    const disabledActions = /* @__PURE__ */ new Set();
     const exemptActions = /* @__PURE__ */ new Set();
     const exemptSpecs = /* @__PURE__ */ new Set();
     for (const r of matched) {
@@ -10839,10 +10940,17 @@ tell application "System Events" to tell appearance preferences to get dark mode
       } else if (ki === false) {
         disableAll = false;
         disabledSpecs.clear();
+        disabledActions.clear();
       } else if (Array.isArray(ki)) {
         for (const s of ki) {
-          const parsed = parseVimKeySpec(s);
-          disabledSpecs.add(parsed ? parsed.spec : s.toLowerCase());
+          const low = s.toLowerCase();
+          const grp = KEY_GROUP_ALIASES[low];
+          if (grp && KEY_GROUP_ACTIONS[grp]) {
+            for (const act of KEY_GROUP_ACTIONS[grp]) disabledActions.add(act);
+          } else {
+            const parsed = parseVimKeySpec(s);
+            disabledSpecs.add(parsed ? parsed.spec : low);
+          }
         }
       }
       const kpe = r.actions.keysPanelEnable;
@@ -10858,6 +10966,8 @@ tell application "System Events" to tell appearance preferences to get dark mode
             for (const p of ALL_INPUT_PANEL_ACTIONS) exemptActions.add(p);
           } else if (INPUT_PANEL_ALIASES[low]) {
             exemptActions.add(INPUT_PANEL_ALIASES[low]);
+          } else if (KEY_GROUP_ALIASES[low] && KEY_GROUP_ACTIONS[KEY_GROUP_ALIASES[low]]) {
+            for (const act of KEY_GROUP_ACTIONS[KEY_GROUP_ALIASES[low]]) exemptActions.add(act);
           } else {
             const parsed = parseVimKeySpec(item);
             if (parsed) exemptSpecs.add(parsed.spec);
@@ -10866,10 +10976,10 @@ tell application "System Events" to tell appearance preferences to get dark mode
       }
     }
     if (disableAll) {
-      return { mode: "all", disabledSpecs, exemptActions, exemptSpecs };
+      return { mode: "all", disabledSpecs, disabledActions, exemptActions, exemptSpecs };
     }
-    if (disabledSpecs.size > 0) {
-      return { mode: "specs", disabledSpecs, exemptActions, exemptSpecs };
+    if (disabledSpecs.size > 0 || disabledActions.size > 0) {
+      return { mode: "specs", disabledSpecs, disabledActions, exemptActions, exemptSpecs };
     }
     return empty;
   }
@@ -15101,12 +15211,30 @@ tell application "System Events" to tell appearance preferences to get dark mode
     },
     {
       name: "resize",
-      options: "<left|down|up|right>",
+      options: "<left|down|up|right|center>",
       defaultKeys: "CTRL+META+H/J/K/L, Arrows",
-      desc: "Resize active split, floating window, or pseudotile directionally",
+      desc: "Resize active split, floating window, or pseudotile directionally (or center)",
       resolve: (arg) => {
+        const a = (arg || "").trim().toLowerCase();
+        if (a === "center" || a === "c") {
+          return () => {
+            if (!centerFocusedWindow()) {
+              notifyToast("Focus a floating/pseudotile window, Scratchpad, or VM to center", 1.4);
+            }
+          };
+        }
         const dir = resolveDirectionArg(arg);
         return dir ? () => hlwmResizeDirection(dir) : null;
+      }
+    },
+    {
+      name: "center",
+      defaultKeys: "Resize Mode: c",
+      desc: "Center focused floating/pseudotile window, Scratchpad, or VM on screen",
+      resolve: () => () => {
+        if (!centerFocusedWindow()) {
+          notifyToast("Focus a floating/pseudotile window, Scratchpad, or VM to center", 1.4);
+        }
       }
     },
     {
@@ -18299,6 +18427,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
           hasMatcher = true;
         }
         usedKeys.add(k);
+        if (k.includes("-")) usedKeys.add(k.replace(/-/g, "_"));
       }
       const eqIdx = partial.indexOf("=");
       if (eqIdx > 0) {
@@ -18360,7 +18489,17 @@ tell application "System Events" to tell appearance preferences to get dark mode
           }
           return candidates;
         }
-        if (k === "keys_panel_enable" || k === "keyspanelenable" || k === "panel_enable") {
+        if (k === "keys_inactive" || k === "keys-inactive" || k === "keysinactive" || k === "passthrough") {
+          const commaIdx = vPart.lastIndexOf(",");
+          const listPrefix = commaIdx >= 0 ? partial.slice(0, eqIdx + 1 + commaIdx + 1) : partial.slice(0, eqIdx + 1);
+          const itemPart = commaIdx >= 0 ? vPart.slice(commaIdx + 1) : vPart;
+          const kiOpts = commaIdx >= 0 ? ["nav", "split", "move", "resize"] : ["on", "off", "nav", "split", "move", "resize"];
+          for (const o of kiOpts) {
+            if (o.startsWith(itemPart)) push(`${prefixStr}${listPrefix}${o}`);
+          }
+          return candidates;
+        }
+        if (k === "keys_panel_enable" || k === "keys-panel-enable" || k === "keyspanelenable" || k === "panel_enable" || k === "panel-enable" || k === "keys_enable" || k === "keys-enable") {
           const commaIdx = vPart.lastIndexOf(",");
           const listPrefix = commaIdx >= 0 ? partial.slice(0, eqIdx + 1 + commaIdx + 1) : partial.slice(0, eqIdx + 1);
           const itemPart = commaIdx >= 0 ? vPart.slice(commaIdx + 1) : vPart;
@@ -18376,7 +18515,11 @@ tell application "System Events" to tell appearance preferences to get dark mode
             "vm",
             "ws",
             "keybind",
-            "shell"
+            "shell",
+            "nav",
+            "split",
+            "move",
+            "resize"
           ];
           for (const o of panelOpts) {
             if (o.startsWith(itemPart)) push(`${prefixStr}${listPrefix}${o}`);
@@ -18510,6 +18653,14 @@ tell application "System Events" to tell appearance preferences to get dark mode
         { key: "keys_panel_enable", text: "keys_panel_enable=" },
         { key: "floatplacement", text: "floatplacement=center " }
       ];
+      if (partialLow.startsWith("keys-")) {
+        attrSuggestions.push(
+          { key: "keys_inactive", text: "keys-inactive=on " },
+          { key: "keys_inactive", text: "keys-inactive=off " },
+          { key: "keys_panel_enable", text: "keys-panel-enable=all " },
+          { key: "keys_panel_enable", text: "keys-panel-enable=" }
+        );
+      }
       for (const a of attrSuggestions) {
         if (usedKeys.has(a.key)) continue;
         if (a.text.toLowerCase().startsWith(partialLow)) {
@@ -19696,7 +19847,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
         if (!disableThis && inactiveForApp && inactiveForApp.mode !== "none") {
           const isExempt = Boolean(actionName) && inactiveForApp.exemptActions.has(actionName) || Boolean(spec) && inactiveForApp.exemptSpecs.has(spec);
           if (!isExempt) {
-            disableThis = inactiveForApp.mode === "all" || inactiveForApp.mode === "specs" && Boolean(spec) && inactiveForApp.disabledSpecs.has(spec);
+            disableThis = inactiveForApp.mode === "all" || inactiveForApp.mode === "specs" && (Boolean(actionName) && inactiveForApp.disabledActions.has(actionName) || Boolean(spec) && inactiveForApp.disabledSpecs.has(spec));
           }
         }
         if (disableThis) {
@@ -19837,7 +19988,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
     bindTemp("k", ["ctrl"], () => ctrlResizeOrNudge("up"));
     bindTemp("j", ["ctrl"], () => ctrlResizeOrNudge("down"));
     bindTemp("c", [], () => {
-      centerFocusedFloatingWindow();
+      centerFocusedWindow();
     });
     bindTemp("=", [], () => {
       if (resetFocusedFloatingWindow()) return;
@@ -19866,7 +20017,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
     renderPersistentHUD();
     const inVm = Boolean(getActiveTreeContext().virtualMonitor);
     notifyToast(
-      inVm ? "Resize Mode (VM): Arrows=split, Ctrl+Arrows=VM size, Shift+Arrows=snap, = reset, Esc exit" : STATE.fakeNotionWM ? `Resize Mode: Arrows/HJKL/FBPN resize split, ${META_LABEL}+Arrows/FBPN move float (= reset, Esc/Enter exit)` : "Resize Mode: Arrows/HJKL resize split (= reset, Esc/Enter exit)",
+      inVm ? "Resize Mode (VM): Arrows=split, Ctrl+Arrows=VM size, Shift+Arrows=snap, c center, = reset, Esc exit" : STATE.fakeNotionWM ? `Resize Mode: Arrows/HJKL/FBPN resize, ${META_LABEL}+Arrows/FBPN move float (c center, = reset, Esc/Enter exit)` : "Resize Mode: Arrows/HJKL resize (c center, = reset, Esc/Enter exit)",
       2.2
     );
   }
@@ -21493,7 +21644,7 @@ ${pct}${padLine}`;
     const tSyncMs = Date.now() - tSync0;
     const tPostSyncScheduled = Date.now();
     STATE.startupDebugLog = [
-      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-21 20:31"}`,
+      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-22 06:30"}`,
       `scriptLoad=${tScriptMs}ms (registerEvents=${tEvMs}ms, registerKeys=${tKeyMs}ms)`,
       `firstTimerDelay=${tFirstTimerDelayMs}ms (expected ~50ms) | syncExistingWindows=${tSyncMs}ms`,
       syncReport
