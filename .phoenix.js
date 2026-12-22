@@ -2422,7 +2422,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
       sessionHeaderQueued = true;
       const mode = STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm";
       chunk = `
-===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-22 08:12"} =====
+===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-22 08:44"} =====
 ` + chunk;
     }
     const script = [
@@ -21892,32 +21892,86 @@ ${pct}${padLine}`;
         queryVirtualMonitor();
       } else if (ev.badge === "float") {
         const focusedHash = getCurrentFocusedHash();
-        const visFloats = [];
-        for (const h of STATE.floating) {
-          const meta = STATE.windows[h];
-          if (!meta || !meta.win || STATE.parked.has(h)) continue;
-          visFloats.push(h);
-        }
+        const visibleWsIndices = getVisibleWorkspaceIndices(ss);
         const physWs = ss.workspaces[ss.activeWsIndex];
+        const sp = ss.scratchpad;
+        const seenHashes = /* @__PURE__ */ new Set();
+        const targets = [];
+        const pushFrameTabs = (frame, opts) => {
+          for (let i = 0; i < frame.tabs.length; i++) {
+            const h = frame.tabs[i];
+            if (!h || seenHashes.has(h)) continue;
+            const meta = STATE.windows[h];
+            if (!meta || !meta.win) continue;
+            seenHashes.add(h);
+            const tabIndex = i;
+            targets.push({
+              hash: h,
+              activate: () => focusFrameTabInContainer(scr, ss, frame, tabIndex, opts)
+            });
+          }
+        };
         if (physWs) {
           for (const ff of getContainerFloatingFrames(physWs)) {
-            const h = ff.tabs[Math.min(ff.activeTab, Math.max(0, ff.tabs.length - 1))];
-            if (h && !visFloats.includes(h) && STATE.windows[h]?.win && !STATE.parked.has(h)) {
-              visFloats.push(h);
-            }
+            pushFrameTabs(ff, { isScratchpad: false, vmId: null, ws: physWs, isFloating: true });
           }
         }
-        if (visFloats.length > 0) {
-          const curIdx = focusedHash !== null ? visFloats.indexOf(focusedHash) : -1;
-          const nextHash = visFloats[(curIdx + 1) % visFloats.length];
-          const meta = STATE.windows[nextHash];
-          if (meta && meta.win) {
-            STATE.urgent.delete(nextHash);
-            recordWindowFocus(nextHash);
-            focusWindowReliably(meta.win);
-            applyLayout(scr, { forceResize: false, raiseAll: false, raiseActive: false, focusActive: false });
-            return;
+        for (const vm of ss.virtualMonitors) {
+          if (!isVirtualMonitorActiveForCurrentWs(vm, ss)) continue;
+          const vmWs = ss.workspaces[vm.wsIndex];
+          if (!vmWs || vmWs === physWs) continue;
+          for (const ff of getContainerFloatingFrames(vmWs)) {
+            pushFrameTabs(ff, { isScratchpad: false, vmId: vm.id, ws: vmWs, isFloating: true });
           }
+        }
+        if (sp.visible) {
+          for (const ff of getContainerFloatingFrames(sp)) {
+            pushFrameTabs(ff, { isScratchpad: true, vmId: null, ws: null, isFloating: true });
+          }
+        }
+        for (const h of STATE.floating) {
+          if (seenHashes.has(h)) continue;
+          const meta = STATE.windows[h];
+          if (!meta || !meta.win || STATE.parked.has(h)) continue;
+          const lp = meta.lastPlacement;
+          if (lp && lp.screenId && lp.screenId !== ss.screenId) continue;
+          const isVis = STATE.pinnedWindows.has(h) ? true : lp ? lp.isScratchpad ? sp.visible : lp.wsIndex === ss.activeWsIndex || visibleWsIndices.has(lp.wsIndex) : true;
+          if (!isVis) continue;
+          seenHashes.add(h);
+          targets.push({
+            hash: h,
+            activate: () => {
+              STATE.urgent.delete(h);
+              recordWindowFocus(h);
+              focusWindowReliably(meta.win);
+              applyLayout(scr, { forceResize: false, raiseAll: false, raiseActive: false, focusActive: false });
+              return true;
+            }
+          });
+        }
+        if (physWs && physWs.floating) {
+          for (const f of getLeafFrames(physWs.root)) {
+            pushFrameTabs(f, { isScratchpad: false, vmId: null, ws: physWs, isFloating: false });
+          }
+        }
+        for (const vm of ss.virtualMonitors) {
+          if (!isVirtualMonitorActiveForCurrentWs(vm, ss)) continue;
+          const vmWs = ss.workspaces[vm.wsIndex];
+          if (!vmWs || vmWs === physWs || !vmWs.floating) continue;
+          for (const f of getLeafFrames(vmWs.root)) {
+            pushFrameTabs(f, { isScratchpad: false, vmId: vm.id, ws: vmWs, isFloating: false });
+          }
+        }
+        if (sp.visible && sp.floating) {
+          for (const f of getLeafFrames(sp.root)) {
+            pushFrameTabs(f, { isScratchpad: true, vmId: null, ws: null, isFloating: false });
+          }
+        }
+        if (targets.length > 0) {
+          const curIdx = focusedHash !== null ? targets.findIndex((t) => t.hash === focusedHash) : -1;
+          const nextIdx = curIdx >= 0 ? (curIdx + 1) % targets.length : 0;
+          targets[nextIdx].activate();
+          return;
         }
         queryGoToWindow();
       }
@@ -21979,7 +22033,7 @@ ${pct}${padLine}`;
     const tSyncMs = Date.now() - tSync0;
     const tPostSyncScheduled = Date.now();
     STATE.startupDebugLog = [
-      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-22 08:12"}`,
+      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-22 08:44"}`,
       `scriptLoad=${tScriptMs}ms (registerEvents=${tEvMs}ms, registerKeys=${tKeyMs}ms)`,
       `firstTimerDelay=${tFirstTimerDelayMs}ms (expected ~50ms) | syncExistingWindows=${tSyncMs}ms`,
       syncReport

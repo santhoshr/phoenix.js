@@ -407,6 +407,127 @@ public sealed class HostTests
         Assert.Contains(diagLogs, m => m.Contains("disabled", StringComparison.OrdinalIgnoreCase));
     }
 
+    [Fact]
+    public void DesktopBgForm_UnpackScreenPoint_HandlesNegativeMultiMonitorCoordinates()
+    {
+        static IntPtr Pack(short x, short y)
+            => new IntPtr(((long)(ushort)y << 16) | (ushort)x);
+
+        Assert.Equal(new Point(0, 0), DesktopBgForm.UnpackScreenPoint(Pack(0, 0)));
+        Assert.Equal(new Point(1920, 1080), DesktopBgForm.UnpackScreenPoint(Pack(1920, 1080)));
+        Assert.Equal(new Point(-1920, -1080), DesktopBgForm.UnpackScreenPoint(Pack(-1920, -1080)));
+        Assert.Equal(new Point(-1, -1), DesktopBgForm.UnpackScreenPoint(Pack(-1, -1)));
+        Assert.Equal(new Point(-500, 240), DesktopBgForm.UnpackScreenPoint(Pack(-500, 240)));
+    }
+
+    [Fact]
+    public void DesktopBgForm_ResolveFrameHit_HandlesTabsEmptyFramesAndPassthrough()
+    {
+        var snap = new LiveHudSnapshot
+        {
+            Screen = @"\\.\DISPLAY1",
+            Mode = "notion",
+            TabBarHeight = 20,
+            Frames =
+            [
+                new LiveHudFrame
+                {
+                    Id = "F0", X = 0.0, Y = 0.0, W = 0.45, H = 1.0,
+                    Active = true, Count = 3, ActiveTab = 0,
+                    Tabs = ["term", "code", "browser"],
+                },
+                new LiveHudFrame
+                {
+                    Id = "F1", X = 0.55, Y = 0.0, W = 0.45, H = 1.0,
+                    Active = false, Count = 0, ActiveTab = 0,
+                    Tabs = [],
+                },
+            ],
+        };
+
+        // 150% DPI (144) => tabBarH = 30px; F0 is [0..900), gap is [900..1100), F1 is [1100..2000)
+        // Clicking each of the 3 tabs in F0's 30px tab strip
+        Assert.Equal(("F0", 0), DesktopBgForm.ResolveFrameHit(snap, 2000, 1000, 144, new Point(100, 10)));
+        Assert.Equal(("F0", 1), DesktopBgForm.ResolveFrameHit(snap, 2000, 1000, 144, new Point(450, 15)));
+        Assert.Equal(("F0", 2), DesktopBgForm.ResolveFrameHit(snap, 2000, 1000, 144, new Point(850, 25)));
+
+        // Clicking F0 body below tab strip keeps ActiveTab (0)
+        Assert.Equal(("F0", 0), DesktopBgForm.ResolveFrameHit(snap, 2000, 1000, 144, new Point(850, 200)));
+
+        // Clicking empty frame F1 resolves to F1
+        Assert.Equal(("F1", 0), DesktopBgForm.ResolveFrameHit(snap, 2000, 1000, 144, new Point(1500, 500)));
+
+        // Clicking gap outside any frame returns null (HTTRANSPARENT pass-through)
+        Assert.Null(DesktopBgForm.ResolveFrameHit(snap, 2000, 1000, 144, new Point(1000, 500)));
+    }
+
+    [Fact]
+    public void EventService_EmitHudClick_DeliversParsedObjectToJs()
+    {
+        Exception? captured = null;
+        string? receivedKind = null;
+        int receivedIndex = -1;
+        string? receivedBadge = null;
+
+        var thread = new Thread(() =>
+        {
+            var tmpDir = Path.Combine(Path.GetTempPath(), "phoenix-win-click-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tmpDir);
+            try
+            {
+                var displays = new Displays();
+                var ledger = new ParkedLedger(tmpDir);
+                using var dispatcher = new UiDispatcher();
+                using var hook = new KeyboardHook(dispatcher);
+                using var winEvents = new WinEvents(dispatcher, ledger);
+                using var timers = new TimerService(dispatcher);
+                using var modals = new ModalService(displays, dispatcher);
+                var storage = new StorageService(tmpDir);
+                var batcher = new WindowOpBatcher(displays, ledger);
+                var keys = new KeyService(hook);
+                var events = new EventService(winEvents);
+                var tasks = new TaskService(dispatcher);
+                var desktop = new DesktopService(displays, batcher, ledger);
+                var phoenix = new PhoenixService(() => { }, _ => { }, () => { }, tmpDir);
+
+                dispatcher.JsError += ex => captured = ex;
+
+                using var host = new ScriptHost(
+                    dispatcher, phoenix, storage, timers, keys, events, tasks, modals, desktop, ledger, displays);
+
+                host.LoadCode("""
+                    globalThis.__lastClick = null;
+                    Event.on('hudClick', function (ev) {
+                        globalThis.__lastClick = ev;
+                    });
+                """, "hud-click-test.js");
+
+                events.EmitHudClick("""{"kind":"ws","screen":"\\\\.\\DISPLAY1","index":2}""");
+                receivedKind = host.Evaluate("globalThis.__lastClick && globalThis.__lastClick.kind") as string;
+                receivedIndex = Convert.ToInt32(host.Evaluate("globalThis.__lastClick ? globalThis.__lastClick.index : -1"));
+
+                events.EmitHudClick("""{"kind":"badge","screen":"\\\\.\\DISPLAY1","badge":"sp"}""");
+                receivedBadge = host.Evaluate("globalThis.__lastClick && globalThis.__lastClick.badge") as string;
+            }
+            catch (Exception ex)
+            {
+                captured = ex;
+            }
+            finally
+            {
+                if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true);
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+
+        Assert.Null(captured);
+        Assert.Equal("ws", receivedKind);
+        Assert.Equal(2, receivedIndex);
+        Assert.Equal("sp", receivedBadge);
+    }
+
     private static string FindUpward(params string[] relativeParts)
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

@@ -325,6 +325,8 @@ public sealed class TopBarForm : Form
 
         if (hiddenByFullscreen)
         {
+            _hoveredRowKey = null;
+            _hoveredTabIndex = -1;
             if (Visible) Hide();
             return;
         }
@@ -348,6 +350,8 @@ public sealed class TopBarForm : Form
 
     public void HideIfVisible()
     {
+        _hoveredRowKey = null;
+        _hoveredTabIndex = -1;
         if (Visible) Hide();
     }
 
@@ -479,46 +483,10 @@ public sealed class TopBarForm : Form
             int sepW = MeasureWidth(g, sep);
             DrawSegment(g, sep, cursorX, sepW, sepColor);
             cursorX += sepW;
-
-            bool showInlineHeaderTabs =
-                !isNotion &&
-                !string.Equals(snap.HeaderType, "hud_bar", StringComparison.OrdinalIgnoreCase) &&
-                snap.HeaderTabs is not null;
-            // ws_bar: floating buttons after the title and a divider,
-            // position-matched and clipped to the leftover title zone.
-            bool showWsBars = isNotion && snap.IsWsBarHeaderMode && snap.FloatingBars.Count > 0;
-            int wsRegionMin = cursorX;
-            if (!showInlineHeaderTabs)
-            {
-                // Active window title
-                string title = (snap.EffectiveTitle ?? string.Empty).Trim();
-                if (title.Length > 0)
-                {
-                    int maxTitleW = Width - cursorX - (int)Math.Round(180.0f * scale);
-                    if (maxTitleW > 24)
-                    {
-                        string clipped = title.Length > 64 ? string.Concat(title.AsSpan(0, 63), "~") : title;
-                        var titleRect = new Rectangle(cursorX, 0, maxTitleW, Height);
-                        TextRenderer.DrawText(g, clipped, _font, titleRect, titleFg, TitleDrawFlags);
-                        wsRegionMin = cursorX + Math.Min(MeasureWidth(g, clipped), maxTitleW);
-                    }
-                }
-            }
-            if (showWsBars)
-            {
-                if (wsRegionMin > cursorX)
-                {
-                    const string div = "| ";
-                    int divW = MeasureWidth(g, div);
-                    DrawSegment(g, div, wsRegionMin + (int)Math.Round(4.0f * scale), divW, sepColor);
-                    wsRegionMin += (int)Math.Round(4.0f * scale) + divW;
-                }
-                int regionMax = Math.Max(wsRegionMin + 24, Width - (int)Math.Round(180.0f * scale));
-                DrawFloatingRows(g, snap, scale, 0, Height, regionMin: wsRegionMin, regionMax: regionMax);
-            }
         }
 
-        // Compute right-aligned clock bounds first so center-aligned headerTabs stay clear
+        // Compute right-aligned clock and status badges first so title, ws_bar,
+        // and center-aligned headerTabs stay clear of badges and the clock.
         var now = DateTime.Now;
         string hhmm = now.ToString("HH:mm", CultureInfo.InvariantCulture);
         string midDate = now.ToString(", yyyy-MM-", CultureInfo.InvariantCulture);
@@ -535,11 +503,12 @@ public sealed class TopBarForm : Form
 
         int clockX = Math.Max(cursorX + 8, Width - totalW - (int)Math.Round(6.0f * scale));
         int rx = clockX;
+        int rightLimitX = clockX - (int)Math.Round(6.0f * scale);
 
         // Right-side status badges before the clock: float (⧉N), scratchpad (SP:N), VMs (VM:N).
         if (snap is not null)
         {
-            int badgeRight = clockX - (int)Math.Round(6.0f * scale);
+            int badgeRight = rightLimitX;
             int badgePad = (int)Math.Round(4.0f * scale);
             int badgeGap = (int)Math.Round(4.0f * scale);
 
@@ -561,6 +530,7 @@ public sealed class TopBarForm : Form
             if (snap.FloatCount > 0) DrawBadge($"⧉{snap.FloatCount}", "float", false);
             if (snap.SpCount > 0) DrawBadge($"SP:{snap.SpCount}", "sp", snap.SpVisible || snap.SpFocused);
             if (snap.VmCount > 0) DrawBadge($"VM:{snap.VmCount}", "vm", snap.VmActive);
+            rightLimitX = badgeRight;
         }
 
         DrawSegment(g, sepL, rx, wSepL, sepColor); rx += wSepL;
@@ -568,6 +538,46 @@ public sealed class TopBarForm : Form
         DrawSegment(g, midDate, rx, wMid, dateMidFg); rx += wMid;
         DrawSegment(g, dd, rx, wDd, titleFg); rx += wDd;
         DrawSegment(g, sepR, rx, wSepR, sepColor);
+
+        if (snap is not null)
+        {
+            bool showInlineHeaderTabs =
+                !isNotion &&
+                !string.Equals(snap.HeaderType, "hud_bar", StringComparison.OrdinalIgnoreCase) &&
+                snap.HeaderTabs is not null;
+            // ws_bar: floating buttons after the title and a divider,
+            // position-matched and clipped to the leftover title zone.
+            bool showWsBars = isNotion && snap.IsWsBarHeaderMode && snap.FloatingBars.Count > 0;
+            int wsRegionMin = cursorX;
+            if (!showInlineHeaderTabs)
+            {
+                // Active window title
+                string title = (snap.EffectiveTitle ?? string.Empty).Trim();
+                if (title.Length > 0)
+                {
+                    int maxTitleW = rightLimitX - cursorX - (int)Math.Round(6.0f * scale);
+                    if (maxTitleW > 24)
+                    {
+                        string clipped = title.Length > 64 ? string.Concat(title.AsSpan(0, 63), "~") : title;
+                        var titleRect = new Rectangle(cursorX, 0, maxTitleW, Height);
+                        TextRenderer.DrawText(g, clipped, _font, titleRect, titleFg, TitleDrawFlags);
+                        wsRegionMin = cursorX + Math.Min(MeasureWidth(g, clipped), maxTitleW);
+                    }
+                }
+            }
+            if (showWsBars)
+            {
+                if (wsRegionMin > cursorX)
+                {
+                    const string div = "| ";
+                    int divW = MeasureWidth(g, div);
+                    DrawSegment(g, div, wsRegionMin + (int)Math.Round(4.0f * scale), divW, sepColor);
+                    wsRegionMin += (int)Math.Round(4.0f * scale) + divW;
+                }
+                int regionMax = Math.Max(wsRegionMin + 24, rightLimitX);
+                DrawFloatingRows(g, snap, scale, 0, Height, regionMin: wsRegionMin, regionMax: regionMax);
+            }
+        }
 
         // Momentary center-aligned beveled tab strip (hlwm top bar)
         if (snap is not null &&
@@ -578,10 +588,10 @@ public sealed class TopBarForm : Form
             int? drawnLeftX = DrawCenteredHeaderTabs(
                 g, ht, isNotion: false, scale,
                 cursorX + (int)Math.Round(8.0f * scale),
-                clockX - (int)Math.Round(8.0f * scale),
+                rightLimitX - (int)Math.Round(4.0f * scale),
                 emptyTagFg);
             string title = (snap.EffectiveTitle ?? string.Empty).Trim();
-            int titleLimitX = drawnLeftX ?? (clockX - (int)Math.Round(8.0f * scale));
+            int titleLimitX = drawnLeftX ?? (rightLimitX - (int)Math.Round(4.0f * scale));
             int maxTitleW = titleLimitX - cursorX - (int)Math.Round(8.0f * scale);
             if (title.Length > 0 && maxTitleW > 32)
             {

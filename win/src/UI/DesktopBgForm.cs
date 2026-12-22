@@ -148,21 +148,33 @@ public sealed class DesktopBgForm : Form
         }
     }
 
-    private (string FrameId, int TabIndex)? ResolveFrameHit(Point pt)
+    public static Point UnpackScreenPoint(IntPtr lParam)
     {
-        var snap = _snapshot;
-        if (snap is null || Width <= 0 || Height <= 0 || snap.Frames.Count == 0) return null;
-        float scale = Math.Max(1.0f, DeviceDpi / 96.0f);
-        int tabBarH = (int)Math.Round(snap.EffectiveTabBarHeight * scale);
+        long raw = lParam.ToInt64();
+        int sx = unchecked((short)(raw & 0xFFFF));
+        int sy = unchecked((short)((raw >> 16) & 0xFFFF));
+        return new Point(sx, sy);
+    }
+
+    public static (string FrameId, int TabIndex)? ResolveFrameHit(
+        LiveHudSnapshot? snap,
+        int width,
+        int height,
+        int dpi,
+        Point pt)
+    {
+        if (snap is null || width <= 0 || height <= 0 || snap.Frames.Count == 0) return null;
+        float scale = Math.Max(1.0f, dpi / 96.0f);
+        int tabBarH = Math.Max(16, (int)Math.Round(snap.EffectiveTabBarHeight * scale));
         foreach (var f in snap.Frames)
         {
-            int x0 = (int)Math.Round(f.X * Width);
-            int y0 = (int)Math.Round(f.Y * Height);
-            int x1 = (int)Math.Round((f.X + f.W) * Width);
-            int y1 = (int)Math.Round((f.Y + f.H) * Height);
-            if (pt.X < x0 || pt.X > x1 || pt.Y < y0 || pt.Y > y1) continue;
+            int x0 = (int)Math.Round(f.X * width);
+            int y0 = (int)Math.Round(f.Y * height);
+            int x1 = (int)Math.Round((f.X + f.W) * width);
+            int y1 = (int)Math.Round((f.Y + f.H) * height);
+            if (pt.X < x0 || pt.X >= x1 || pt.Y < y0 || pt.Y >= y1) continue;
             int tabIdx = f.ActiveTab;
-            if (snap.IsNotionMode && !snap.HideTilingHeaders && f.Tabs is { Count: > 0 } tabs && pt.Y <= y0 + tabBarH)
+            if (snap.IsNotionMode && !snap.HideTilingHeaders && f.Tabs is { Count: > 0 } tabs && pt.Y < y0 + tabBarH)
             {
                 int fw = Math.Max(1, x1 - x0);
                 tabIdx = Math.Clamp((int)((pt.X - x0) * (long)tabs.Count / fw), 0, tabs.Count - 1);
@@ -171,6 +183,9 @@ public sealed class DesktopBgForm : Form
         }
         return null;
     }
+
+    private (string FrameId, int TabIndex)? ResolveFrameHit(Point pt)
+        => ResolveFrameHit(_snapshot, Width, Height, DeviceDpi, pt);
 
     protected override void OnMouseDown(MouseEventArgs e)
     {
@@ -193,9 +208,7 @@ public sealed class DesktopBgForm : Form
     {
         if (m.Msg == WmNcHitTest)
         {
-            int sx = (short)(m.LParam.ToInt64() & 0xFFFF);
-            int sy = (short)((m.LParam.ToInt64() >> 16) & 0xFFFF);
-            var pt = PointToClient(new Point(sx, sy));
+            var pt = PointToClient(UnpackScreenPoint(m.LParam));
             m.Result = ResolveFrameHit(pt) is not null ? (IntPtr)HtClient : (IntPtr)HtTransparent;
             return;
         }

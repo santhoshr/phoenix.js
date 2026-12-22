@@ -239,7 +239,7 @@ public sealed class LiveHudSnapshot
     {
         foreach (var b in FloatingBars)
         {
-            sb.Append(CultureInfo.InvariantCulture, $"|fb:{b.Label}:{b.X:F3},{b.W:F3},{(b.Active ? 1 : 0)},{b.ActiveTab},");
+            sb.Append(CultureInfo.InvariantCulture, $"|fb:{b.FrameId}:{b.WindowHash}:{b.Label}:{b.X:F3},{b.W:F3},{(b.Active ? 1 : 0)},{b.ActiveTab},");
             if (b.Tabs is not null)
             {
                 for (int i = 0; i < b.Tabs.Count; i++)
