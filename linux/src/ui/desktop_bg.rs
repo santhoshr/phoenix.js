@@ -2493,7 +2493,7 @@ impl TopBarRenderer {
                 Some(clip_r),
                 font_size,
                 line_h,
-                Color::from_rgba8(0xff, 0xff, 0xff, 0xff),
+                TextColor::rgb(0xff, 0xff, 0xff),
             );
         }
 

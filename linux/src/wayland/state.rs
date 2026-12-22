@@ -228,10 +228,12 @@ struct DragGhostSurface {
     viewport: Option<wp_viewport::WpViewport>,
     scale: f32,
     configured: bool,
+    needs_render: bool,
     last_text: String,
     last_is_notion: bool,
     last_margin: (i32, i32),
     last_size: (u32, u32),
+    last_move_at: Instant,
     active_buffer: Option<wl_buffer::WlBuffer>,
 }
 
@@ -989,32 +991,41 @@ impl RiverAppState {
                 viewport,
                 scale,
                 configured: false,
+                needs_render: true,
                 last_text: text.to_string(),
                 last_is_notion: is_notion,
                 last_margin: (margin_left.max(0), margin_top.max(0)),
                 last_size: (120, 20),
+                last_move_at: Instant::now(),
                 active_buffer: None,
             });
             return;
         }
 
-        let mut needs_redraw = false;
+        let now = Instant::now();
+        let mut should_render = false;
         if let Some(gs) = self.drag_ghost_surface.as_mut() {
-            let m = (margin_left.max(0), margin_top.max(0));
-            if gs.last_margin != m {
-                gs.layer_surface.set_margin(m.1, 0, 0, m.0);
-                gs.last_margin = m;
-                if gs.configured {
-                    gs.surface.commit();
-                }
-            }
             if gs.last_text != text || gs.last_is_notion != is_notion {
                 gs.last_text = text.to_string();
                 gs.last_is_notion = is_notion;
-                needs_redraw = true;
+                gs.needs_render = true;
+            }
+            let m = (margin_left.max(0), margin_top.max(0));
+            let can_move = gs.needs_render
+                || now.duration_since(gs.last_move_at) >= Duration::from_millis(16);
+            if gs.last_margin != m && can_move {
+                gs.layer_surface.set_margin(m.1, 0, 0, m.0);
+                gs.last_margin = m;
+                gs.last_move_at = now;
+                if gs.configured && !gs.needs_render {
+                    gs.surface.commit();
+                }
+            }
+            if gs.configured && gs.needs_render {
+                should_render = true;
             }
         }
-        if needs_redraw && self.drag_ghost_surface.as_ref().is_some_and(|g| g.configured) {
+        if should_render {
             self.render_drag_ghost_surface(qh);
         }
     }
@@ -1052,6 +1063,7 @@ impl RiverAppState {
         );
         pool.destroy();
         if let Some(gs) = self.drag_ghost_surface.as_mut() {
+            gs.needs_render = false;
             if gs.last_size != (lw, lh) {
                 gs.layer_surface.set_size(lw, lh);
                 gs.last_size = (lw, lh);
@@ -2795,10 +2807,15 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, u32> for RiverAppState 
             } => {
                 proxy.ack_configure(serial);
                 if modal_id == DRAG_GHOST_SURFACE_ID {
-                    if let Some(gs) = state.drag_ghost_surface.as_mut() {
+                    let should_render = if let Some(gs) = state.drag_ghost_surface.as_mut() {
                         gs.configured = true;
+                        gs.needs_render
+                    } else {
+                        false
+                    };
+                    if should_render {
+                        state.render_drag_ghost_surface(qh);
                     }
-                    state.render_drag_ghost_surface(qh);
                     return;
                 }
                 if (modal_id & BG_SURFACE_ID_BASE) != 0 {
@@ -3064,6 +3081,13 @@ impl Dispatch<wl_pointer::WlPointer, ()> for RiverAppState {
                 state.pointer_hud_surface = found;
                 state.pointer_x = surface_x as f32;
                 state.pointer_y = surface_y as f32;
+                if let Some(ref mut drag) = state.pending_hud_drag {
+                    if let Some((kind, oid)) = found {
+                        drag.surface = kind;
+                        drag.output_id = oid;
+                    }
+                    return;
+                }
                 if let Some((kind, oid)) = found
                     && kind != HudHitSurface::Bg
                 {
@@ -3099,7 +3123,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for RiverAppState {
                             .bg_surfaces
                             .get(&out_id)
                             .map(|s| s.height as f32)
-                            .or_else(|| state.outputs.get(&out_id).map(|o| o.height as f32))
+                            .or_else(|| state.outputs.get(&out_id).map(|o| o.bounds.height as f32))
                             .unwrap_or(0.0);
                         let bar_y = state
                             .bar_surfaces
@@ -3197,6 +3221,28 @@ impl Dispatch<wl_pointer::WlPointer, ()> for RiverAppState {
                                 let raw = state.host_state.borrow().live_hud_json.clone();
                                 let snap: Option<LiveHudSnapshot> =
                                     serde_json::from_str(&raw).ok();
+                                let is_empty_tile_frame = match (&hit.target, snap.as_ref()) {
+                                    (
+                                        HudHitTarget::Tab {
+                                            layer,
+                                            frame_id: Some(fid),
+                                            ..
+                                        },
+                                        Some(s),
+                                    ) if *layer == "tile" => s
+                                        .frames
+                                        .iter()
+                                        .find(|f| f.id == *fid)
+                                        .is_some_and(|f| f.tabs.is_empty()),
+                                    _ => false,
+                                };
+                                if is_empty_tile_frame {
+                                    if let Some(json) = fallback {
+                                        state.queued_events.push(QueuedJsEvent::HudClick(json));
+                                        state.request_manage_dirty_if_needed();
+                                    }
+                                    return;
+                                }
                                 let is_notion = snap.as_ref().is_some_and(|s| s.is_notion());
                                 let label = snap
                                     .as_ref()
@@ -3220,7 +3266,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for RiverAppState {
                                                             .tabs
                                                             .get(*tab_index)
                                                             .cloned()
-                                                            .or_else(|| Some(f.title.clone()));
+                                                            .or_else(|| f.tabs.get(f.active_tab).cloned());
                                                     }
                                                 }
                                             }
@@ -3300,13 +3346,13 @@ impl Dispatch<wl_pointer::WlPointer, ()> for RiverAppState {
                     .bg_surfaces
                     .get(&drag.output_id)
                     .map(|s| s.height as f32)
-                    .or_else(|| state.outputs.get(&drag.output_id).map(|o| o.height as f32))
+                    .or_else(|| state.outputs.get(&drag.output_id).map(|o| o.bounds.height as f32))
                     .unwrap_or(0.0);
                 let out_w = state
                     .bg_surfaces
                     .get(&drag.output_id)
                     .map(|s| s.width as f32)
-                    .or_else(|| state.outputs.get(&drag.output_id).map(|o| o.width as f32))
+                    .or_else(|| state.outputs.get(&drag.output_id).map(|o| o.bounds.width as f32))
                     .unwrap_or(0.0);
                 let bar_y = state
                     .bar_surfaces
@@ -3432,6 +3478,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for RiverAppState {
             wl_keyboard::Event::Leave { .. } => {
                 state.focused_modal_id = None;
                 state.held_key = None;
+                state.keyboard_mods = 0;
             }
             wl_keyboard::Event::RepeatInfo { rate, delay } => {
                 state.repeat_rate = rate;
