@@ -132,10 +132,23 @@ const KEY_GROUP_ALIASES: Record<string, string> = {
 };
 
 const KEY_GROUP_ACTIONS: Record<string, string[]> = {
-  nav: ['focus'],
-  split: ['split'],
-  move: ['shift'],
-  resize: ['resize', 'resize_mode'],
+  nav: [
+    'focus',
+    'cycle_all',
+    'cycle',
+    'cycle_ws',
+    'cycle_tab',
+    'notion_tab',
+    'notion_sub',
+    'focus_tab',
+    'scroll_tabs',
+    'cycle_monitor',
+    'jump_urgent',
+    'use_ws',
+  ],
+  split: ['split', 'explode', 'remove', 'create_frame'],
+  move: ['shift', 'move_tab', 'move_ws', 'scratchpad_move', 'send_ws', 'pull', 'attach_tags', 'tag'],
+  resize: ['resize', 'resize_mode', 'max_frame'],
 };
 
 export const RULE_ACTION_CLI_NAMES: Record<RuleActionKey, string> = {

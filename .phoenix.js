@@ -2500,7 +2500,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
       sessionHeaderQueued = true;
       const mode = STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm";
       chunk = `
-===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-22 17:05"} =====
+===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-22 17:30"} =====
 ` + chunk;
     }
     const script = [
@@ -4876,10 +4876,23 @@ tell application "System Events" to tell appearance preferences to get dark mode
     resize: "resize"
   };
   var KEY_GROUP_ACTIONS = {
-    nav: ["focus"],
-    split: ["split"],
-    move: ["shift"],
-    resize: ["resize", "resize_mode"]
+    nav: [
+      "focus",
+      "cycle_all",
+      "cycle",
+      "cycle_ws",
+      "cycle_tab",
+      "notion_tab",
+      "notion_sub",
+      "focus_tab",
+      "scroll_tabs",
+      "cycle_monitor",
+      "jump_urgent",
+      "use_ws"
+    ],
+    split: ["split", "explode", "remove", "create_frame"],
+    move: ["shift", "move_tab", "move_ws", "scratchpad_move", "send_ws", "pull", "attach_tags", "tag"],
+    resize: ["resize", "resize_mode", "max_frame"]
   };
   var RULE_ACTION_CLI_NAMES = {
     tag: "tag",
@@ -15019,8 +15032,10 @@ tell application "System Events" to tell appearance preferences to get dark mode
       pendingDefaultBindings.push({ spec, key, mods: [...modifiers], callback, label });
       return;
     }
+    const actionName = (label || "").split(/\s+/)[0] || "";
     const kh = new Key(key, modifiers, () => {
       if (STATE.wmPaused || STATE.hotkeysPassthrough || STATE.promptModal || STATE.helpSearchModal) return;
+      if (isManagedKeyInactive(spec, actionName, getActiveKeysInactiveForFocusedWindow())) return;
       callback();
     });
     kh.__spec = spec;
@@ -16800,8 +16815,10 @@ tell application "System Events" to tell appearance preferences to get dark mode
       });
     }
     for (const def of effectiveMap.values()) {
+      const actionName = (def.label || "").split(/\s+/)[0] || "";
       const kh = new Key(def.key, def.mods, () => {
         if (STATE.wmPaused || STATE.hotkeysPassthrough || STATE.promptModal || STATE.helpSearchModal) return;
+        if (isManagedKeyInactive(def.spec, actionName, getActiveKeysInactiveForFocusedWindow())) return;
         const prevAct = STATE.lastActionLabel;
         const prevNav = STATE.lastNavLabel;
         const displayLabel = def.label ? `${def.label} (${def.spec})` : def.spec;
@@ -20748,6 +20765,12 @@ tell application "System Events" to tell appearance preferences to get dark mode
   // src/modes.ts
   var activeMonitorDraft = null;
   var monitorDesignerModal = null;
+  function isManagedKeyInactive(spec, actionName, inactiveForApp) {
+    if (!inactiveForApp || inactiveForApp.mode === "none") return false;
+    const isExempt = Boolean(actionName) && inactiveForApp.exemptActions.has(actionName) || Boolean(spec) && inactiveForApp.exemptSpecs.has(spec);
+    if (isExempt) return false;
+    return inactiveForApp.mode === "all" || inactiveForApp.mode === "specs" && (Boolean(actionName) && inactiveForApp.disabledActions.has(actionName) || Boolean(spec) && inactiveForApp.disabledSpecs.has(spec));
+  }
   function syncManagedHotkeysRegistration() {
     const isPausedOrPassthrough = STATE.wmPaused || STATE.hotkeysPassthrough;
     const isInputOpen = Boolean(STATE.promptModal || STATE.helpSearchModal);
@@ -20767,13 +20790,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
         const tagged = kh;
         const spec = tagged.__spec || "";
         const actionName = (tagged.__label || "").split(/\s+/)[0] || "";
-        let disableThis = shouldDisable;
-        if (!disableThis && inactiveForApp && inactiveForApp.mode !== "none") {
-          const isExempt = Boolean(actionName) && inactiveForApp.exemptActions.has(actionName) || Boolean(spec) && inactiveForApp.exemptSpecs.has(spec);
-          if (!isExempt) {
-            disableThis = inactiveForApp.mode === "all" || inactiveForApp.mode === "specs" && (Boolean(actionName) && inactiveForApp.disabledActions.has(actionName) || Boolean(spec) && inactiveForApp.disabledSpecs.has(spec));
-          }
-        }
+        const disableThis = shouldDisable || isManagedKeyInactive(spec, actionName, inactiveForApp);
         if (disableThis) {
           kh.disable();
         } else {
@@ -23557,7 +23574,7 @@ ${pct}${padLine}`;
     const tSyncMs = Date.now() - tSync0;
     const tPostSyncScheduled = Date.now();
     STATE.startupDebugLog = [
-      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-22 17:05"}`,
+      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-22 17:30"}`,
       `scriptLoad=${tScriptMs}ms (registerEvents=${tEvMs}ms, registerKeys=${tKeyMs}ms)`,
       `firstTimerDelay=${tFirstTimerDelayMs}ms (expected ~50ms) | syncExistingWindows=${tSyncMs}ms`,
       syncReport

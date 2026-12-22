@@ -79,6 +79,7 @@ import {
   enterResizeMode,
   exitMonitorLayoutMode,
   exitResizeMode,
+  isManagedKeyInactive,
   syncManagedHotkeysRegistration,
   toggleHotkeysPassthrough,
   togglePauseWindowManagement,
@@ -114,6 +115,7 @@ import {
   execOnTagCommand,
   executeRuleCommand,
   executeUnruleCommand,
+  getActiveKeysInactiveForFocusedWindow,
   setRulesAutoApply,
   unapplyRulesFromOpenWindows,
 } from './rules';
@@ -305,8 +307,10 @@ export function bindKey(
     pendingDefaultBindings.push({ spec, key, mods: [...modifiers], callback, label });
     return;
   }
+  const actionName = (label || '').split(/\s+/)[0] || '';
   const kh = new Key(key, modifiers, () => {
     if (STATE.wmPaused || STATE.hotkeysPassthrough || STATE.promptModal || STATE.helpSearchModal) return;
+    if (isManagedKeyInactive(spec, actionName, getActiveKeysInactiveForFocusedWindow())) return;
     callback();
   });
   (kh as Key & { __spec?: string; __label?: string }).__spec = spec;
@@ -2235,8 +2239,10 @@ export function registerModeKeybindings(): void {
 
   // Instantiate final Carbon hotkeys
   for (const def of effectiveMap.values()) {
+    const actionName = (def.label || '').split(/\s+/)[0] || '';
     const kh = new Key(def.key, def.mods, () => {
       if (STATE.wmPaused || STATE.hotkeysPassthrough || STATE.promptModal || STATE.helpSearchModal) return;
+      if (isManagedKeyInactive(def.spec, actionName, getActiveKeysInactiveForFocusedWindow())) return;
       const prevAct = STATE.lastActionLabel;
       const prevNav = STATE.lastNavLabel;
       const displayLabel = def.label ? `${def.label} (${def.spec})` : def.spec;

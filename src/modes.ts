@@ -12,7 +12,7 @@ import {
 import { buildAsciiSplitMap, notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
 import { applyLayout } from './layout';
 import { closeHelpOverlay, syncWindowKeybindings } from './prompts';
-import { getActiveKeysInactiveForFocusedWindow } from './rules';
+import { ActiveKeysInactiveState, getActiveKeysInactiveForFocusedWindow } from './rules';
 import {
   STATE,
   currentScreen,
@@ -52,6 +52,24 @@ import type { CardinalDirection, SplitDirection } from './types/wm';
 let activeMonitorDraft: MonitorLayoutDraft | null = null;
 let monitorDesignerModal: Modal | null = null;
 
+export function isManagedKeyInactive(
+  spec: string,
+  actionName: string,
+  inactiveForApp: ActiveKeysInactiveState | null
+): boolean {
+  if (!inactiveForApp || inactiveForApp.mode === 'none') return false;
+  const isExempt =
+    (Boolean(actionName) && inactiveForApp.exemptActions.has(actionName)) ||
+    (Boolean(spec) && inactiveForApp.exemptSpecs.has(spec));
+  if (isExempt) return false;
+  return (
+    inactiveForApp.mode === 'all' ||
+    (inactiveForApp.mode === 'specs' &&
+      ((Boolean(actionName) && inactiveForApp.disabledActions.has(actionName)) ||
+        (Boolean(spec) && inactiveForApp.disabledSpecs.has(spec))))
+  );
+}
+
 /**
  * Unregisters (kh.disable()) all managed Alt+ / Alt+Shift+ hotkeys from Carbon whenever
  * either wmPaused (Alt+F12) OR hotkeysPassthrough (Alt+Shift+F12) is active, so macOS apps
@@ -77,19 +95,7 @@ export function syncManagedHotkeysRegistration(): void {
       const tagged = kh as Key & { __spec?: string; __label?: string };
       const spec = tagged.__spec || '';
       const actionName = (tagged.__label || '').split(/\s+/)[0] || '';
-      let disableThis = shouldDisable;
-      if (!disableThis && inactiveForApp && inactiveForApp.mode !== 'none') {
-        const isExempt =
-          (Boolean(actionName) && inactiveForApp.exemptActions.has(actionName)) ||
-          (Boolean(spec) && inactiveForApp.exemptSpecs.has(spec));
-        if (!isExempt) {
-          disableThis =
-            inactiveForApp.mode === 'all' ||
-            (inactiveForApp.mode === 'specs' &&
-              ((Boolean(actionName) && inactiveForApp.disabledActions.has(actionName)) ||
-                (Boolean(spec) && inactiveForApp.disabledSpecs.has(spec))));
-        }
-      }
+      const disableThis = shouldDisable || isManagedKeyInactive(spec, actionName, inactiveForApp);
       if (disableThis) {
         kh.disable();
       } else {
