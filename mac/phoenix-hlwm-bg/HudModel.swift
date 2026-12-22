@@ -239,19 +239,23 @@ func clockMinuteBucket() -> UInt64 {
     UInt64(max(0, Int64(Date().timeIntervalSince1970))) / 60
 }
 
-func formatLocalClockParts() -> (String, String, String) {
+func formatLocalClockParts() -> (String, String, String, String, String) {
     var now = time(nil)
     var tm = tm()
     guard localtime_r(&now, &tm) != nil else {
-        return ("", "", "")
+        return ("", "", "", "", "")
     }
     let rawHour = Int(tm.tm_hour)
     let hour12 = (rawHour % 12 == 0) ? 12 : (rawHour % 12)
-    let ampm = rawHour >= 12 ? "PM" : "AM"
-    let hhmm = String(format: "%02d:%02d %@", hour12, tm.tm_min, ampm)
-    let midDate = String(format: ", %04d-%02d-", tm.tm_year + 1900, tm.tm_mon + 1)
+    let ampm = rawHour >= 12 ? "pm" : "am"
+    let days = ["su", "mo", "tu", "we", "th", "fr", "sa"]
+    let wday = Int(tm.tm_wday)
+    let dow = (wday >= 0 && wday < days.count) ? days[wday] : ""
+    let hour = String(format: "%d", hour12)
+    let minAmPm = String(format: ":%02d%@", tm.tm_min, ampm)
+    let yearMonth = String(format: "%04d-%02d-", tm.tm_year + 1900, tm.tm_mon + 1)
     let dd = String(format: "%02d", tm.tm_mday)
-    return (hhmm, midDate, dd)
+    return (hour, minAmPm, yearMonth, dd, dow)
 }
 
 extension NSColor {

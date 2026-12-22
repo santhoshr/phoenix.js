@@ -567,18 +567,24 @@ public sealed class TopBarForm : Form
         // Compute right-aligned clock and status badges first so title, ws_bar,
         // and center-aligned headerTabs stay clear of badges and the clock.
         var now = DateTime.Now;
-        string hhmm = now.ToString("hh:mm tt", CultureInfo.InvariantCulture);
-        string midDate = now.ToString(", yyyy-MM-", CultureInfo.InvariantCulture);
+        string hour = now.ToString("%h", CultureInfo.InvariantCulture);
+        string minAmPm = now.ToString(":mm", CultureInfo.InvariantCulture) + (now.Hour >= 12 ? "pm" : "am");
+        string yearMonth = now.ToString("yyyy-MM-", CultureInfo.InvariantCulture);
         string dd = now.ToString("dd", CultureInfo.InvariantCulture);
+        string dow = now.ToString("ddd", CultureInfo.InvariantCulture)[..2].ToLowerInvariant();
         const string sepL = "| ";
+        const string sepMid = " | ";
         const string sepR = " |";
 
         int wSepL = MeasureWidth(g, sepL);
-        int wHm = MeasureWidth(g, hhmm);
-        int wMid = MeasureWidth(g, midDate);
+        int wHr = MeasureWidth(g, hour);
+        int wMin = MeasureWidth(g, minAmPm);
+        int wSepMid = MeasureWidth(g, sepMid);
+        int wYm = MeasureWidth(g, yearMonth);
         int wDd = MeasureWidth(g, dd);
+        int wDow = MeasureWidth(g, dow);
         int wSepR = MeasureWidth(g, sepR);
-        int totalW = wSepL + wHm + wMid + wDd + wSepR;
+        int totalW = wSepL + wHr + wMin + wSepMid + wYm + wDd + wDow + wSepR;
 
         int clockX = Math.Max(cursorX + 8, Width - totalW - (int)Math.Round(6.0f * scale));
         int rx = clockX;
@@ -604,7 +610,7 @@ public sealed class TopBarForm : Form
                 {
                     g.FillRectangle(activeBrush, bx, contentY, bw, contentH);
                 }
-                DrawSegment(g, text, bx + badgePad, tw, highlight ? OccupiedTagFg : titleFg, contentY, contentH);
+                DrawSegment(g, text, bx + badgePad, tw, highlight ? OccupiedTagFg : dateMidFg, contentY, contentH);
                 _hitRegions.Add(new HitRegion(new Rectangle(bx, contentY, bw, contentH), "badge", Badge: badgeId));
                 badgeRight = bx - badgeGap;
             }
@@ -616,7 +622,7 @@ public sealed class TopBarForm : Form
                 int bx = badgeRight - bw;
                 if (bx <= cursorX + 4) return;
                 g.FillRectangle(highlight ? activeBrush : panelBrush, bx, contentY + 1, bw, Math.Max(1, contentH - 2));
-                DrawSegment(g, text, bx + badgePad, tw, highlight ? OccupiedTagFg : titleFg, contentY, contentH);
+                DrawSegment(g, text, bx + badgePad, tw, highlight ? OccupiedTagFg : dateMidFg, contentY, contentH);
                 _hitRegions.Add(new HitRegion(new Rectangle(bx, contentY, bw, contentH), "panel", Badge: panelId));
                 badgeRight = bx - badgeGap;
             }
@@ -626,6 +632,7 @@ public sealed class TopBarForm : Form
             bool hasVmBadge = snap.VmCount > 0;
             if (hasVmBadge) DrawBadge($"VM:{snap.VmCount}", "vm", snap.VmActive);
 
+            DrawPanelBtn("D/L", "theme");
             DrawPanelBtn("BG", "bg");
             DrawPanelBtn("HUD", "hud", snap.HudVisible);
             DrawPanelBtn("$", "shell");
@@ -642,9 +649,12 @@ public sealed class TopBarForm : Form
         }
 
         DrawSegment(g, sepL, rx, wSepL, sepColor, contentY, contentH); rx += wSepL;
-        DrawSegment(g, hhmm, rx, wHm, titleFg, contentY, contentH); rx += wHm;
-        DrawSegment(g, midDate, rx, wMid, dateMidFg, contentY, contentH); rx += wMid;
+        DrawSegment(g, hour, rx, wHr, titleFg, contentY, contentH); rx += wHr;
+        DrawSegment(g, minAmPm, rx, wMin, dateMidFg, contentY, contentH); rx += wMin;
+        DrawSegment(g, sepMid, rx, wSepMid, sepColor, contentY, contentH); rx += wSepMid;
+        DrawSegment(g, yearMonth, rx, wYm, dateMidFg, contentY, contentH); rx += wYm;
         DrawSegment(g, dd, rx, wDd, titleFg, contentY, contentH); rx += wDd;
+        DrawSegment(g, dow, rx, wDow, dateMidFg, contentY, contentH); rx += wDow;
         DrawSegment(g, sepR, rx, wSepR, sepColor, contentY, contentH);
 
         if (snap is not null)

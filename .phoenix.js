@@ -2470,7 +2470,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
       sessionHeaderQueued = true;
       const mode = STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm";
       chunk = `
-===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-22 16:02"} =====
+===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-22 16:32"} =====
 ` + chunk;
     }
     const script = [
@@ -22872,6 +22872,12 @@ ${pct}${padLine}`;
           reloadDesktopBg();
           break;
         }
+        case "theme": {
+          setSystemTheme("toggle", (res) => {
+            notifyToast(res.message, 1.8);
+          });
+          break;
+        }
       }
       return;
     }
@@ -23513,7 +23519,7 @@ ${pct}${padLine}`;
     const tSyncMs = Date.now() - tSync0;
     const tPostSyncScheduled = Date.now();
     STATE.startupDebugLog = [
-      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-22 16:02"}`,
+      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-22 16:32"}`,
       `scriptLoad=${tScriptMs}ms (registerEvents=${tEvMs}ms, registerKeys=${tKeyMs}ms)`,
       `firstTimerDelay=${tFirstTimerDelayMs}ms (expected ~50ms) | syncExistingWindows=${tSyncMs}ms`,
       syncReport

@@ -1492,17 +1492,21 @@ impl TopBarRenderer {
         }
 
         // Compute right-aligned clock bounds first so centered header_tabs stay clear
-        let (hhmm, mid_date, dd) = format_local_clock_parts();
+        let (hour, min_ampm, year_month, dd, dow) = format_local_clock_parts();
         let mut clock_x = (px_w as f32) - (6.0 * scale);
-        if !hhmm.is_empty() {
+        if !hour.is_empty() {
             let sep_l = "| ";
+            let sep_mid = " | ";
             let sep_r = " |";
             let w_sep_l = self.measure_text_width(sep_l, font_size, line_h);
-            let w_hm = self.measure_text_width(&hhmm, font_size, line_h);
-            let w_mid = self.measure_text_width(&mid_date, font_size, line_h);
+            let w_hr = self.measure_text_width(&hour, font_size, line_h);
+            let w_min = self.measure_text_width(&min_ampm, font_size, line_h);
+            let w_sep_mid = self.measure_text_width(sep_mid, font_size, line_h);
+            let w_ym = self.measure_text_width(&year_month, font_size, line_h);
             let w_dd = self.measure_text_width(&dd, font_size, line_h);
+            let w_dow = self.measure_text_width(&dow, font_size, line_h);
             let w_sep_r = self.measure_text_width(sep_r, font_size, line_h);
-            let total_w = w_sep_l + w_hm + w_mid + w_dd + w_sep_r;
+            let total_w = w_sep_l + w_hr + w_min + w_sep_mid + w_ym + w_dd + w_dow + w_sep_r;
             clock_x = ((px_w as f32) - total_w - (6.0 * scale)).max(cursor_x + 8.0);
             let mut rx = clock_x;
 
@@ -1538,7 +1542,7 @@ impl TopBarRenderer {
                         if highlight {
                             TextColor::rgb(0xff, 0xff, 0xff)
                         } else {
-                            title_fg
+                            date_mid_fg
                         },
                     );
                     self.push_hit(
@@ -1594,7 +1598,7 @@ impl TopBarRenderer {
                         if highlight {
                             TextColor::rgb(0xff, 0xff, 0xff)
                         } else {
-                            title_fg
+                            date_mid_fg
                         },
                     );
                     self.push_hit(
@@ -1611,6 +1615,7 @@ impl TopBarRenderer {
                     badge_right = bx - badge_gap;
                 };
 
+                draw_panel_btn("D/L", "theme", false);
                 draw_panel_btn("BG", "bg", false);
                 draw_panel_btn("HUD", "hud", s.hud_visible);
                 draw_panel_btn("$", "shell", false);
@@ -1630,12 +1635,18 @@ impl TopBarRenderer {
 
             self.draw_text(&mut pixmap, sep_l, rx.round() as i32, text_y, font_size, line_h, sep_color);
             rx += w_sep_l;
-            self.draw_text(&mut pixmap, &hhmm, rx.round() as i32, text_y, font_size, line_h, title_fg);
-            rx += w_hm;
-            self.draw_text(&mut pixmap, &mid_date, rx.round() as i32, text_y, font_size, line_h, date_mid_fg);
-            rx += w_mid;
+            self.draw_text(&mut pixmap, &hour, rx.round() as i32, text_y, font_size, line_h, title_fg);
+            rx += w_hr;
+            self.draw_text(&mut pixmap, &min_ampm, rx.round() as i32, text_y, font_size, line_h, date_mid_fg);
+            rx += w_min;
+            self.draw_text(&mut pixmap, sep_mid, rx.round() as i32, text_y, font_size, line_h, sep_color);
+            rx += w_sep_mid;
+            self.draw_text(&mut pixmap, &year_month, rx.round() as i32, text_y, font_size, line_h, date_mid_fg);
+            rx += w_ym;
             self.draw_text(&mut pixmap, &dd, rx.round() as i32, text_y, font_size, line_h, title_fg);
             rx += w_dd;
+            self.draw_text(&mut pixmap, &dow, rx.round() as i32, text_y, font_size, line_h, date_mid_fg);
+            rx += w_dow;
             self.draw_text(&mut pixmap, sep_r, rx.round() as i32, text_y, font_size, line_h, sep_color);
             clock_x = right_limit_x;
         }
@@ -2700,7 +2711,7 @@ pub fn clock_minute_bucket() -> u64 {
         .unwrap_or(0)
 }
 
-fn format_local_clock_parts() -> (String, String, String) {
+fn format_local_clock_parts() -> (String, String, String, String, String) {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -2713,15 +2724,22 @@ fn format_local_clock_parts() -> (String, String, String) {
                 0 => 12,
                 h => h,
             };
-            let ampm = if tm.tm_hour >= 12 { "PM" } else { "AM" };
+            let ampm = if tm.tm_hour >= 12 { "pm" } else { "am" };
+            let days = ["su", "mo", "tu", "we", "th", "fr", "sa"];
+            let dow = days
+                .get(tm.tm_wday as usize)
+                .map(|d| (*d).to_string())
+                .unwrap_or_default();
             return (
-                format!("{:02}:{:02} {}", hour12, tm.tm_min, ampm),
-                format!(", {:04}-{:02}-", tm.tm_year + 1900, tm.tm_mon + 1),
+                format!("{}", hour12),
+                format!(":{:02}{}", tm.tm_min, ampm),
+                format!("{:04}-{:02}-", tm.tm_year + 1900, tm.tm_mon + 1),
                 format!("{:02}", tm.tm_mday),
+                dow,
             );
         }
     }
-    (String::new(), String::new(), String::new())
+    (String::new(), String::new(), String::new(), String::new(), String::new())
 }
 
 #[repr(C)]

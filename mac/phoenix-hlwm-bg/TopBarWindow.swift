@@ -358,30 +358,40 @@ final class TopBarView: NSView {
 
         // Compute right-aligned clock, status badges, and panel buttons first so title,
         // ws_bar, and centered headerTabs never collide with them.
-        let (hhmm, midDate, dd) = formatLocalClockParts()
+        let (hour, minAmPm, yearMonth, dd, dow) = formatLocalClockParts()
         var clockX = barW - 6.0
         var rightLimitX = barW - 6.0
-        if !hhmm.isEmpty {
+        if !hour.isEmpty {
             let sepL = "| "
+            let sepMid = " | "
             let sepR = " |"
             let wSepL = measure(sepL).width
-            let wHm = measure(hhmm).width
-            let wMid = measure(midDate).width
+            let wHr = measure(hour).width
+            let wMin = measure(minAmPm).width
+            let wSepMid = measure(sepMid).width
+            let wYm = measure(yearMonth).width
             let wDd = measure(dd).width
+            let wDow = measure(dow).width
             let wSepR = measure(sepR).width
-            let totalW = wSepL + wHm + wMid + wDd + wSepR
+            let totalW = wSepL + wHr + wMin + wSepMid + wYm + wDd + wDow + wSepR
             clockX = max(cursorX + 8.0, barW - totalW - 6.0)
             rightLimitX = clockX - 6.0
             var rx = clockX
 
             drawText(sepL, x: rx, y: wsTextY, color: sepFg)
             rx += wSepL
-            drawText(hhmm, x: rx, y: wsTextY, color: titleFg)
-            rx += wHm
-            drawText(midDate, x: rx, y: wsTextY, color: dateMidFg)
-            rx += wMid
+            drawText(hour, x: rx, y: wsTextY, color: titleFg)
+            rx += wHr
+            drawText(minAmPm, x: rx, y: wsTextY, color: dateMidFg)
+            rx += wMin
+            drawText(sepMid, x: rx, y: wsTextY, color: sepFg)
+            rx += wSepMid
+            drawText(yearMonth, x: rx, y: wsTextY, color: dateMidFg)
+            rx += wYm
             drawText(dd, x: rx, y: wsTextY, color: titleFg)
             rx += wDd
+            drawText(dow, x: rx, y: wsTextY, color: dateMidFg)
+            rx += wDow
             drawText(sepR, x: rx, y: wsTextY, color: sepFg)
         }
 
@@ -403,7 +413,7 @@ final class TopBarView: NSView {
                     ctx.setFillColor(activeTagBg.cgColor)
                     ctx.fill(CGRect(x: bx, y: contentY, width: bw, height: contentH))
                 }
-                drawText(text, x: bx + badgePad, y: wsTextY, color: highlight ? .hlwmTagOccupiedFg : titleFg)
+                drawText(text, x: bx + badgePad, y: wsTextY, color: highlight ? .hlwmTagOccupiedFg : dateMidFg)
                 hitRegions.append(HitRegion(rect: CGRect(x: bx, y: contentY, width: bw, height: contentH), kind: "badge", badge: badgeId))
                 badgeRight = bx - badgeGap
             }
@@ -415,7 +425,7 @@ final class TopBarView: NSView {
                 guard bx > cursorX + 4.0 else { return }
                 ctx.setFillColor(highlight ? activeTagBg.cgColor : panelBg)
                 ctx.fill(CGRect(x: bx, y: contentY + 1.0, width: bw, height: max(1.0, contentH - 2.0)))
-                drawText(text, x: bx + badgePad, y: wsTextY, color: highlight ? .hlwmTagOccupiedFg : titleFg)
+                drawText(text, x: bx + badgePad, y: wsTextY, color: highlight ? .hlwmTagOccupiedFg : dateMidFg)
                 hitRegions.append(HitRegion(rect: CGRect(x: bx, y: contentY, width: bw, height: contentH), kind: "panel", badge: panelId))
                 badgeRight = bx - badgeGap
             }
@@ -431,6 +441,7 @@ final class TopBarView: NSView {
             }
 
             // Panel & overlay toggle buttons (right-to-left)
+            drawPanelBtn("D/L", "theme")
             drawPanelBtn("BG", "bg")
             drawPanelBtn("HUD", "hud", highlight: snap.hudVisible ?? false)
             drawPanelBtn("$", "shell")

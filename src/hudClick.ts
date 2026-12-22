@@ -4,6 +4,7 @@ import { dlog } from './debug';
 import { notifyToast, reloadDesktopBg, renderPersistentHUD } from './hud';
 import { applyLayout, focusWindowReliably } from './layout';
 import { enterMonitorLayoutMode, exitMonitorLayoutMode } from './modes';
+import { setSystemTheme } from './platform';
 import { saveUserPrefs } from './userPrefs';
 import {
   closeActiveInputPrompt,
@@ -73,7 +74,7 @@ export type HudTabMoveDestination =
   | { kind: 'badge'; badge: 'sp' | 'float' }
   | { kind: 'point'; nx: number; ny: number };
 
-export type HudPanelId = 'cmd' | 'help' | 'rules' | 'goto' | 'ws' | 'vm' | 'mon' | 'kb' | 'shell' | 'hud' | 'bg';
+export type HudPanelId = 'cmd' | 'help' | 'rules' | 'goto' | 'ws' | 'vm' | 'mon' | 'kb' | 'shell' | 'hud' | 'bg' | 'theme';
 
 export type HudClickEvent =
   | { kind: 'ws'; screen?: string; index: number }
@@ -363,6 +364,12 @@ export function handleHudClickEvent(ev: HudClickEvent): void {
       }
       case 'bg': {
         reloadDesktopBg();
+        break;
+      }
+      case 'theme': {
+        setSystemTheme('toggle', (res) => {
+          notifyToast(res.message, 1.8);
+        });
         break;
       }
     }
