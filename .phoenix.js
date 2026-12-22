@@ -2422,7 +2422,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
       sessionHeaderQueued = true;
       const mode = STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm";
       chunk = `
-===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-22 08:44"} =====
+===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-22 08:55"} =====
 ` + chunk;
     }
     const script = [
@@ -3722,18 +3722,25 @@ tell application "System Events" to tell appearance preferences to get dark mode
   }
   function getFocusedFloatingWindow() {
     try {
+      if (STATE.armedEmptyFrame) return null;
       const fw = Window.focused();
       if (!fw) return null;
       const h = registerWindow(fw);
-      if (!h) return null;
+      if (!h || STATE.parked.has(h)) return null;
       const scr = fw.screen() || currentScreen();
       if (!scr) return null;
       const ss = getScreenState(scr);
       const spFocused = Boolean(ss && ss.scratchpad.visible && ss.scratchpad.focused);
+      const visibleWsIndices = ss ? getVisibleWorkspaceIndices(ss) : null;
       if (STATE.floating.has(h)) {
         if (spFocused) {
           const lp = STATE.windows[h]?.lastPlacement;
           if (!lp || !lp.isScratchpad) return null;
+        } else if (ss && visibleWsIndices && !STATE.pinnedWindows.has(h)) {
+          const lp = STATE.windows[h]?.lastPlacement;
+          if (lp && !lp.isScratchpad && lp.wsIndex !== ss.activeWsIndex && !visibleWsIndices.has(lp.wsIndex)) {
+            return null;
+          }
         }
         return { win: fw, hash: h, screen: scr };
       }
@@ -3747,7 +3754,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
         return null;
       }
       const loc = findWindowLocation(h);
-      if (loc && loc.type === "workspace" && loc.workspace.floating) {
+      if (loc && loc.type === "workspace" && loc.workspace.floating && (!ss || !visibleWsIndices || loc.workspace.index === ss.activeWsIndex || visibleWsIndices.has(loc.workspace.index))) {
         return { win: fw, hash: h, screen: scr };
       }
       return null;
@@ -21696,6 +21703,7 @@ ${pct}${padLine}`;
     return STATE.focusHistory.length > 0 ? STATE.focusHistory[0] : null;
   }
   function focusFrameTabInContainer(scr, ss, frame, tabIndex, opts) {
+    const wasSpVisible = Boolean(ss.scratchpad.visible);
     if (opts.isScratchpad) {
       ss.scratchpad.visible = true;
       ss.scratchpad.focused = true;
@@ -21739,7 +21747,11 @@ ${pct}${padLine}`;
         originWinHash: getCurrentFocusedHash(),
         timestamp: nowMs()
       };
-      applyLayout(scr, { forceResize: false, raiseAll: false, raiseActive: false, focusActive: false });
+      if (opts.isScratchpad && !wasSpVisible) {
+        applyLayout(scr, { forceResize: false, raiseAll: false, raiseActive: false, focusActive: false });
+      } else {
+        renderPersistentHUD(scr);
+      }
     }
     return true;
   }
@@ -22033,7 +22045,7 @@ ${pct}${padLine}`;
     const tSyncMs = Date.now() - tSync0;
     const tPostSyncScheduled = Date.now();
     STATE.startupDebugLog = [
-      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-22 08:44"}`,
+      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-22 08:55"}`,
       `scriptLoad=${tScriptMs}ms (registerEvents=${tEvMs}ms, registerKeys=${tKeyMs}ms)`,
       `firstTimerDelay=${tFirstTimerDelayMs}ms (expected ~50ms) | syncExistingWindows=${tSyncMs}ms`,
       syncReport

@@ -28,13 +28,15 @@ public sealed class DesktopBgForm : Form
     private const uint SwpNoActivate = 0x0010;
     private static readonly nint HwndBottom = 1;
 
+    // Pre-blended opaque rim colors over DesktopGreen (#5A8E3A) so PaintHerbstluftwm
+    // can paint with CompositingMode.SourceCopy without software per-pixel alpha blending.
     private static readonly Color DesktopGreen = Color.FromArgb(0xFF, 0x5A, 0x8E, 0x3A);
-    private static readonly SolidBrush ActiveInnerBrush = new(Color.FromArgb(0xAA, 0x34, 0x5F, 0x0C));
-    private static readonly SolidBrush ActiveOuterBrush = new(Color.FromArgb(0xCC, 0x22, 0x22, 0x22));
-    private static readonly SolidBrush NormalInnerBrush = new(Color.FromArgb(0xAA, 0x56, 0x56, 0x56));
-    private static readonly SolidBrush NormalOuterBrush = new(Color.FromArgb(0xCC, 0x10, 0x10, 0x10));
-    private static readonly SolidBrush UrgentInnerBrush = new(Color.FromArgb(0xDD, 0x78, 0x11, 0xA1));
-    private static readonly SolidBrush UrgentOuterBrush = new(Color.FromArgb(0xEE, 0x9A, 0x65, 0xB0));
+    private static readonly SolidBrush ActiveInnerBrush = new(Color.FromArgb(0xFF, 0x41, 0x6F, 0x1B));
+    private static readonly SolidBrush ActiveOuterBrush = new(Color.FromArgb(0xFF, 0x2D, 0x38, 0x27));
+    private static readonly SolidBrush NormalInnerBrush = new(Color.FromArgb(0xFF, 0x57, 0x69, 0x4D));
+    private static readonly SolidBrush NormalOuterBrush = new(Color.FromArgb(0xFF, 0x1F, 0x29, 0x18));
+    private static readonly SolidBrush UrgentInnerBrush = new(Color.FromArgb(0xFF, 0x74, 0x22, 0x93));
+    private static readonly SolidBrush UrgentOuterBrush = new(Color.FromArgb(0xFF, 0x96, 0x68, 0xA8));
 
     // NotionWM look_newviolet HiDPI palette (used ONLY when mode == "notion")
     private static readonly Color NotionDesktopBg = Color.FromArgb(0xFF, 0x1C, 0x1C, 0x22);
@@ -76,7 +78,9 @@ public sealed class DesktopBgForm : Form
 
     private LiveHudSnapshot? _snapshot;
     private Rectangle _targetBounds;
-    private Bitmap? _backBuffer;
+    private BufferedGraphics? _backBuffer;
+    private int _bufferWidth;
+    private int _bufferHeight;
     private int _renderedDpi;
     private bool _bufferDirty = true;
     private Font? _tabFont;
@@ -281,34 +285,26 @@ public sealed class DesktopBgForm : Form
         if (w <= 0 || h <= 0) return;
 
         int dpi = DeviceDpi;
-        if (_bufferDirty || _backBuffer is null || _backBuffer.Width != w || _backBuffer.Height != h || _renderedDpi != dpi)
+        if (_bufferDirty || _backBuffer is null || _bufferWidth != w || _bufferHeight != h || _renderedDpi != dpi)
         {
-            RebuildBackBuffer(w, h, dpi);
+            RebuildBackBuffer(e.Graphics, w, h, dpi);
         }
 
-        if (_backBuffer is null) return;
-
-        var clip = Rectangle.Intersect(e.ClipRectangle, new Rectangle(0, 0, w, h));
-        if (clip.Width <= 0 || clip.Height <= 0)
-        {
-            clip = new Rectangle(0, 0, w, h);
-        }
-
-        e.Graphics.CompositingMode = CompositingMode.SourceCopy;
-        e.Graphics.InterpolationMode = InterpolationMode.NearestNeighbor;
-        e.Graphics.DrawImage(_backBuffer, clip, clip, GraphicsUnit.Pixel);
+        _backBuffer?.Render(e.Graphics);
     }
 
-    private void RebuildBackBuffer(int w, int h, int dpi)
+    private void RebuildBackBuffer(Graphics targetGraphics, int w, int h, int dpi)
     {
-        if (_backBuffer is null || _backBuffer.Width != w || _backBuffer.Height != h)
+        if (_backBuffer is null || _bufferWidth != w || _bufferHeight != h)
         {
             _backBuffer?.Dispose();
-            _backBuffer = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+            _backBuffer = BufferedGraphicsManager.Current.Allocate(targetGraphics, new Rectangle(0, 0, w, h));
+            _bufferWidth = w;
+            _bufferHeight = h;
         }
 
-        using var g = Graphics.FromImage(_backBuffer);
-        g.CompositingMode = CompositingMode.SourceOver;
+        var g = _backBuffer.Graphics;
+        g.CompositingMode = CompositingMode.SourceCopy;
         g.SmoothingMode = SmoothingMode.None;
 
         var snap = _snapshot;
@@ -606,6 +602,8 @@ public sealed class DesktopBgForm : Form
         {
             _backBuffer?.Dispose();
             _backBuffer = null;
+            _bufferWidth = 0;
+            _bufferHeight = 0;
             _tabFont?.Dispose();
             _tabBoldFont?.Dispose();
         }

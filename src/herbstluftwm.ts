@@ -19,6 +19,7 @@ import {
   getEffectiveVmBounds,
   getFocusedVirtualMonitor,
   getScreenState,
+  getVisibleWorkspaceIndices,
   isVirtualMonitorActiveForCurrentWs,
   nextNodeId,
   nowMs,
@@ -349,19 +350,26 @@ export function hlwmToggleWorkspaceFloating(): void {
 
 export function getFocusedFloatingWindow(): { win: Window; hash: number; screen: Screen } | null {
   try {
+    if (STATE.armedEmptyFrame) return null;
     const fw = Window.focused();
     if (!fw) return null;
     const h = registerWindow(fw);
-    if (!h) return null;
+    if (!h || STATE.parked.has(h)) return null;
     const scr = fw.screen() || currentScreen();
     if (!scr) return null;
     const ss = getScreenState(scr);
     const spFocused = Boolean(ss && ss.scratchpad.visible && ss.scratchpad.focused);
+    const visibleWsIndices = ss ? getVisibleWorkspaceIndices(ss) : null;
 
     if (STATE.floating.has(h)) {
       if (spFocused) {
         const lp = STATE.windows[h]?.lastPlacement;
         if (!lp || !lp.isScratchpad) return null;
+      } else if (ss && visibleWsIndices && !STATE.pinnedWindows.has(h)) {
+        const lp = STATE.windows[h]?.lastPlacement;
+        if (lp && !lp.isScratchpad && lp.wsIndex !== ss.activeWsIndex && !visibleWsIndices.has(lp.wsIndex)) {
+          return null;
+        }
       }
       return { win: fw, hash: h, screen: scr };
     }
@@ -375,7 +383,12 @@ export function getFocusedFloatingWindow(): { win: Window; hash: number; screen:
       return null;
     }
     const loc = findWindowLocation(h);
-    if (loc && loc.type === 'workspace' && loc.workspace.floating) {
+    if (
+      loc &&
+      loc.type === 'workspace' &&
+      loc.workspace.floating &&
+      (!ss || !visibleWsIndices || loc.workspace.index === ss.activeWsIndex || visibleWsIndices.has(loc.workspace.index))
+    ) {
       return { win: fw, hash: h, screen: scr };
     }
     return null;

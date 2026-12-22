@@ -1,4 +1,5 @@
 import { toggleScratchpad } from './actions';
+import { renderPersistentHUD } from './hud';
 import { applyLayout, focusWindowReliably } from './layout';
 import { queryGoToWindow, queryVirtualMonitor } from './prompts';
 import {
@@ -55,6 +56,7 @@ function focusFrameTabInContainer(
   tabIndex: number,
   opts: { isScratchpad: boolean; vmId: string | null; ws: WorkspaceState | null; isFloating: boolean }
 ): boolean {
+  const wasSpVisible = Boolean(ss.scratchpad.visible);
   if (opts.isScratchpad) {
     ss.scratchpad.visible = true;
     ss.scratchpad.focused = true;
@@ -99,7 +101,11 @@ function focusFrameTabInContainer(
       originWinHash: getCurrentFocusedHash(),
       timestamp: nowMs(),
     };
-    applyLayout(scr, { forceResize: false, raiseAll: false, raiseActive: false, focusActive: false });
+    if (opts.isScratchpad && !wasSpVisible) {
+      applyLayout(scr, { forceResize: false, raiseAll: false, raiseActive: false, focusActive: false });
+    } else {
+      renderPersistentHUD(scr);
+    }
   }
   return true;
 }
