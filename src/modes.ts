@@ -7,8 +7,7 @@ import {
   hlwmResizeFloatingWindow,
   hlwmResizePseudotileWindow,
   hlwmShiftFloatingWindow,
-  resetFocusedFloatingWindow,
-  resetFocusedPseudotileWindow,
+  resetFocusedSizeOrSplit,
 } from './herbstluftwm';
 import { buildAsciiSplitMap, notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
 import { applyLayout } from './layout';
@@ -254,26 +253,7 @@ export function enterResizeMode(): void {
   });
 
   bindTemp('=', [], () => {
-    if (resetFocusedFloatingWindow()) return;
-    if (resetFocusedPseudotileWindow()) return;
-    const ctx = getActiveTreeContext();
-    let changed = false;
-    const match = findNearestAncestorSplit(ctx.root, ctx.activeFrameId, null);
-    if (match) {
-      match.split.ratio = 0.5;
-      changed = true;
-    }
-    if (ctx.isScratchpad) {
-      ctx.screenState.scratchpad.box = { x: 0.14, y: 0.14, w: 0.72, h: 0.72 };
-      changed = true;
-    }
-    if (ctx.virtualMonitor) {
-      ctx.virtualMonitor.box = { x: 0.14, y: 0.14, w: 0.72, h: 0.72 };
-      changed = true;
-    }
-    if (changed) {
-      applyLayout(ctx.screen, { forceResize: true, focusActive: false });
-    }
+    resetFocusedSizeOrSplit();
   });
 
   bindTemp('escape', [], exitResizeMode);

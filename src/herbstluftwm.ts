@@ -807,6 +807,34 @@ export function centerFocusedWindow(): boolean {
 }
 
 /**
+ * Resets focused floating window size (64%x68% centered), pseudotile size (65%x65% centered),
+ * nearest ancestor split ratio (0.5), or Scratchpad / Virtual Monitor box (0.14, 0.14, 0.72, 0.72).
+ */
+export function resetFocusedSizeOrSplit(): boolean {
+  if (resetFocusedFloatingWindow()) return true;
+  if (resetFocusedPseudotileWindow()) return true;
+  const ctx = getActiveTreeContext();
+  let changed = false;
+  const match = findNearestAncestorSplit(ctx.root, ctx.activeFrameId, null);
+  if (match) {
+    match.split.ratio = 0.5;
+    changed = true;
+  }
+  if (ctx.isScratchpad) {
+    ctx.screenState.scratchpad.box = { x: 0.14, y: 0.14, w: 0.72, h: 0.72 };
+    changed = true;
+  }
+  if (ctx.virtualMonitor) {
+    ctx.virtualMonitor.box = { x: 0.14, y: 0.14, w: 0.72, h: 0.72 };
+    changed = true;
+  }
+  if (changed) {
+    applyLayout(ctx.screen, { forceResize: true, focusActive: false });
+  }
+  return changed;
+}
+
+/**
  * Smoothly free-moves (nudges) the focused floating window in `dir` by ~5% of screen size
  * without snapping to edges or neighbors.
  */

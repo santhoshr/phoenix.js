@@ -50,6 +50,7 @@ import {
   hlwmMirrorTree,
   hlwmMoveFocusedWindowToWorkspace,
   hlwmMoveWindowToWorkspaceAndFollow,
+  hlwmNudgeFloatingWindow,
   hlwmResizeDirection,
   hlwmRotateTree,
   hlwmSetLayout,
@@ -59,6 +60,7 @@ import {
   hlwmSplitAndFocus,
   hlwmSplitExplode,
   hlwmSwapSides,
+  resetFocusedSizeOrSplit,
   hlwmToggleExpose,
   hlwmToggleFloatingFocused,
   hlwmTogglePseudotile,
@@ -932,15 +934,22 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
   },
   {
     name: 'resize',
-    options: '<left|down|up|right|center>',
+    options: '<left|down|up|right|center|reset>',
     defaultKeys: 'CTRL+META+H/J/K/L, Arrows',
-    desc: 'Resize active split, floating window, or pseudotile directionally (or center)',
+    desc: 'Resize active split, floating window, or pseudotile directionally (or center/reset)',
     resolve: (arg) => {
       const a = (arg || '').trim().toLowerCase();
       if (a === 'center' || a === 'c') {
         return () => {
           if (!centerFocusedWindow()) {
             notifyToast('Focus a floating/pseudotile window, Scratchpad, or VM to center', 1.4);
+          }
+        };
+      }
+      if (a === 'reset' || a === '=') {
+        return () => {
+          if (!resetFocusedSizeOrSplit()) {
+            notifyToast('Nothing to reset (no split, floating/pseudotile window, Scratchpad, or VM)', 1.4);
           }
         };
       }
@@ -956,6 +965,31 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
       if (!centerFocusedWindow()) {
         notifyToast('Focus a floating/pseudotile window, Scratchpad, or VM to center', 1.4);
       }
+    },
+  },
+  {
+    name: 'reset_size',
+    defaultKeys: 'Resize Mode: =',
+    desc: 'Reset focused floating/pseudotile size, nearest split to 50/50, or Scratchpad/VM box',
+    resolve: () => () => {
+      if (!resetFocusedSizeOrSplit()) {
+        notifyToast('Nothing to reset (no split, floating/pseudotile window, Scratchpad, or VM)', 1.4);
+      }
+    },
+  },
+  {
+    name: 'float_move',
+    options: '<left|down|up|right>',
+    defaultKeys: 'Resize Mode: Ctrl+HJKL/Arrows',
+    desc: 'Free-move (nudge) focused floating window by ~5% without snapping',
+    resolve: (arg) => {
+      const dir = resolveDirectionArg(arg);
+      if (!dir) return null;
+      return () => {
+        if (!hlwmNudgeFloatingWindow(dir)) {
+          notifyToast('Focus a floating window to free-move', 1.3);
+        }
+      };
     },
   },
   {

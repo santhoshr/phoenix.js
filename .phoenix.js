@@ -2422,7 +2422,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
       sessionHeaderQueued = true;
       const mode = STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm";
       chunk = `
-===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-22 06:30"} =====
+===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-22 07:04"} =====
 ` + chunk;
     }
     const script = [
@@ -4121,6 +4121,29 @@ tell application "System Events" to tell appearance preferences to get dark mode
       return true;
     }
     return false;
+  }
+  function resetFocusedSizeOrSplit() {
+    if (resetFocusedFloatingWindow()) return true;
+    if (resetFocusedPseudotileWindow()) return true;
+    const ctx = getActiveTreeContext();
+    let changed = false;
+    const match = findNearestAncestorSplit(ctx.root, ctx.activeFrameId, null);
+    if (match) {
+      match.split.ratio = 0.5;
+      changed = true;
+    }
+    if (ctx.isScratchpad) {
+      ctx.screenState.scratchpad.box = { x: 0.14, y: 0.14, w: 0.72, h: 0.72 };
+      changed = true;
+    }
+    if (ctx.virtualMonitor) {
+      ctx.virtualMonitor.box = { x: 0.14, y: 0.14, w: 0.72, h: 0.72 };
+      changed = true;
+    }
+    if (changed) {
+      applyLayout(ctx.screen, { forceResize: true, focusActive: false });
+    }
+    return changed;
   }
   function hlwmNudgeFloatingWindow(dir) {
     const fl = getFocusedFloatingWindow();
@@ -15211,15 +15234,22 @@ tell application "System Events" to tell appearance preferences to get dark mode
     },
     {
       name: "resize",
-      options: "<left|down|up|right|center>",
+      options: "<left|down|up|right|center|reset>",
       defaultKeys: "CTRL+META+H/J/K/L, Arrows",
-      desc: "Resize active split, floating window, or pseudotile directionally (or center)",
+      desc: "Resize active split, floating window, or pseudotile directionally (or center/reset)",
       resolve: (arg) => {
         const a = (arg || "").trim().toLowerCase();
         if (a === "center" || a === "c") {
           return () => {
             if (!centerFocusedWindow()) {
               notifyToast("Focus a floating/pseudotile window, Scratchpad, or VM to center", 1.4);
+            }
+          };
+        }
+        if (a === "reset" || a === "=") {
+          return () => {
+            if (!resetFocusedSizeOrSplit()) {
+              notifyToast("Nothing to reset (no split, floating/pseudotile window, Scratchpad, or VM)", 1.4);
             }
           };
         }
@@ -15235,6 +15265,31 @@ tell application "System Events" to tell appearance preferences to get dark mode
         if (!centerFocusedWindow()) {
           notifyToast("Focus a floating/pseudotile window, Scratchpad, or VM to center", 1.4);
         }
+      }
+    },
+    {
+      name: "reset_size",
+      defaultKeys: "Resize Mode: =",
+      desc: "Reset focused floating/pseudotile size, nearest split to 50/50, or Scratchpad/VM box",
+      resolve: () => () => {
+        if (!resetFocusedSizeOrSplit()) {
+          notifyToast("Nothing to reset (no split, floating/pseudotile window, Scratchpad, or VM)", 1.4);
+        }
+      }
+    },
+    {
+      name: "float_move",
+      options: "<left|down|up|right>",
+      defaultKeys: "Resize Mode: Ctrl+HJKL/Arrows",
+      desc: "Free-move (nudge) focused floating window by ~5% without snapping",
+      resolve: (arg) => {
+        const dir = resolveDirectionArg(arg);
+        if (!dir) return null;
+        return () => {
+          if (!hlwmNudgeFloatingWindow(dir)) {
+            notifyToast("Focus a floating window to free-move", 1.3);
+          }
+        };
       }
     },
     {
@@ -19991,26 +20046,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
       centerFocusedWindow();
     });
     bindTemp("=", [], () => {
-      if (resetFocusedFloatingWindow()) return;
-      if (resetFocusedPseudotileWindow()) return;
-      const ctx = getActiveTreeContext();
-      let changed = false;
-      const match = findNearestAncestorSplit(ctx.root, ctx.activeFrameId, null);
-      if (match) {
-        match.split.ratio = 0.5;
-        changed = true;
-      }
-      if (ctx.isScratchpad) {
-        ctx.screenState.scratchpad.box = { x: 0.14, y: 0.14, w: 0.72, h: 0.72 };
-        changed = true;
-      }
-      if (ctx.virtualMonitor) {
-        ctx.virtualMonitor.box = { x: 0.14, y: 0.14, w: 0.72, h: 0.72 };
-        changed = true;
-      }
-      if (changed) {
-        applyLayout(ctx.screen, { forceResize: true, focusActive: false });
-      }
+      resetFocusedSizeOrSplit();
     });
     bindTemp("escape", [], exitResizeMode);
     bindTemp("return", [], exitResizeMode);
@@ -21644,7 +21680,7 @@ ${pct}${padLine}`;
     const tSyncMs = Date.now() - tSync0;
     const tPostSyncScheduled = Date.now();
     STATE.startupDebugLog = [
-      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-22 06:30"}`,
+      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-22 07:04"}`,
       `scriptLoad=${tScriptMs}ms (registerEvents=${tEvMs}ms, registerKeys=${tKeyMs}ms)`,
       `firstTimerDelay=${tFirstTimerDelayMs}ms (expected ~50ms) | syncExistingWindows=${tSyncMs}ms`,
       syncReport
