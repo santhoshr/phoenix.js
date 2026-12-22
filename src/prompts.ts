@@ -2316,7 +2316,7 @@ export const HELP_KEYBINDING_LINES: string[] = [
   'CTRL+ALTMETA+K         : Bind vim shortcut to focus/goto current window (persists)',
   'META+J (or META+M)     : Run shell command query',
   'META+Return            : Launch / focus terminal emulator',
-  'META+L / ALTMETA+L     : Sleep display (pmset) / Force re-apply layout (nudge)',
+  'META+L / ALTMETA+L     : Lock screen / screensaver / Force re-apply layout (nudge)',
   'META+C / ALTMETA+C     : Close current window / Terminate app owning window',
   'META+/ / ALTMETA+.     : Searchable help & <space> commands / Repeat last executed action',
 ];

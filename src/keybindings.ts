@@ -1,4 +1,4 @@
-import { quitHost, runShell, sleepDisplays } from './platform';
+import { lockScreen, quitHost, runShell, sleepDisplays } from './platform';
 import {
   attachTaggedWindowsToActiveFrame,
   clearAllTags,
@@ -655,9 +655,9 @@ function registerNotionWMKeybindings(): void {
     'l',
     MOD,
     () => {
-      sleepDisplays();
+      lockScreen();
     },
-    'sleep_display'
+    'lock_screen'
   );
   bindKey('d', ALTMOD, () => toggleFloatFocusedWindow(), 'float');
 }
@@ -1966,9 +1966,17 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
       applyLayout(currentScreen(), { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true }),
   },
   {
-    name: 'sleep_display',
+    name: 'lock_screen',
     defaultKeys: 'none',
     fakeNotionKeys: 'META+L',
+    desc: 'Trigger screensaver or lock screen (without turning off monitor)',
+    resolve: () => () => {
+      lockScreen();
+    },
+  },
+  {
+    name: 'sleep_display',
+    defaultKeys: 'none',
     desc: 'Put display to sleep (pmset displaysleepnow)',
     resolve: () => () => {
       sleepDisplays();

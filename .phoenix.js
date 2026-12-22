@@ -220,6 +220,36 @@
     } catch (e) {
     }
   }
+  function lockScreen() {
+    if (isNonMac() && typeof Phoenix.lockScreen === "function") {
+      try {
+        Phoenix.lockScreen();
+      } catch (e) {
+      }
+      return;
+    }
+    if (isWindows()) {
+      try {
+        Task.run("rundll32.exe", ["user32.dll,LockWorkStation"]);
+      } catch (e) {
+      }
+      return;
+    }
+    if (isLinux()) {
+      try {
+        Task.run("/bin/sh", [
+          "-c",
+          "command -v loginctl >/dev/null 2>&1 && loginctl lock-session || (command -v swaylock >/dev/null 2>&1 && swaylock) || (command -v xdg-screensaver >/dev/null 2>&1 && xdg-screensaver lock)"
+        ]);
+      } catch (e) {
+      }
+      return;
+    }
+    try {
+      Task.run("/usr/bin/open", ["-a", "ScreenSaverEngine"]);
+    } catch (e) {
+    }
+  }
   function quitHost() {
     if (isWindows()) {
       try {
@@ -2470,7 +2500,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
       sessionHeaderQueued = true;
       const mode = STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm";
       chunk = `
-===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-22 16:32"} =====
+===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-22 17:05"} =====
 ` + chunk;
     }
     const script = [
@@ -15292,9 +15322,9 @@ tell application "System Events" to tell appearance preferences to get dark mode
       "l",
       MOD,
       () => {
-        sleepDisplays();
+        lockScreen();
       },
-      "sleep_display"
+      "lock_screen"
     );
     bindKey("d", ALTMOD, () => toggleFloatFocusedWindow(), "float");
   }
@@ -16514,9 +16544,17 @@ tell application "System Events" to tell appearance preferences to get dark mode
       resolve: () => () => applyLayout(currentScreen(), { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true })
     },
     {
-      name: "sleep_display",
+      name: "lock_screen",
       defaultKeys: "none",
       fakeNotionKeys: "META+L",
+      desc: "Trigger screensaver or lock screen (without turning off monitor)",
+      resolve: () => () => {
+        lockScreen();
+      }
+    },
+    {
+      name: "sleep_display",
+      defaultKeys: "none",
       desc: "Put display to sleep (pmset displaysleepnow)",
       resolve: () => () => {
         sleepDisplays();
@@ -23519,7 +23557,7 @@ ${pct}${padLine}`;
     const tSyncMs = Date.now() - tSync0;
     const tPostSyncScheduled = Date.now();
     STATE.startupDebugLog = [
-      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-22 16:32"}`,
+      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-22 17:05"}`,
       `scriptLoad=${tScriptMs}ms (registerEvents=${tEvMs}ms, registerKeys=${tKeyMs}ms)`,
       `firstTimerDelay=${tFirstTimerDelayMs}ms (expected ~50ms) | syncExistingWindows=${tSyncMs}ms`,
       syncReport

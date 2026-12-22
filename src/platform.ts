@@ -252,6 +252,33 @@ export function sleepDisplays(): void {
   } catch (e) {}
 }
 
+export function lockScreen(): void {
+  if (isNonMac() && typeof Phoenix.lockScreen === 'function') {
+    try {
+      Phoenix.lockScreen();
+    } catch (e) {}
+    return;
+  }
+  if (isWindows()) {
+    try {
+      Task.run('rundll32.exe', ['user32.dll,LockWorkStation']);
+    } catch (e) {}
+    return;
+  }
+  if (isLinux()) {
+    try {
+      Task.run('/bin/sh', [
+        '-c',
+        'command -v loginctl >/dev/null 2>&1 && loginctl lock-session || (command -v swaylock >/dev/null 2>&1 && swaylock) || (command -v xdg-screensaver >/dev/null 2>&1 && xdg-screensaver lock)',
+      ]);
+    } catch (e) {}
+    return;
+  }
+  try {
+    Task.run('/usr/bin/open', ['-a', 'ScreenSaverEngine']);
+  } catch (e) {}
+}
+
 export function quitHost(): void {
   if (isWindows()) {
     try {
