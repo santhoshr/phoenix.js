@@ -3037,6 +3037,8 @@ export function hlwmSetMonitorPadding(rawArg: string): boolean {
         left: focusedVm.pad?.left || 0,
         barTop: focusedVm.pad?.barTop || 0,
         barBottom: focusedVm.pad?.barBottom || 0,
+        headerTop: focusedVm.pad?.headerTop || 0,
+        headerBottom: focusedVm.pad?.headerBottom || 0,
       }
     : {
         top: ss.physicalPad?.top || 0,
@@ -3045,6 +3047,8 @@ export function hlwmSetMonitorPadding(rawArg: string): boolean {
         left: ss.physicalPad?.left || 0,
         barTop: ss.physicalPad?.barTop || 0,
         barBottom: ss.physicalPad?.barBottom || 0,
+        headerTop: ss.physicalPad?.headerTop || 0,
+        headerBottom: ss.physicalPad?.headerBottom || 0,
       };
 
   const clampPad = (v: number) => Math.max(0, Math.min(800, Math.round(v)));
@@ -3062,6 +3066,8 @@ export function hlwmSetMonitorPadding(rawArg: string): boolean {
     next.left = 0;
     next.barTop = 0;
     next.barBottom = 0;
+    next.headerTop = 0;
+    next.headerBottom = 0;
   } else if (tokens[0].toLowerCase() === 'focus') {
     const svf = scr.flippedVisibleFrame();
     const side = clampPad(svf.width * 0.16);
@@ -3090,6 +3096,12 @@ export function hlwmSetMonitorPadding(rawArg: string): boolean {
       'bar_bottom',
       'barbottom',
       'bar-bottom',
+      'header_top',
+      'headertop',
+      'header-top',
+      'header_bottom',
+      'headerbottom',
+      'header-bottom',
     ].includes(tokens[0].toLowerCase())
   ) {
     const edgeRaw = tokens[0].toLowerCase();
@@ -3101,6 +3113,10 @@ export function hlwmSetMonitorPadding(rawArg: string): boolean {
       next.barTop = clampBarPad(isDelta ? current.barTop + num : num);
     } else if (edgeRaw === 'bar_bottom' || edgeRaw === 'barbottom' || edgeRaw === 'bar-bottom') {
       next.barBottom = clampBarPad(isDelta ? current.barBottom + num : num);
+    } else if (edgeRaw === 'header_top' || edgeRaw === 'headertop' || edgeRaw === 'header-top') {
+      next.headerTop = clampBarPad(isDelta ? current.headerTop + num : num);
+    } else if (edgeRaw === 'header_bottom' || edgeRaw === 'headerbottom' || edgeRaw === 'header-bottom') {
+      next.headerBottom = clampBarPad(isDelta ? current.headerBottom + num : num);
     } else {
       const edge: 'top' | 'right' | 'bottom' | 'left' =
         edgeRaw === 'up' ? 'top' : edgeRaw === 'down' ? 'bottom' : (edgeRaw as 'top' | 'right' | 'bottom' | 'left');
@@ -3171,10 +3187,91 @@ export function hlwmSetMonitorPadding(rawArg: string): boolean {
   const monLabel = focusedVm ? focusedVm.name : 'Monitor';
   const barSuffix =
     next.barTop > 0 || next.barBottom > 0 ? ` BT:${next.barTop} BB:${next.barBottom}` : '';
+  const hdrSuffix =
+    next.headerTop > 0 || next.headerBottom > 0 ? ` HT:${next.headerTop} HB:${next.headerBottom}` : '';
   notifyToast(
-    `${monLabel} pad: T:${next.top} R:${next.right} B:${next.bottom} L:${next.left}${barSuffix}`,
+    `${monLabel} pad: T:${next.top} R:${next.right} B:${next.bottom} L:${next.left}${barSuffix}${hdrSuffix}`,
     1.4
   );
+  return true;
+}
+
+/**
+ * Sets or adjusts fakeNotionWM tab header / top header strip top & bottom padding
+ * (headerTop / headerBottom, 0..200px) on the current physical monitor.
+ *
+ * Supported forms:
+ * - `header_pad`                 -> report current HT/HB values
+ * - `header_pad 18`              -> headerTop = 18, headerBottom = 0
+ * - `header_pad 18 4`            -> headerTop = 18, headerBottom = 4
+ * - `header_pad top 18`          -> set or +/- adjust headerTop
+ * - `header_pad bottom +6`       -> set or +/- adjust headerBottom
+ * - `header_pad clear` / `none`  -> clear headerTop and headerBottom to 0
+ */
+export function fnwmSetHeaderPadding(rawArg: string): boolean {
+  const scr = currentScreen();
+  const ss = getScreenState(scr);
+  if (!scr || !ss) return false;
+
+  const current = {
+    top: ss.physicalPad?.top || 0,
+    right: ss.physicalPad?.right || 0,
+    bottom: ss.physicalPad?.bottom || 0,
+    left: ss.physicalPad?.left || 0,
+    barTop: ss.physicalPad?.barTop || 0,
+    barBottom: ss.physicalPad?.barBottom || 0,
+    headerTop: ss.physicalPad?.headerTop || 0,
+    headerBottom: ss.physicalPad?.headerBottom || 0,
+  };
+
+  const clampHdrPad = (v: number) => Math.max(0, Math.min(200, Math.round(v)));
+  const tokens = (rawArg || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+
+  if (tokens.length === 0) {
+    notifyToast(`Header pad: HT:${current.headerTop} HB:${current.headerBottom}`, 1.2);
+    return true;
+  }
+
+  const next = { ...current };
+  const first = tokens[0].toLowerCase();
+  if (first === 'clear' || first === 'none') {
+    next.headerTop = 0;
+    next.headerBottom = 0;
+  } else if (tokens.length === 2 && ['top', 'up', 'bottom', 'down'].includes(first)) {
+    const valStr = tokens[1];
+    const isDelta = valStr.startsWith('+') || valStr.startsWith('-');
+    const num = parseInt(valStr, 10);
+    if (isNaN(num)) return false;
+    if (first === 'top' || first === 'up') {
+      next.headerTop = clampHdrPad(isDelta ? current.headerTop + num : num);
+    } else {
+      next.headerBottom = clampHdrPad(isDelta ? current.headerBottom + num : num);
+    }
+  } else {
+    const nums = tokens.map((t) => parseInt(t, 10));
+    if (nums.some((n) => isNaN(n))) return false;
+    if (nums.length === 1) {
+      next.headerTop = clampHdrPad(nums[0]);
+      next.headerBottom = 0;
+    } else if (nums.length === 2) {
+      next.headerTop = clampHdrPad(nums[0]);
+      next.headerBottom = clampHdrPad(nums[1]);
+    } else {
+      return false;
+    }
+  }
+
+  ss.physicalPad = next;
+  STATE.savedPhysicalPads[ss.screenId] = { ...next };
+  saveUserPrefs();
+
+  applyLayout(scr, { forceResize: true, raiseAll: false, raiseActive: true, focusActive: false });
+  renderPersistentHUD(scr);
+  renderFrameTabBars(scr);
+  notifyToast(`Header pad: HT:${next.headerTop} HB:${next.headerBottom}`, 1.4);
   return true;
 }
 

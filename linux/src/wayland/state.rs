@@ -1437,6 +1437,13 @@ impl RiverAppState {
                 .as_ref()
                 .map(|s| s.header_band_render_key())
                 .unwrap_or_default();
+            let band_h = parsed_snap
+                .as_ref()
+                .map(|s| s.header_band_logical_height())
+                .unwrap_or(TOP_BAR_LOGICAL_HEIGHT);
+            let band_top_margin = (TOP_BAR_LOGICAL_HEIGHT
+                + parsed_snap.as_ref().map(|s| s.header_pad_top()).unwrap_or(0))
+                as i32;
             if band_key_part.is_empty() {
                 if let Some(hband) = self.header_band_surfaces.remove(&oid) {
                     if let Some(buf) = hband.active_buffer {
@@ -1472,8 +1479,8 @@ impl RiverAppState {
                         | zwlr_layer_surface_v1::Anchor::Left
                         | zwlr_layer_surface_v1::Anchor::Right,
                 );
-                layer_surface.set_size(0, TOP_BAR_LOGICAL_HEIGHT);
-                layer_surface.set_margin(TOP_BAR_LOGICAL_HEIGHT as i32, 0, 0, 0);
+                layer_surface.set_size(0, band_h);
+                layer_surface.set_margin(band_top_margin, 0, 0, 0);
                 layer_surface.set_exclusive_zone(-1);
                 layer_surface.set_keyboard_interactivity(
                     zwlr_layer_surface_v1::KeyboardInteractivity::None,
@@ -1490,13 +1497,21 @@ impl RiverAppState {
                         scale: out_scale,
                         configured: false,
                         width: ow,
-                        height: TOP_BAR_LOGICAL_HEIGHT,
+                        height: band_h,
                         last_render_key: String::new(),
                         active_buffer: None,
                         anchored_bottom: false,
                     },
                 );
             } else {
+                if let Some(hband) = self.header_band_surfaces.get_mut(&oid) {
+                    hband.layer_surface.set_margin(band_top_margin, 0, 0, 0);
+                    if hband.height != band_h {
+                        hband.height = band_h;
+                        hband.layer_surface.set_size(0, band_h);
+                    }
+                    hband.surface.commit();
+                }
                 let needs_hband = self.header_band_surfaces.get(&oid).is_some_and(|hband| {
                     hband.configured
                         && hband.last_render_key
@@ -1751,7 +1766,8 @@ impl RiverAppState {
         let buffer = pool.create_buffer(0, w as i32, h as i32, stride, wl_shm::Format::Argb8888, qh, ());
         pool.destroy();
 
-        let key = format!("{}x{}@{:.2}|{}", lw, TOP_BAR_LOGICAL_HEIGHT, scale, band_key_part);
+        let band_h = snap_ref.header_band_logical_height();
+        let key = format!("{}x{}@{:.2}|{}", lw, band_h, scale, band_key_part);
         if let Some(band) = self.header_band_surfaces.get_mut(&oid) {
             band.last_render_key = key;
             if let Some(old) = band.active_buffer.replace(buffer) {
@@ -1759,7 +1775,7 @@ impl RiverAppState {
             }
             if let Some(vp) = &band.viewport {
                 band.surface.set_buffer_scale(1);
-                vp.set_destination(lw as i32, TOP_BAR_LOGICAL_HEIGHT as i32);
+                vp.set_destination(lw as i32, band_h as i32);
             } else {
                 band.surface.set_buffer_scale(render_scale as i32);
             }

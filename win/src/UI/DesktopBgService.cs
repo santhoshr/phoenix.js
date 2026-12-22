@@ -17,6 +17,8 @@ public sealed class LiveHudPad
     [JsonPropertyName("left")] public double Left { get; set; }
     [JsonPropertyName("barTop")] public double BarTop { get; set; }
     [JsonPropertyName("barBottom")] public double BarBottom { get; set; }
+    [JsonPropertyName("headerTop")] public double HeaderTop { get; set; }
+    [JsonPropertyName("headerBottom")] public double HeaderBottom { get; set; }
 }
 
 public sealed class LiveHudFrame
@@ -290,11 +292,14 @@ public sealed class LiveHudSnapshot
             return string.Empty;
         }
         // Below mode shows tiling rows only (floating rows live in the separate band).
+        int htPad = Pad is not null && Pad.HeaderTop > 0 ? (int)Math.Round(Pad.HeaderTop) : 0;
+        int hbPad = (!IsFloatingBelowHeaderMode && Pad is not null && Pad.HeaderBottom > 0) ? (int)Math.Round(Pad.HeaderBottom) : 0;
         if (IsFloatingBelowHeaderMode)
         {
             var fsb = new StringBuilder(256);
             AppendPositionedFramesKey(fsb);
-            return fsb.ToString();
+            if (fsb.Length == 0) return string.Empty;
+            return $"ht:{htPad}|hb:{hbPad}|{fsb}";
         }
         var sb = new StringBuilder(256);
         AppendHeaderTabsKey(sb);
@@ -306,7 +311,8 @@ public sealed class LiveHudSnapshot
             AppendFloatingBarsKey(sb);
             AppendPositionedFramesKey(sb);
         }
-        return sb.ToString();
+        if (sb.Length == 0) return string.Empty;
+        return $"ht:{htPad}|hb:{hbPad}|{sb}";
     }
 
     /// <summary>
@@ -320,7 +326,10 @@ public sealed class LiveHudSnapshot
         }
         var sb = new StringBuilder(256);
         AppendFloatingBarsKey(sb);
-        return sb.ToString();
+        if (sb.Length == 0) return string.Empty;
+        int htPad = Pad is not null && Pad.HeaderTop > 0 ? (int)Math.Round(Pad.HeaderTop) : 0;
+        int hbPad = Pad is not null && Pad.HeaderBottom > 0 ? (int)Math.Round(Pad.HeaderBottom) : 0;
+        return $"ht:{htPad}|hb:{hbPad}|{sb}";
     }
 }
 

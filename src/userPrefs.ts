@@ -313,6 +313,8 @@ export function loadUserPrefs(): void {
         if (!sid || !p || typeof p !== 'object') continue;
         const barTop = Math.max(0, Math.min(200, Math.round(Number(p.barTop) || 0)));
         const barBottom = Math.max(0, Math.min(200, Math.round(Number(p.barBottom) || 0)));
+        const headerTop = Math.max(0, Math.min(200, Math.round(Number(p.headerTop) || 0)));
+        const headerBottom = Math.max(0, Math.min(200, Math.round(Number(p.headerBottom) || 0)));
         pads[sid] = {
           top: Math.max(0, Math.min(800, Math.round(Number(p.top) || 0))),
           right: Math.max(0, Math.min(800, Math.round(Number(p.right) || 0))),
@@ -320,6 +322,8 @@ export function loadUserPrefs(): void {
           left: Math.max(0, Math.min(800, Math.round(Number(p.left) || 0))),
           ...(barTop > 0 ? { barTop } : {}),
           ...(barBottom > 0 ? { barBottom } : {}),
+          ...(headerTop > 0 ? { headerTop } : {}),
+          ...(headerBottom > 0 ? { headerBottom } : {}),
         };
       }
       STATE.savedPhysicalPads = pads;

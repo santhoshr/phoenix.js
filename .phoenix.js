@@ -743,17 +743,19 @@ tell application "System Events" to tell appearance preferences to get dark mode
   function isFloatingBandHeaderType(ht) {
     return ht === "top_bar_floating_above" || ht === "top_bar_floating_below";
   }
-  function getEffectivePhysicalBounds(screenState, svf, scr) {
-    const { physicalBox } = getEffectiveMonitorBoxes(screenState);
+  function isLayeredTopBarHeaderType(ht) {
+    return ht === "top_bar_overwrite" || isFloatingBandHeaderType(ht);
+  }
+  function computeNotionTopReservation(screenState, svf, scale, scr) {
+    if (!STATE.fakeNotionWM) return 0;
     const rawPad = screenState.physicalPad;
-    const scale = scr ? getScreenScale(scr) : getScreenScaleById(screenState.screenId);
-    const barTop = Math.max(0, Math.round(rawPad?.barTop || 0));
-    const barBottom = Math.max(0, Math.round(rawPad?.barBottom || 0));
-    const barExtra = (barTop > 0 ? Math.ceil(barTop * scale) : 0) + (barBottom > 0 ? Math.ceil(barBottom * scale) : 0);
-    const bottomBarH = STATE.fakeNotionWM && STATE.desktopBg ? Math.ceil(18 * scale) : 0;
+    const headerTop = Math.max(0, Math.round(rawPad?.headerTop || 0));
+    const headerBottom = Math.max(0, Math.round(rawPad?.headerBottom || 0));
+    const headerTopScaled = headerTop > 0 ? Math.ceil(headerTop * scale) : 0;
     let topBandOverlap = 0;
-    if (STATE.fakeNotionWM && STATE.desktopBg && isFloatingBandHeaderType(STATE.headerType)) {
-      const bandH = Math.ceil(2 * 18 * scale);
+    if (STATE.desktopBg && isLayeredTopBarHeaderType(STATE.headerType)) {
+      const rows = isFloatingBandHeaderType(STATE.headerType) ? 2 : 1;
+      const bandH = Math.ceil((rows * 18 + headerTop + headerBottom) * scale);
       let chromeH = 24;
       try {
         const full = scr ? scr.flippedFrame() : Screen.all().find((s) => s.identifier() === screenState.screenId)?.flippedFrame();
@@ -762,10 +764,26 @@ tell application "System Events" to tell appearance preferences to get dark mode
       }
       topBandOverlap = Math.max(0, bandH - chromeH);
     }
+    return Math.max(topBandOverlap, headerTopScaled);
+  }
+  function getEffectivePhysicalBounds(screenState, svf, scr) {
+    const { physicalBox } = getEffectiveMonitorBoxes(screenState);
+    const rawPad = screenState.physicalPad;
+    const scale = scr ? getScreenScale(scr) : getScreenScaleById(screenState.screenId);
+    const barTop = Math.max(0, Math.round(rawPad?.barTop || 0));
+    const barBottom = Math.max(0, Math.round(rawPad?.barBottom || 0));
+    const barExtra = (barTop > 0 ? Math.ceil(barTop * scale) : 0) + (barBottom > 0 ? Math.ceil(barBottom * scale) : 0);
+    const bottomBarH = STATE.fakeNotionWM && STATE.desktopBg ? Math.ceil(18 * scale) : 0;
+    const notionTop = computeNotionTopReservation(screenState, svf, scale, scr);
     const effectivePad = STATE.fakeNotionWM && STATE.desktopBg ? {
-      top: topBandOverlap,
+      top: notionTop,
       right: rawPad?.right || 0,
       bottom: Math.max(bottomBarH, rawPad?.bottom || 0) + barExtra,
+      left: rawPad?.left || 0
+    } : STATE.fakeNotionWM && notionTop > (rawPad?.top || 0) ? {
+      top: notionTop,
+      right: rawPad?.right || 0,
+      bottom: rawPad?.bottom || 0,
       left: rawPad?.left || 0
     } : barExtra > 0 ? {
       top: (rawPad?.top || 0) + barExtra,
@@ -778,7 +796,20 @@ tell application "System Events" to tell appearance preferences to get dark mode
   function getEffectiveVmBounds(screenState, vm, svf) {
     const { vmBoxes } = getEffectiveMonitorBoxes(screenState);
     const box = vmBoxes[vm.id] || vm.box;
-    return applyMonitorPadding(boxToRect(svf, box), vm.pad);
+    let pad = vm.pad;
+    if (STATE.fakeNotionWM && box.y <= 1e-3) {
+      const scale = getScreenScaleById(screenState.screenId);
+      const minTop = computeNotionTopReservation(screenState, svf, scale);
+      if (minTop > (pad?.top || 0)) {
+        pad = {
+          top: minTop,
+          right: pad?.right || 0,
+          bottom: pad?.bottom || 0,
+          left: pad?.left || 0
+        };
+      }
+    }
+    return applyMonitorPadding(boxToRect(svf, box), pad);
   }
   function getFocusedVirtualMonitor(screenState) {
     if (!screenState.activeVirtualMonitorId) return null;
@@ -1228,13 +1259,17 @@ tell application "System Events" to tell appearance preferences to get dark mode
           if (!sid || !p || typeof p !== "object") continue;
           const barTop = Math.max(0, Math.min(200, Math.round(Number(p.barTop) || 0)));
           const barBottom = Math.max(0, Math.min(200, Math.round(Number(p.barBottom) || 0)));
+          const headerTop = Math.max(0, Math.min(200, Math.round(Number(p.headerTop) || 0)));
+          const headerBottom = Math.max(0, Math.min(200, Math.round(Number(p.headerBottom) || 0)));
           pads[sid] = {
             top: Math.max(0, Math.min(800, Math.round(Number(p.top) || 0))),
             right: Math.max(0, Math.min(800, Math.round(Number(p.right) || 0))),
             bottom: Math.max(0, Math.min(800, Math.round(Number(p.bottom) || 0))),
             left: Math.max(0, Math.min(800, Math.round(Number(p.left) || 0))),
             ...barTop > 0 ? { barTop } : {},
-            ...barBottom > 0 ? { barBottom } : {}
+            ...barBottom > 0 ? { barBottom } : {},
+            ...headerTop > 0 ? { headerTop } : {},
+            ...headerBottom > 0 ? { headerBottom } : {}
           };
         }
         STATE.savedPhysicalPads = pads;
@@ -2500,7 +2535,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
       sessionHeaderQueued = true;
       const mode = STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm";
       chunk = `
-===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-22 17:30"} =====
+===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-22 20:03"} =====
 ` + chunk;
     }
     const script = [
@@ -3259,7 +3294,9 @@ tell application "System Events" to tell appearance preferences to get dark mode
         bottom: ss.physicalPad?.bottom || 0,
         left: ss.physicalPad?.left || 0,
         ...ss.physicalPad?.barTop ? { barTop: ss.physicalPad.barTop } : {},
-        ...ss.physicalPad?.barBottom ? { barBottom: ss.physicalPad.barBottom } : {}
+        ...ss.physicalPad?.barBottom ? { barBottom: ss.physicalPad.barBottom } : {},
+        ...ss.physicalPad?.headerTop ? { headerTop: ss.physicalPad.headerTop } : {},
+        ...ss.physicalPad?.headerBottom ? { headerBottom: ss.physicalPad.headerBottom } : {}
       }
     };
     for (const vm of ss.virtualMonitors) {
@@ -7458,8 +7495,12 @@ tell application "System Events" to tell appearance preferences to get dark mode
   }
   var NOTION_TAB_STRIP_HEIGHT = 20;
   function getNotionTabStripHeight(scr) {
+    if (STATE.desktopBg && isLayeredTopBarHeaderType(STATE.headerType)) return 0;
     const s = getScreenScale(scr);
-    return s > 1 ? Math.round(NOTION_TAB_STRIP_HEIGHT * s) : NOTION_TAB_STRIP_HEIGHT;
+    const ss = scr ? getScreenState(scr) : null;
+    const headerBottom = Math.max(0, Math.round(ss?.physicalPad?.headerBottom || 0));
+    const total = NOTION_TAB_STRIP_HEIGHT + headerBottom;
+    return s > 1 ? Math.round(total * s) : total;
   }
   function computeFrameClientRects(frame, rawRect, scr) {
     const n = frame.tabs.length;
@@ -9002,7 +9043,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
         mode: isNotion ? "notion" : "hlwm",
         tabBarHeight: isNotion ? NOTION_TAB_STRIP_HEIGHT : 0,
         headerType: STATE.headerType,
-        hideTilingHeaders: STATE.headerType === "top_bar_active" && overlayState.hasVisibleOverlayHeader,
+        hideTilingHeaders: isLayeredTopBarHeaderType(STATE.headerType) || STATE.headerType === "top_bar_active" && overlayState.hasVisibleOverlayHeader,
         headerTabs: STATE.headerType !== "hud_bar" ? overlayState.headerTabs : null,
         floatingBars,
         floatCount,
@@ -9270,7 +9311,8 @@ tell application "System Events" to tell appearance preferences to get dark mode
       }
       bar.text = text;
       const bf = bar.frame();
-      const barTop = aboveRect ? Math.max(svf.y, Math.round(rect.y - bf.height - 2)) : Math.round(rect.y + 2);
+      const notionHeaderTop = STATE.fakeNotionWM ? Math.max(0, Math.round(ss.physicalPad?.headerTop || 0)) : 0;
+      const barTop = aboveRect ? Math.max(svf.y + notionHeaderTop, Math.round(rect.y - bf.height - 2)) : Math.round(rect.y + 2);
       const rawX = STATE.desktopBg ? Math.round(rect.x + (rect.width - bf.width) / 2) : Math.round(rect.x + 4);
       const barX = STATE.desktopBg ? Math.max(Math.round(svf.x + 2), Math.min(Math.round(svf.x + svf.width - bf.width - 2), rawX)) : rawX;
       const barRect = {
@@ -11939,14 +11981,18 @@ tell application "System Events" to tell appearance preferences to get dark mode
       bottom: focusedVm.pad?.bottom || 0,
       left: focusedVm.pad?.left || 0,
       barTop: focusedVm.pad?.barTop || 0,
-      barBottom: focusedVm.pad?.barBottom || 0
+      barBottom: focusedVm.pad?.barBottom || 0,
+      headerTop: focusedVm.pad?.headerTop || 0,
+      headerBottom: focusedVm.pad?.headerBottom || 0
     } : {
       top: ss.physicalPad?.top || 0,
       right: ss.physicalPad?.right || 0,
       bottom: ss.physicalPad?.bottom || 0,
       left: ss.physicalPad?.left || 0,
       barTop: ss.physicalPad?.barTop || 0,
-      barBottom: ss.physicalPad?.barBottom || 0
+      barBottom: ss.physicalPad?.barBottom || 0,
+      headerTop: ss.physicalPad?.headerTop || 0,
+      headerBottom: ss.physicalPad?.headerBottom || 0
     };
     const clampPad = (v) => Math.max(0, Math.min(800, Math.round(v)));
     const clampBarPad = (v) => Math.max(0, Math.min(200, Math.round(v)));
@@ -11959,6 +12005,8 @@ tell application "System Events" to tell appearance preferences to get dark mode
       next.left = 0;
       next.barTop = 0;
       next.barBottom = 0;
+      next.headerTop = 0;
+      next.headerBottom = 0;
     } else if (tokens[0].toLowerCase() === "focus") {
       const svf = scr.flippedVisibleFrame();
       const side = clampPad(svf.width * 0.16);
@@ -11984,7 +12032,13 @@ tell application "System Events" to tell appearance preferences to get dark mode
       "bar-top",
       "bar_bottom",
       "barbottom",
-      "bar-bottom"
+      "bar-bottom",
+      "header_top",
+      "headertop",
+      "header-top",
+      "header_bottom",
+      "headerbottom",
+      "header-bottom"
     ].includes(tokens[0].toLowerCase())) {
       const edgeRaw = tokens[0].toLowerCase();
       const valStr = tokens[1];
@@ -11995,6 +12049,10 @@ tell application "System Events" to tell appearance preferences to get dark mode
         next.barTop = clampBarPad(isDelta ? current.barTop + num : num);
       } else if (edgeRaw === "bar_bottom" || edgeRaw === "barbottom" || edgeRaw === "bar-bottom") {
         next.barBottom = clampBarPad(isDelta ? current.barBottom + num : num);
+      } else if (edgeRaw === "header_top" || edgeRaw === "headertop" || edgeRaw === "header-top") {
+        next.headerTop = clampBarPad(isDelta ? current.headerTop + num : num);
+      } else if (edgeRaw === "header_bottom" || edgeRaw === "headerbottom" || edgeRaw === "header-bottom") {
+        next.headerBottom = clampBarPad(isDelta ? current.headerBottom + num : num);
       } else {
         const edge = edgeRaw === "up" ? "top" : edgeRaw === "down" ? "bottom" : edgeRaw;
         next[edge] = clampPad(isDelta ? current[edge] + num : num);
@@ -12061,10 +12119,68 @@ tell application "System Events" to tell appearance preferences to get dark mode
     renderFrameTabBars(scr);
     const monLabel = focusedVm ? focusedVm.name : "Monitor";
     const barSuffix = next.barTop > 0 || next.barBottom > 0 ? ` BT:${next.barTop} BB:${next.barBottom}` : "";
+    const hdrSuffix = next.headerTop > 0 || next.headerBottom > 0 ? ` HT:${next.headerTop} HB:${next.headerBottom}` : "";
     notifyToast(
-      `${monLabel} pad: T:${next.top} R:${next.right} B:${next.bottom} L:${next.left}${barSuffix}`,
+      `${monLabel} pad: T:${next.top} R:${next.right} B:${next.bottom} L:${next.left}${barSuffix}${hdrSuffix}`,
       1.4
     );
+    return true;
+  }
+  function fnwmSetHeaderPadding(rawArg) {
+    const scr = currentScreen();
+    const ss = getScreenState(scr);
+    if (!scr || !ss) return false;
+    const current = {
+      top: ss.physicalPad?.top || 0,
+      right: ss.physicalPad?.right || 0,
+      bottom: ss.physicalPad?.bottom || 0,
+      left: ss.physicalPad?.left || 0,
+      barTop: ss.physicalPad?.barTop || 0,
+      barBottom: ss.physicalPad?.barBottom || 0,
+      headerTop: ss.physicalPad?.headerTop || 0,
+      headerBottom: ss.physicalPad?.headerBottom || 0
+    };
+    const clampHdrPad = (v) => Math.max(0, Math.min(200, Math.round(v)));
+    const tokens = (rawArg || "").trim().split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) {
+      notifyToast(`Header pad: HT:${current.headerTop} HB:${current.headerBottom}`, 1.2);
+      return true;
+    }
+    const next = { ...current };
+    const first = tokens[0].toLowerCase();
+    if (first === "clear" || first === "none") {
+      next.headerTop = 0;
+      next.headerBottom = 0;
+    } else if (tokens.length === 2 && ["top", "up", "bottom", "down"].includes(first)) {
+      const valStr = tokens[1];
+      const isDelta = valStr.startsWith("+") || valStr.startsWith("-");
+      const num = parseInt(valStr, 10);
+      if (isNaN(num)) return false;
+      if (first === "top" || first === "up") {
+        next.headerTop = clampHdrPad(isDelta ? current.headerTop + num : num);
+      } else {
+        next.headerBottom = clampHdrPad(isDelta ? current.headerBottom + num : num);
+      }
+    } else {
+      const nums = tokens.map((t) => parseInt(t, 10));
+      if (nums.some((n) => isNaN(n))) return false;
+      if (nums.length === 1) {
+        next.headerTop = clampHdrPad(nums[0]);
+        next.headerBottom = 0;
+      } else if (nums.length === 2) {
+        next.headerTop = clampHdrPad(nums[0]);
+        next.headerBottom = clampHdrPad(nums[1]);
+      } else {
+        return false;
+      }
+    }
+    ss.physicalPad = next;
+    STATE.savedPhysicalPads[ss.screenId] = { ...next };
+    saveUserPrefs();
+    applyLayout(scr, { forceResize: true, raiseAll: false, raiseActive: true, focusActive: false });
+    renderPersistentHUD(scr);
+    renderFrameTabBars(scr);
+    notifyToast(`Header pad: HT:${next.headerTop} HB:${next.headerBottom}`, 1.4);
     return true;
   }
   function focusSiblingOfSplit(ctx, split) {
@@ -13853,13 +13969,17 @@ tell application "System Events" to tell appearance preferences to get dark mode
     if (savedScreen.physicalPad && typeof savedScreen.physicalPad === "object") {
       const barTop = Math.max(0, Math.min(200, Math.round(Number(savedScreen.physicalPad.barTop) || 0)));
       const barBottom = Math.max(0, Math.min(200, Math.round(Number(savedScreen.physicalPad.barBottom) || 0)));
+      const headerTop = Math.max(0, Math.min(200, Math.round(Number(savedScreen.physicalPad.headerTop) || 0)));
+      const headerBottom = Math.max(0, Math.min(200, Math.round(Number(savedScreen.physicalPad.headerBottom) || 0)));
       ss.physicalPad = {
         top: Math.max(0, Number(savedScreen.physicalPad.top) || 0),
         right: Math.max(0, Number(savedScreen.physicalPad.right) || 0),
         bottom: Math.max(0, Number(savedScreen.physicalPad.bottom) || 0),
         left: Math.max(0, Number(savedScreen.physicalPad.left) || 0),
         ...barTop > 0 ? { barTop } : {},
-        ...barBottom > 0 ? { barBottom } : {}
+        ...barBottom > 0 ? { barBottom } : {},
+        ...headerTop > 0 ? { headerTop } : {},
+        ...headerBottom > 0 ? { headerBottom } : {}
       };
     }
     ss.monitorTree = deserializeMonitorTreeNode(savedScreen.monitorTree);
@@ -16490,7 +16610,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
           saveUserPrefs();
           const scr = currentScreen();
           if (scr) {
-            applyLayout(scr, { forceResize: false, raiseAll: false, raiseActive: false, focusActive: false });
+            applyLayout(scr, { forceResize: true, raiseAll: false, raiseActive: false, focusActive: false });
             renderPersistentHUD(scr);
             renderFrameTabBars(scr);
           } else {
@@ -16501,6 +16621,20 @@ tell application "System Events" to tell appearance preferences to get dark mode
             `Header type: ${STATE.headerType}${STATE.headerTypeExplicit ? "" : " (auto)"}`,
             1.1
           );
+        };
+      }
+    },
+    {
+      name: "header_pad",
+      options: "<top [bottom]|top [+/-]px|bottom [+/-]px|clear>",
+      defaultKeys: "none",
+      desc: "Set fakeNotionWM tab header / top header strip top & bottom padding (0..200px, e.g. header_pad 18, header_pad 18 4, header_pad clear)",
+      resolve: (arg) => {
+        const a = (arg || "").trim();
+        return () => {
+          if (!fnwmSetHeaderPadding(a)) {
+            notifyToast(`Invalid header_pad args: ${a}`, 1.6);
+          }
         };
       }
     },
@@ -18897,6 +19031,15 @@ tell application "System Events" to tell appearance preferences to get dark mode
       const name = CONFIG.TERMINAL_APPS[idx];
       const existing = App.get(name);
       if (existing) {
+        try {
+          Task.run("/usr/bin/open", ["-n", "-a", name], (t) => {
+            if (t && t.status !== 0) {
+              tryNext(idx + 1);
+            }
+          });
+          return;
+        } catch (e) {
+        }
         existing.focus();
         return;
       }
@@ -19905,6 +20048,11 @@ tell application "System Events" to tell appearance preferences to get dark mode
       hud_bar: "Corner HUD overlay (no top bar)",
       auto: "Reset to platform default (top_bar_active when desktop_bg is on, else hud_bar)"
     },
+    header_pad: {
+      top: "Set or +/- adjust fnwm tab header top padding in px (0..200, e.g. header_pad top 18)",
+      bottom: "Set or +/- adjust fnwm tab header bottom padding in px (0..200, e.g. header_pad bottom 4)",
+      clear: "Reset fnwm tab header top/bottom padding to 0"
+    },
     desktop_bg: {
       on: "Show solid desktop backdrop behind tiled windows",
       off: "Hide desktop backdrop (normal wallpaper)",
@@ -19965,6 +20113,12 @@ tell application "System Events" to tell appearance preferences to get dark mode
       }
       case "header_type":
         return STATE.headerType;
+      case "header_pad": {
+        const ss = getScreenState(currentScreen());
+        const ht = ss?.physicalPad?.headerTop || 0;
+        const hb = ss?.physicalPad?.headerBottom || 0;
+        return `HT:${ht} HB:${hb}`;
+      }
       case "desktop_bg":
         return STATE.desktopBg ? "on" : "off";
       case "hud":
@@ -23574,7 +23728,7 @@ ${pct}${padLine}`;
     const tSyncMs = Date.now() - tSync0;
     const tPostSyncScheduled = Date.now();
     STATE.startupDebugLog = [
-      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-22 17:30"}`,
+      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-22 20:03"}`,
       `scriptLoad=${tScriptMs}ms (registerEvents=${tEvMs}ms, registerKeys=${tKeyMs}ms)`,
       `firstTimerDelay=${tFirstTimerDelayMs}ms (expected ~50ms) | syncExistingWindows=${tSyncMs}ms`,
       syncReport

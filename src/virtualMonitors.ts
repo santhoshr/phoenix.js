@@ -693,6 +693,8 @@ export function createMonitorDraft(ss: ScreenState): MonitorLayoutDraft {
       left: ss.physicalPad?.left || 0,
       ...(ss.physicalPad?.barTop ? { barTop: ss.physicalPad.barTop } : {}),
       ...(ss.physicalPad?.barBottom ? { barBottom: ss.physicalPad.barBottom } : {}),
+      ...(ss.physicalPad?.headerTop ? { headerTop: ss.physicalPad.headerTop } : {}),
+      ...(ss.physicalPad?.headerBottom ? { headerBottom: ss.physicalPad.headerBottom } : {}),
     },
   };
   for (const vm of ss.virtualMonitors) {

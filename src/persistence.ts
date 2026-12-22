@@ -239,6 +239,8 @@ function applySavedVirtualMonitorsToScreenState(ss: ScreenState, savedScreen: Sa
   if (savedScreen.physicalPad && typeof savedScreen.physicalPad === 'object') {
     const barTop = Math.max(0, Math.min(200, Math.round(Number(savedScreen.physicalPad.barTop) || 0)));
     const barBottom = Math.max(0, Math.min(200, Math.round(Number(savedScreen.physicalPad.barBottom) || 0)));
+    const headerTop = Math.max(0, Math.min(200, Math.round(Number(savedScreen.physicalPad.headerTop) || 0)));
+    const headerBottom = Math.max(0, Math.min(200, Math.round(Number(savedScreen.physicalPad.headerBottom) || 0)));
     ss.physicalPad = {
       top: Math.max(0, Number(savedScreen.physicalPad.top) || 0),
       right: Math.max(0, Number(savedScreen.physicalPad.right) || 0),
@@ -246,6 +248,8 @@ function applySavedVirtualMonitorsToScreenState(ss: ScreenState, savedScreen: Sa
       left: Math.max(0, Number(savedScreen.physicalPad.left) || 0),
       ...(barTop > 0 ? { barTop } : {}),
       ...(barBottom > 0 ? { barBottom } : {}),
+      ...(headerTop > 0 ? { headerTop } : {}),
+      ...(headerBottom > 0 ? { headerBottom } : {}),
     };
   }
   ss.monitorTree = deserializeMonitorTreeNode(savedScreen.monitorTree);

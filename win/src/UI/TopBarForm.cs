@@ -362,17 +362,31 @@ public sealed class TopBarForm : Form
     {
         _snapshot = snapshot;
         float scale = Math.Max(1.0f, dpi / 96.0f);
-        int padTop = (!HeaderOnly && !BandOnly && snapshot.Pad is not null && snapshot.Pad.BarTop > 0)
-            ? (int)Math.Ceiling(snapshot.Pad.BarTop * scale)
+        int hdrTop = (snapshot.Pad is not null && snapshot.Pad.HeaderTop > 0)
+            ? (int)Math.Ceiling(snapshot.Pad.HeaderTop * scale)
             : 0;
-        int padBottom = (!HeaderOnly && !BandOnly && snapshot.Pad is not null && snapshot.Pad.BarBottom > 0)
-            ? (int)Math.Ceiling(snapshot.Pad.BarBottom * scale)
+        int hdrBottom = (snapshot.Pad is not null && snapshot.Pad.HeaderBottom > 0)
+            ? (int)Math.Ceiling(snapshot.Pad.HeaderBottom * scale)
             : 0;
+        int padTop = BandOnly
+            ? 0
+            : HeaderOnly
+                ? hdrTop
+                : (snapshot.Pad is not null && snapshot.Pad.BarTop > 0)
+                    ? (int)Math.Ceiling(snapshot.Pad.BarTop * scale)
+                    : 0;
+        int padBottom = BandOnly
+            ? hdrBottom
+            : HeaderOnly
+                ? (snapshot.IsFloatingBelowHeaderMode ? 0 : hdrBottom)
+                : (snapshot.Pad is not null && snapshot.Pad.BarBottom > 0)
+                    ? (int)Math.Ceiling(snapshot.Pad.BarBottom * scale)
+                    : 0;
         int rowH = ComputeBarHeight(dpi);
         int barH = rowH * (HeaderOnly && !BandOnly ? snapshot.HeaderBarRows : 1) + padTop + padBottom;
         int barTop = (!HeaderOnly && snapshot.IsNotionMode)
             ? (monitorWorkArea.Bottom - barH)
-            : monitorWorkArea.Top + (BandOnly ? rowH : 0);
+            : monitorWorkArea.Top + (BandOnly ? rowH + hdrTop : 0);
         var bounds = new Rectangle(monitorWorkArea.Left, barTop, monitorWorkArea.Width, barH);
         bool boundsChanged = _targetBounds != bounds;
         _targetBounds = bounds;
@@ -477,7 +491,11 @@ public sealed class TopBarForm : Form
         {
             if (snap is not null && snap.IsNotionMode && snap.IsFloatingBelowHeaderMode)
             {
-                DrawFloatingRows(g, snap, scale, 0, Height);
+                int hdrBottom = (snap.Pad is not null && snap.Pad.HeaderBottom > 0)
+                    ? (int)Math.Ceiling(snap.Pad.HeaderBottom * scale)
+                    : 0;
+                int bandH = Math.Max(1, Height - hdrBottom);
+                DrawFloatingRows(g, snap, scale, 0, bandH);
             }
             return;
         }
@@ -489,18 +507,26 @@ public sealed class TopBarForm : Form
                 !string.Equals(snap.HeaderType, "hud_bar", StringComparison.OrdinalIgnoreCase) &&
                 !snap.IsWsBarHeaderMode)
             {
+                int hdrTop = (snap.Pad is not null && snap.Pad.HeaderTop > 0)
+                    ? (int)Math.Ceiling(snap.Pad.HeaderTop * scale)
+                    : 0;
+                int hdrBottom = (!snap.IsFloatingBelowHeaderMode && snap.Pad is not null && snap.Pad.HeaderBottom > 0)
+                    ? (int)Math.Ceiling(snap.Pad.HeaderBottom * scale)
+                    : 0;
+                int hdrY = hdrTop;
+                int hdrH = Math.Max(1, Height - hdrTop - hdrBottom);
                 if (string.Equals(snap.HeaderType, "top_bar_overwrite", StringComparison.OrdinalIgnoreCase))
                 {
-                    DrawOverwriteBar(g, snap, scale);
+                    DrawOverwriteBar(g, snap, scale, hdrY, hdrH);
                 }
                 else if (snap.IsFloatingBandHeaderMode)
                 {
-                    DrawFloatingBandBar(g, snap, scale);
+                    DrawFloatingBandBar(g, snap, scale, hdrY, hdrH);
                 }
                 else if (snap.IsFloatingBelowHeaderMode)
                 {
                     bool anyFfActive = snap.FloatingBars.Any(b => b.Active);
-                    DrawTilingRows(g, snap, scale, 0, Height, anyFfActive);
+                    DrawTilingRows(g, snap, scale, hdrY, hdrH, anyFfActive);
                 }
                 else if (snap.HeaderTabs is { } topHt)
                 {
@@ -508,7 +534,9 @@ public sealed class TopBarForm : Form
                         g, topHt, isNotion: true, scale,
                         cursorX + (int)Math.Round(6.0f * scale),
                         Width - (int)Math.Round(8.0f * scale),
-                        titleFg, visibleTagFg, emptyTagFg);
+                        emptyTagFg,
+                        hdrY,
+                        hdrH);
                 }
             }
             return;
@@ -935,18 +963,18 @@ public sealed class TopBarForm : Form
     /// emphasis and z-order: the focused group paints front and bright, the other
     /// paints behind and muted.
     /// </summary>
-    private void DrawOverwriteBar(Graphics g, LiveHudSnapshot snap, float scale)
+    private void DrawOverwriteBar(Graphics g, LiveHudSnapshot snap, float scale, int y, int h)
     {
         bool anyFfActive = snap.FloatingBars.Any(b => b.Active);
         if (anyFfActive)
         {
-            DrawTilingRows(g, snap, scale, 0, Height, true);
-            DrawFloatingRows(g, snap, scale, 0, Height);
+            DrawTilingRows(g, snap, scale, y, h, true);
+            DrawFloatingRows(g, snap, scale, y, h);
         }
         else
         {
-            DrawFloatingRows(g, snap, scale, 0, Height);
-            DrawTilingRows(g, snap, scale, 0, Height, false);
+            DrawFloatingRows(g, snap, scale, y, h);
+            DrawTilingRows(g, snap, scale, y, h, false);
         }
     }
 
@@ -954,12 +982,12 @@ public sealed class TopBarForm : Form
     /// `top_bar_floating_above`: dedicated top-most band. Upper row holds floating
     /// rows, lower row holds tiling segments; same focus-driven emphasis flip.
     /// </summary>
-    private void DrawFloatingBandBar(Graphics g, LiveHudSnapshot snap, float scale)
+    private void DrawFloatingBandBar(Graphics g, LiveHudSnapshot snap, float scale, int y, int h)
     {
         bool anyFfActive = snap.FloatingBars.Any(b => b.Active);
-        int rowH = Height / 2;
-        DrawFloatingRows(g, snap, scale, 0, rowH);
-        DrawTilingRows(g, snap, scale, rowH, Height - rowH, anyFfActive);
+        int rowH = h / 2;
+        DrawFloatingRows(g, snap, scale, y, rowH);
+        DrawTilingRows(g, snap, scale, y + rowH, h - rowH, anyFfActive);
     }
 
     private void DrawTilingRows(Graphics g, LiveHudSnapshot snap, float scale, int y, int h, bool muted)

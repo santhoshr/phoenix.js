@@ -117,6 +117,10 @@ pub struct LiveHudPad {
     pub bar_top: f64,
     #[serde(rename = "barBottom", default)]
     pub bar_bottom: f64,
+    #[serde(rename = "headerTop", default)]
+    pub header_top: f64,
+    #[serde(rename = "headerBottom", default)]
+    pub header_bottom: f64,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -182,6 +186,18 @@ impl LiveHudSnapshot {
 
     pub fn bar_logical_height(&self) -> u32 {
         TOP_BAR_LOGICAL_HEIGHT + self.bar_pad_top() + self.bar_pad_bottom()
+    }
+
+    pub fn header_pad_top(&self) -> u32 {
+        self.pad.header_top.max(0.0).round() as u32
+    }
+
+    pub fn header_pad_bottom(&self) -> u32 {
+        self.pad.header_bottom.max(0.0).round() as u32
+    }
+
+    pub fn header_band_logical_height(&self) -> u32 {
+        TOP_BAR_LOGICAL_HEIGHT + self.header_pad_bottom()
     }
 
     pub fn effective_tab_bar_height(&self) -> f32 {
@@ -347,7 +363,12 @@ impl LiveHudSnapshot {
     }
 
     pub fn header_bar_logical_height(&self) -> u32 {
-        TOP_BAR_LOGICAL_HEIGHT * self.header_bar_rows().max(1)
+        let bottom = if self.header_type.eq_ignore_ascii_case("top_bar_floating_below") {
+            0
+        } else {
+            self.header_pad_bottom()
+        };
+        TOP_BAR_LOGICAL_HEIGHT * self.header_bar_rows().max(1) + self.header_pad_top() + bottom
     }
 
     pub fn floating_bars_key(&self) -> String {
@@ -399,9 +420,20 @@ impl LiveHudSnapshot {
         {
             return String::new();
         }
+        let ht_pad = self.header_pad_top();
+        let hb_pad = if self.header_type.eq_ignore_ascii_case("top_bar_floating_below") {
+            0
+        } else {
+            self.header_pad_bottom()
+        };
         // Below mode shows tiling rows only (floating rows live in the separate band).
         if self.header_type.eq_ignore_ascii_case("top_bar_floating_below") {
-            return self.positioned_frames_key();
+            let s = self.positioned_frames_key();
+            return if s.is_empty() {
+                s
+            } else {
+                format!("ht:{}|hb:{}|{}", ht_pad, hb_pad, s)
+            };
         }
         let mut s = self.header_tabs_key();
         // Active mode paints headerTabs only; floating bars must not keep an
@@ -412,7 +444,11 @@ impl LiveHudSnapshot {
             s.push_str(&self.floating_bars_key());
             s.push_str(&self.positioned_frames_key());
         }
-        s
+        if s.is_empty() {
+            s
+        } else {
+            format!("ht:{}|hb:{}|{}", ht_pad, hb_pad, s)
+        }
     }
 
     /// Render key for the separate floating band (`top_bar_floating_below`).
@@ -421,7 +457,12 @@ impl LiveHudSnapshot {
         {
             return String::new();
         }
-        self.floating_bars_key()
+        let s = self.floating_bars_key();
+        if s.is_empty() {
+            s
+        } else {
+            format!("ht:{}|hb:{}|{}", self.header_pad_top(), self.header_pad_bottom(), s)
+        }
     }
 }
 
@@ -1733,18 +1774,26 @@ impl TopBarRenderer {
         pixmap.fill(Color::from_rgba8(0x1c, 0x1c, 0x22, 0xff));
 
         let bar_h = px_h as f32;
+        let hdr_top_px = (snap.header_pad_top() as f32) * scale;
+        let hdr_bottom_px = if snap.header_type.eq_ignore_ascii_case("top_bar_floating_below") {
+            0.0
+        } else {
+            (snap.header_pad_bottom() as f32) * scale
+        };
+        let hdr_y = hdr_top_px;
+        let hdr_h = (bar_h - hdr_top_px - hdr_bottom_px).max(1.0);
         if snap.header_type.eq_ignore_ascii_case("top_bar_overwrite") {
-            self.draw_overwrite_bar(&mut pixmap, snap, px_w as f32, bar_h, scale);
+            self.draw_overwrite_bar(&mut pixmap, snap, px_w as f32, hdr_y, hdr_h, scale);
         } else if snap.header_type.eq_ignore_ascii_case("top_bar_floating_above") {
-            self.draw_floating_band_bar(&mut pixmap, snap, px_w as f32, bar_h, scale);
+            self.draw_floating_band_bar(&mut pixmap, snap, px_w as f32, hdr_y, hdr_h, scale);
         } else if snap.header_type.eq_ignore_ascii_case("top_bar_floating_below") {
             let any_ff_active = snap.floating_bars.iter().any(|b| b.active);
             self.draw_tiling_rows(
                 &mut pixmap,
                 snap,
                 px_w as f32,
-                0.0,
-                bar_h,
+                hdr_y,
+                hdr_h,
                 scale,
                 any_ff_active,
                 HudHitSurface::HeaderBar,
@@ -1753,15 +1802,15 @@ impl TopBarRenderer {
             let ht = snap.header_tabs.as_ref()?;
             let font_size = (11.0 * scale).clamp(9.0, 44.0);
             let line_h = (font_size * 1.2).ceil();
-            let text_y = ((bar_h - line_h) * 0.5).round().max(0.0) as i32;
+            let text_y = (hdr_y + (hdr_h - line_h) * 0.5).round().max(0.0) as i32;
             self.draw_centered_header_tabs(
                 &mut pixmap,
                 ht,
                 true,
                 scale,
                 px_w as f32,
-                0.0,
-                bar_h,
+                hdr_y,
+                hdr_h,
                 8.0 * scale,
                 (px_w as f32) - (8.0 * scale),
                 text_y,
@@ -1794,12 +1843,14 @@ impl TopBarRenderer {
             return None;
         }
         let scale = scale.max(1.0);
+        let logical_h = snap.header_band_logical_height();
         let px_w = ((logical_w as f32) * scale).ceil().max(1.0) as u32;
-        let px_h = ((TOP_BAR_LOGICAL_HEIGHT as f32) * scale).ceil().max(16.0) as u32;
+        let px_h = ((logical_h as f32) * scale).ceil().max(16.0) as u32;
         let mut pixmap = Pixmap::new(px_w, px_h)?;
         pixmap.fill(Color::from_rgba8(0x1c, 0x1c, 0x22, 0xff));
 
-        let bar_h = px_h as f32;
+        let hdr_bottom_px = (snap.header_pad_bottom() as f32) * scale;
+        let bar_h = ((px_h as f32) - hdr_bottom_px).max(1.0);
         self.draw_floating_rows(
             &mut pixmap,
             snap,
@@ -1832,16 +1883,17 @@ impl TopBarRenderer {
         pixmap: &mut Pixmap,
         snap: &LiveHudSnapshot,
         bar_w: f32,
+        y: f32,
         bar_h: f32,
         scale: f32,
     ) {
         let any_ff_active = snap.floating_bars.iter().any(|b| b.active);
         if any_ff_active {
-            self.draw_tiling_rows(pixmap, snap, bar_w, 0.0, bar_h, scale, true, HudHitSurface::HeaderBar);
-            self.draw_floating_rows(pixmap, snap, bar_w, 0.0, bar_h, scale, 0.0, None, HudHitSurface::HeaderBar);
+            self.draw_tiling_rows(pixmap, snap, bar_w, y, bar_h, scale, true, HudHitSurface::HeaderBar);
+            self.draw_floating_rows(pixmap, snap, bar_w, y, bar_h, scale, 0.0, None, HudHitSurface::HeaderBar);
         } else {
-            self.draw_floating_rows(pixmap, snap, bar_w, 0.0, bar_h, scale, 0.0, None, HudHitSurface::HeaderBar);
-            self.draw_tiling_rows(pixmap, snap, bar_w, 0.0, bar_h, scale, false, HudHitSurface::HeaderBar);
+            self.draw_floating_rows(pixmap, snap, bar_w, y, bar_h, scale, 0.0, None, HudHitSurface::HeaderBar);
+            self.draw_tiling_rows(pixmap, snap, bar_w, y, bar_h, scale, false, HudHitSurface::HeaderBar);
         }
     }
 
@@ -1852,13 +1904,14 @@ impl TopBarRenderer {
         pixmap: &mut Pixmap,
         snap: &LiveHudSnapshot,
         bar_w: f32,
+        y: f32,
         bar_h: f32,
         scale: f32,
     ) {
         let any_ff_active = snap.floating_bars.iter().any(|b| b.active);
         let row_h = bar_h * 0.5;
-        self.draw_floating_rows(pixmap, snap, bar_w, 0.0, row_h, scale, 0.0, None, HudHitSurface::HeaderBar);
-        self.draw_tiling_rows(pixmap, snap, bar_w, row_h, row_h, scale, any_ff_active, HudHitSurface::HeaderBar);
+        self.draw_floating_rows(pixmap, snap, bar_w, y, row_h, scale, 0.0, None, HudHitSurface::HeaderBar);
+        self.draw_tiling_rows(pixmap, snap, bar_w, y + row_h, row_h, scale, any_ff_active, HudHitSurface::HeaderBar);
     }
 
     #[allow(clippy::too_many_arguments)]

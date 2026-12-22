@@ -278,11 +278,12 @@ final class TopBarView: NSView {
         var cursorX: CGFloat = 2.0
 
         let sampleSize = measure("0")
-        let textY = max(0.0, ((barH - sampleSize.height) * 0.5).rounded())
 
         if isBandOnly {
             if let snap = snapshot, snap.isNotionMode, snap.headerType == "top_bar_floating_below" {
-                drawFloatingRows(ctx: ctx, snap: snap, barW: barW, y: 0.0, h: barH)
+                let hdrBottom = snap.pad?.resolvedHeaderBottom ?? 0.0
+                let bandContentH = max(1.0, barH - hdrBottom)
+                drawFloatingRows(ctx: ctx, snap: snap, barW: barW, y: 0.0, h: bandContentH)
             }
             return
         }
@@ -291,23 +292,29 @@ final class TopBarView: NSView {
             if let snap = snapshot, snap.isNotionMode {
                 let hType = snap.headerType ?? "top_bar_active"
                 guard hType != "hud_bar" && hType != "ws_bar" else { return }
+                let hdrTop = snap.pad?.resolvedHeaderTop ?? 0.0
+                let hdrBottom = hType == "top_bar_floating_below" ? 0.0 : (snap.pad?.resolvedHeaderBottom ?? 0.0)
+                let hdrY = hdrTop
+                let hdrH = max(1.0, barH - hdrTop - hdrBottom)
+                let hdrTextY = hdrY + max(0.0, ((hdrH - sampleSize.height) * 0.5).rounded())
                 if hType == "top_bar_overwrite" {
-                    drawOverwriteBar(ctx: ctx, snap: snap, barW: barW, barH: barH)
+                    drawOverwriteBar(ctx: ctx, snap: snap, barW: barW, y: hdrY, h: hdrH)
                 } else if hType == "top_bar_floating_above" {
-                    drawFloatingBandBar(ctx: ctx, snap: snap, barW: barW, barH: barH)
+                    drawFloatingBandBar(ctx: ctx, snap: snap, barW: barW, y: hdrY, h: hdrH)
                 } else if hType == "top_bar_floating_below" {
                     let anyFfActive = snap.resolvedFloatingBars.contains { $0.active ?? false }
-                    drawTilingRows(ctx: ctx, snap: snap, barW: barW, y: 0.0, h: barH, muted: anyFfActive)
+                    drawTilingRows(ctx: ctx, snap: snap, barW: barW, y: hdrY, h: hdrH, muted: anyFfActive)
                 } else if let ht = snap.headerTabs {
                     drawHeaderTabs(
                         ctx: ctx,
                         ht: ht,
                         isNotion: true,
                         barW: barW,
-                        barH: barH,
+                        barH: hdrH,
+                        barY: hdrY,
                         minX: 8.0,
                         maxRightX: barW - 8.0,
-                        textY: textY
+                        textY: hdrTextY
                     )
                 }
             }
@@ -760,24 +767,24 @@ final class TopBarView: NSView {
     // floating rows superimposed (x-offset cascade on overlap). Focus flips both
     // emphasis and z-order: the focused group paints front and bright, the other
     // paints behind and muted.
-    private func drawOverwriteBar(ctx: CGContext, snap: LiveHudSnapshot, barW: CGFloat, barH: CGFloat) {
+    private func drawOverwriteBar(ctx: CGContext, snap: LiveHudSnapshot, barW: CGFloat, y: CGFloat, h: CGFloat) {
         let anyFfActive = snap.resolvedFloatingBars.contains { $0.active ?? false }
         if anyFfActive {
-            drawTilingRows(ctx: ctx, snap: snap, barW: barW, y: 0.0, h: barH, muted: true)
-            drawFloatingRows(ctx: ctx, snap: snap, barW: barW, y: 0.0, h: barH)
+            drawTilingRows(ctx: ctx, snap: snap, barW: barW, y: y, h: h, muted: true)
+            drawFloatingRows(ctx: ctx, snap: snap, barW: barW, y: y, h: h)
         } else {
-            drawFloatingRows(ctx: ctx, snap: snap, barW: barW, y: 0.0, h: barH)
-            drawTilingRows(ctx: ctx, snap: snap, barW: barW, y: 0.0, h: barH, muted: false)
+            drawFloatingRows(ctx: ctx, snap: snap, barW: barW, y: y, h: h)
+            drawTilingRows(ctx: ctx, snap: snap, barW: barW, y: y, h: h, muted: false)
         }
     }
 
     // top_bar_floating_above: dedicated top-most band. Upper row holds floating rows,
     // lower row holds tiling segments; same focus-driven emphasis flip.
-    private func drawFloatingBandBar(ctx: CGContext, snap: LiveHudSnapshot, barW: CGFloat, barH: CGFloat) {
+    private func drawFloatingBandBar(ctx: CGContext, snap: LiveHudSnapshot, barW: CGFloat, y: CGFloat, h: CGFloat) {
         let anyFfActive = snap.resolvedFloatingBars.contains { $0.active ?? false }
-        let rowH = barH * 0.5
-        drawFloatingRows(ctx: ctx, snap: snap, barW: barW, y: 0.0, h: rowH)
-        drawTilingRows(ctx: ctx, snap: snap, barW: barW, y: rowH, h: rowH, muted: anyFfActive)
+        let rowH = h * 0.5
+        drawFloatingRows(ctx: ctx, snap: snap, barW: barW, y: y, h: rowH)
+        drawTilingRows(ctx: ctx, snap: snap, barW: barW, y: y + rowH, h: rowH, muted: anyFfActive)
     }
 
     private func drawTilingRows(ctx: CGContext, snap: LiveHudSnapshot, barW: CGFloat, y: CGFloat, h: CGFloat, muted: Bool) {
@@ -1110,7 +1117,8 @@ final class TopBarWindow: NSPanel {
         rows: Int = 1,
         stackOffsetRows: Int = 0,
         extraTop: CGFloat = 0.0,
-        extraBottom: CGFloat = 0.0
+        extraBottom: CGFloat = 0.0,
+        stackOffsetPx: CGFloat = 0.0
     ) -> NSRect {
         let height = topBarLogicalHeight * CGFloat(max(1, rows)) + max(0.0, extraTop) + max(0.0, extraBottom)
         if isBottom {
@@ -1125,7 +1133,7 @@ final class TopBarWindow: NSPanel {
         let sf = screen.frame
         return NSRect(
             x: sf.minX,
-            y: sf.maxY - height - topBarLogicalHeight * CGFloat(max(0, stackOffsetRows)),
+            y: sf.maxY - height - topBarLogicalHeight * CGFloat(max(0, stackOffsetRows)) - max(0.0, stackOffsetPx),
             width: sf.width,
             height: height
         )
@@ -1137,7 +1145,8 @@ final class TopBarWindow: NSPanel {
         rows: Int = 1,
         stackOffsetRows: Int = 0,
         extraTop: CGFloat = 0.0,
-        extraBottom: CGFloat = 0.0
+        extraBottom: CGFloat = 0.0,
+        stackOffsetPx: CGFloat = 0.0
     ) {
         let rect = TopBarWindow.barFrame(
             for: screen,
@@ -1145,7 +1154,8 @@ final class TopBarWindow: NSPanel {
             rows: rows,
             stackOffsetRows: stackOffsetRows,
             extraTop: extraTop,
-            extraBottom: extraBottom
+            extraBottom: extraBottom,
+            stackOffsetPx: stackOffsetPx
         )
         if frame != rect {
             setFrame(rect, display: false)
@@ -1203,7 +1213,17 @@ final class TopBarWindow: NSPanel {
 
     func apply(snapshot: LiveHudSnapshot?, screen: NSScreen, minuteBucket: UInt64, hiddenByFullscreen: Bool = false) {
         if isBandOnly {
-            syncScreenGeometry(screen, isBottom: false, rows: 1, stackOffsetRows: 1)
+            let hdrTop = snapshot?.pad?.resolvedHeaderTop ?? 0.0
+            let hdrBottom = snapshot?.pad?.resolvedHeaderBottom ?? 0.0
+            syncScreenGeometry(
+                screen,
+                isBottom: false,
+                rows: 1,
+                stackOffsetRows: 1,
+                extraTop: 0.0,
+                extraBottom: hdrBottom,
+                stackOffsetPx: hdrTop
+            )
             guard let snap = snapshot,
                   !hiddenByFullscreen,
                   snap.isNotionMode,
@@ -1225,10 +1245,15 @@ final class TopBarWindow: NSPanel {
             return
         }
         if isHeaderOnly {
+            let hdrTop = snapshot?.pad?.resolvedHeaderTop ?? 0.0
+            let isBelow = snapshot?.headerType == "top_bar_floating_below"
+            let hdrBottom = isBelow ? 0.0 : (snapshot?.pad?.resolvedHeaderBottom ?? 0.0)
             syncScreenGeometry(
                 screen,
                 isBottom: false,
-                rows: snapshot?.headerType == "top_bar_floating_above" ? 2 : 1
+                rows: snapshot?.headerType == "top_bar_floating_above" ? 2 : 1,
+                extraTop: hdrTop,
+                extraBottom: hdrBottom
             )
             guard let snap = snapshot,
                   !hiddenByFullscreen,

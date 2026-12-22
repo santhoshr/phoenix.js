@@ -14,6 +14,7 @@ import {
   getScreenState,
   getVisibleWorkspaceIndices,
   getWindowLiveOrLastRect,
+  isLayeredTopBarHeaderType,
   isRectSignificantlyOccludedBy,
   isVirtualMonitorActiveForCurrentWs,
   nowMs,
@@ -451,8 +452,12 @@ export function getFloatingFrameTabTargetRect(
 export const NOTION_TAB_STRIP_HEIGHT = 20;
 
 export function getNotionTabStripHeight(scr?: Screen | null): number {
+  if (STATE.desktopBg && isLayeredTopBarHeaderType(STATE.headerType)) return 0;
   const s = getScreenScale(scr);
-  return s > 1 ? Math.round(NOTION_TAB_STRIP_HEIGHT * s) : NOTION_TAB_STRIP_HEIGHT;
+  const ss = scr ? getScreenState(scr) : null;
+  const headerBottom = Math.max(0, Math.round(ss?.physicalPad?.headerBottom || 0));
+  const total = NOTION_TAB_STRIP_HEIGHT + headerBottom;
+  return s > 1 ? Math.round(total * s) : total;
 }
 
 /**

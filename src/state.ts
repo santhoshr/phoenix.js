@@ -328,6 +328,40 @@ export function isFloatingBandHeaderType(ht: string): boolean {
   return ht === 'top_bar_floating_above' || ht === 'top_bar_floating_below';
 }
 
+export function isLayeredTopBarHeaderType(ht: string): boolean {
+  return ht === 'top_bar_overwrite' || isFloatingBandHeaderType(ht);
+}
+
+function computeNotionTopReservation(
+  screenState: ScreenState,
+  svf: Rectangle,
+  scale: number,
+  scr?: Screen
+): number {
+  if (!STATE.fakeNotionWM) return 0;
+  const rawPad = screenState.physicalPad;
+  const headerTop = Math.max(0, Math.round(rawPad?.headerTop || 0));
+  const headerBottom = Math.max(0, Math.round(rawPad?.headerBottom || 0));
+  const headerTopScaled = headerTop > 0 ? Math.ceil(headerTop * scale) : 0;
+  // Layered top-bar header modes render tiling (and floating) headers in the top bar
+  // instead of per-frame strips: reserve any portion extending past the menu bar
+  // into client space so client title bars never slide under it.
+  let topBandOverlap = 0;
+  if (STATE.desktopBg && isLayeredTopBarHeaderType(STATE.headerType)) {
+    const rows = isFloatingBandHeaderType(STATE.headerType) ? 2 : 1;
+    const bandH = Math.ceil((rows * 18 + headerTop + headerBottom) * scale);
+    let chromeH = 24;
+    try {
+      const full = scr
+        ? scr.flippedFrame()
+        : Screen.all().find((s) => s.identifier() === screenState.screenId)?.flippedFrame();
+      if (full) chromeH = Math.max(0, svf.y - full.y);
+    } catch (e) {}
+    topBandOverlap = Math.max(0, bandH - chromeH);
+  }
+  return Math.max(topBandOverlap, headerTopScaled);
+}
+
 export function getEffectivePhysicalBounds(
   screenState: ScreenState,
   svf: Rectangle,
@@ -344,26 +378,20 @@ export function getEffectivePhysicalBounds(
   // In fakeNotionWM + live desktopBg mode, the 18px status bar moves to the bottom:
   // reclaim top bar padding and reserve 18px (DPI-scaled on Windows) at the bottom without mutating saved herbstluftwm padding.
   const bottomBarH = STATE.fakeNotionWM && STATE.desktopBg ? Math.ceil(18 * scale) : 0;
-  // A 2-row floating header band extends past the menu bar into client space:
-  // reserve the overlap at the top so client title bars never slide under it.
-  let topBandOverlap = 0;
-  if (STATE.fakeNotionWM && STATE.desktopBg && isFloatingBandHeaderType(STATE.headerType)) {
-    const bandH = Math.ceil(2 * 18 * scale);
-    let chromeH = 24;
-    try {
-      const full = scr
-        ? scr.flippedFrame()
-        : Screen.all().find((s) => s.identifier() === screenState.screenId)?.flippedFrame();
-      if (full) chromeH = Math.max(0, svf.y - full.y);
-    } catch (e) {}
-    topBandOverlap = Math.max(0, bandH - chromeH);
-  }
+  const notionTop = computeNotionTopReservation(screenState, svf, scale, scr);
   const effectivePad: MonitorPadding | undefined =
     STATE.fakeNotionWM && STATE.desktopBg
       ? {
-          top: topBandOverlap,
+          top: notionTop,
           right: rawPad?.right || 0,
           bottom: Math.max(bottomBarH, rawPad?.bottom || 0) + barExtra,
+          left: rawPad?.left || 0,
+        }
+      : STATE.fakeNotionWM && notionTop > (rawPad?.top || 0)
+      ? {
+          top: notionTop,
+          right: rawPad?.right || 0,
+          bottom: rawPad?.bottom || 0,
           left: rawPad?.left || 0,
         }
       : barExtra > 0
@@ -384,7 +412,20 @@ export function getEffectiveVmBounds(
 ): Rectangle {
   const { vmBoxes } = getEffectiveMonitorBoxes(screenState);
   const box = vmBoxes[vm.id] || vm.box;
-  return applyMonitorPadding(boxToRect(svf, box), vm.pad);
+  let pad = vm.pad;
+  if (STATE.fakeNotionWM && box.y <= 0.001) {
+    const scale = getScreenScaleById(screenState.screenId);
+    const minTop = computeNotionTopReservation(screenState, svf, scale);
+    if (minTop > (pad?.top || 0)) {
+      pad = {
+        top: minTop,
+        right: pad?.right || 0,
+        bottom: pad?.bottom || 0,
+        left: pad?.left || 0,
+      };
+    }
+  }
+  return applyMonitorPadding(boxToRect(svf, box), pad);
 }
 
 export function getFocusedVirtualMonitor(screenState: ScreenState): VirtualMonitor | null {

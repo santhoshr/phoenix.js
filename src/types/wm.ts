@@ -78,6 +78,8 @@ export interface MonitorPadding {
   left: number;
   barTop?: number;
   barBottom?: number;
+  headerTop?: number;
+  headerBottom?: number;
 }
 
 export type VmKeybindAction = 'toggle' | 'show' | 'hide';

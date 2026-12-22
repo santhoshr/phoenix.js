@@ -2266,6 +2266,14 @@ export function launchTerminal(): void {
     const name = CONFIG.TERMINAL_APPS[idx];
     const existing = App.get(name);
     if (existing) {
+      try {
+        Task.run('/usr/bin/open', ['-n', '-a', name], (t) => {
+          if (t && t.status !== 0) {
+            tryNext(idx + 1);
+          }
+        });
+        return;
+      } catch (e) {}
       existing.focus();
       return;
     }
@@ -3476,6 +3484,11 @@ const ACTION_OPTION_HELP: Record<string, Record<string, string>> = {
     hud_bar: 'Corner HUD overlay (no top bar)',
     auto: 'Reset to platform default (top_bar_active when desktop_bg is on, else hud_bar)',
   },
+  header_pad: {
+    top: 'Set or +/- adjust fnwm tab header top padding in px (0..200, e.g. header_pad top 18)',
+    bottom: 'Set or +/- adjust fnwm tab header bottom padding in px (0..200, e.g. header_pad bottom 4)',
+    clear: 'Reset fnwm tab header top/bottom padding to 0',
+  },
   desktop_bg: {
     on: 'Show solid desktop backdrop behind tiled windows',
     off: 'Hide desktop backdrop (normal wallpaper)',
@@ -3537,6 +3550,12 @@ function getActionCurrentValue(name: string): string | null {
     }
     case 'header_type':
       return STATE.headerType;
+    case 'header_pad': {
+      const ss = getScreenState(currentScreen());
+      const ht = ss?.physicalPad?.headerTop || 0;
+      const hb = ss?.physicalPad?.headerBottom || 0;
+      return `HT:${ht} HB:${hb}`;
+    }
     case 'desktop_bg':
       return STATE.desktopBg ? 'on' : 'off';
     case 'hud':

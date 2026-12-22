@@ -12,9 +12,13 @@ struct LiveHudPad: Codable, Equatable {
     var left: Double = 0
     var barTop: Double?
     var barBottom: Double?
+    var headerTop: Double?
+    var headerBottom: Double?
 
     var resolvedBarTop: CGFloat { CGFloat(max(0.0, (barTop ?? 0.0).rounded())) }
     var resolvedBarBottom: CGFloat { CGFloat(max(0.0, (barBottom ?? 0.0).rounded())) }
+    var resolvedHeaderTop: CGFloat { CGFloat(max(0.0, (headerTop ?? 0.0).rounded())) }
+    var resolvedHeaderBottom: CGFloat { CGFloat(max(0.0, (headerBottom ?? 0.0).rounded())) }
 }
 
 struct LiveHudFrame: Codable, Equatable {
@@ -216,22 +220,29 @@ struct LiveHudSnapshot: Codable, Equatable {
         guard isNotionMode else { return "" }
         let hType = headerType ?? "top_bar_active"
         guard hType != "hud_bar" && hType != "ws_bar" else { return "" }
+        let htPad = Int(pad?.resolvedHeaderTop ?? 0)
+        let hbPad = hType == "top_bar_floating_below" ? 0 : Int(pad?.resolvedHeaderBottom ?? 0)
         // Below mode shows tiling rows only (floating rows live in the separate band).
         if hType == "top_bar_floating_below" {
-            return positionedFramesKey()
+            let s = positionedFramesKey()
+            return s.isEmpty ? "" : "ht:\(htPad)|hb:\(hbPad)|\(s)"
         }
         var s = headerTabsKey()
         if hType == "top_bar_overwrite" || hType == "top_bar_floating_above" {
             s += floatingBarsKey()
             s += positionedFramesKey()
         }
-        return s
+        return s.isEmpty ? "" : "ht:\(htPad)|hb:\(hbPad)|\(s)"
     }
 
     /// Render key for the separate floating band (`top_bar_floating_below`).
     func notionHeaderBandRenderKey() -> String {
         guard isNotionMode, headerType == "top_bar_floating_below" else { return "" }
-        return floatingBarsKey()
+        let s = floatingBarsKey()
+        guard !s.isEmpty else { return "" }
+        let htPad = Int(pad?.resolvedHeaderTop ?? 0)
+        let hbPad = Int(pad?.resolvedHeaderBottom ?? 0)
+        return "ht:\(htPad)|hb:\(hbPad)|\(s)"
     }
 }
 

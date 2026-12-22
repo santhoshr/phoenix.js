@@ -31,6 +31,7 @@ import {
   setMetaModifiers,
 } from './config';
 import {
+  fnwmSetHeaderPadding,
   hlwmAdjustGap,
   hlwmSetMonitorPadding,
   centerFocusedWindow,
@@ -1900,7 +1901,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
         saveUserPrefs();
         const scr = currentScreen();
         if (scr) {
-          applyLayout(scr, { forceResize: false, raiseAll: false, raiseActive: false, focusActive: false });
+          applyLayout(scr, { forceResize: true, raiseAll: false, raiseActive: false, focusActive: false });
           renderPersistentHUD(scr);
           renderFrameTabBars(scr);
         } else {
@@ -1911,6 +1912,20 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
           `Header type: ${STATE.headerType}${STATE.headerTypeExplicit ? '' : ' (auto)'}`,
           1.1
         );
+      };
+    },
+  },
+  {
+    name: 'header_pad',
+    options: '<top [bottom]|top [+/-]px|bottom [+/-]px|clear>',
+    defaultKeys: 'none',
+    desc: 'Set fakeNotionWM tab header / top header strip top & bottom padding (0..200px, e.g. header_pad 18, header_pad 18 4, header_pad clear)',
+    resolve: (arg) => {
+      const a = (arg || '').trim();
+      return () => {
+        if (!fnwmSetHeaderPadding(a)) {
+          notifyToast(`Invalid header_pad args: ${a}`, 1.6);
+        }
       };
     },
   },

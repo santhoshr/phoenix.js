@@ -14,6 +14,7 @@ import {
   getScreenState,
   getVisibleWorkspaceIndices,
   isFocusedOverlayActiveOnScreen,
+  isLayeredTopBarHeaderType,
   isVirtualMonitorActiveForCurrentWs,
 } from './state';
 import { computeFrameRects, findFrameById, getEffectiveFrameRect, getLeafFrames } from './tree';
@@ -907,7 +908,8 @@ function publishLiveHudSnapshot(scr: Screen, ss: ReturnType<typeof getScreenStat
       tabBarHeight: isNotion ? NOTION_TAB_STRIP_HEIGHT : 0,
       headerType: STATE.headerType,
       hideTilingHeaders:
-        STATE.headerType === 'top_bar_active' && overlayState.hasVisibleOverlayHeader,
+        isLayeredTopBarHeaderType(STATE.headerType) ||
+        (STATE.headerType === 'top_bar_active' && overlayState.hasVisibleOverlayHeader),
       headerTabs: STATE.headerType !== 'hud_bar' ? overlayState.headerTabs : null,
       floatingBars,
       floatCount,
@@ -1243,8 +1245,11 @@ export function renderFrameTabBars(screen?: Screen): void {
     }
     bar.text = text;
     const bf = bar.frame();
+    const notionHeaderTop = STATE.fakeNotionWM
+      ? Math.max(0, Math.round(ss.physicalPad?.headerTop || 0))
+      : 0;
     const barTop = aboveRect
-      ? Math.max(svf.y, Math.round(rect.y - bf.height - 2))
+      ? Math.max(svf.y + notionHeaderTop, Math.round(rect.y - bf.height - 2))
       : Math.round(rect.y + 2);
     const rawX = STATE.desktopBg
       ? Math.round(rect.x + (rect.width - bf.width) / 2)
