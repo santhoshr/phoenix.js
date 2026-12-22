@@ -566,7 +566,7 @@ Available when `desktop_bg on` is enabled (macOS, Windows, Linux).
 | Left-click | `SP:<N>` badge | Toggle Scratchpad |
 | Left-click | `VM:<N>` / `VM` | Open Virtual Monitor menu (`META + F8`) |
 | Left-click | `⧉<N>` badge | Cycle visible floating windows |
-| Left-click | `?` / `:` / `R` / `G` / `WS` / `MON` / `KB` / `$` | Open Help, Command, Rules, Go To Window, Workspace Menu, Monitor Layout, App/Window Shortcuts, or Shell panel |
+| Left-click | `?` / `:` / `R` / `G` / `WS` / `MON` / `KB` / `$` / `HUD` / `BG` | Open Help, Command, Rules, Go To Window, Workspace Menu, Monitor Layout, App/Window Shortcuts, Shell panel, toggle HUD Overlay, or kill/reload Desktop BG |
 | Left-click | Frame tab / floating tab / empty frame | Focus tab or arm empty frame |
 | Right-click | Overlapping stacked header tabs | Cycle through stacked rows |
 

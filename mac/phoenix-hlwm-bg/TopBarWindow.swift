@@ -402,14 +402,14 @@ final class TopBarView: NSView {
                 badgeRight = bx - badgeGap
             }
 
-            func drawPanelBtn(_ text: String, _ panelId: String) {
+            func drawPanelBtn(_ text: String, _ panelId: String, highlight: Bool = false) {
                 let tw = measure(text).width
                 let bw = tw + badgePad * 2.0
                 let bx = badgeRight - bw
                 guard bx > cursorX + 4.0 else { return }
-                ctx.setFillColor(panelBg)
+                ctx.setFillColor(highlight ? activeTagBg.cgColor : panelBg)
                 ctx.fill(CGRect(x: bx, y: 1.0, width: bw, height: max(1.0, barH - 2.0)))
-                drawText(text, x: bx + badgePad, y: textY, color: titleFg)
+                drawText(text, x: bx + badgePad, y: textY, color: highlight ? .hlwmTagOccupiedFg : titleFg)
                 hitRegions.append(HitRegion(rect: CGRect(x: bx, y: 0, width: bw, height: barH), kind: "panel", badge: panelId))
                 badgeRight = bx - badgeGap
             }
@@ -424,7 +424,9 @@ final class TopBarView: NSView {
                 drawBadge("VM:\(vmc)", "vm", highlight: snap.vmActive ?? false)
             }
 
-            // Panel buttons (right-to-left -> reads [?] [:] [R] [G] [WS] [VM] [MON] [KB] [$])
+            // Panel & overlay toggle buttons (right-to-left)
+            drawPanelBtn("BG", "bg")
+            drawPanelBtn("HUD", "hud", highlight: snap.hudVisible ?? false)
             drawPanelBtn("$", "shell")
             drawPanelBtn("KB", "kb")
             drawPanelBtn("MON", "mon")

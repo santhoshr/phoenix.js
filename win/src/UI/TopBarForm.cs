@@ -637,14 +637,14 @@ public sealed class TopBarForm : Form
                 badgeRight = bx - badgeGap;
             }
 
-            void DrawPanelBtn(string text, string panelId)
+            void DrawPanelBtn(string text, string panelId, bool highlight = false)
             {
                 int tw = MeasureWidth(g, text);
                 int bw = tw + badgePad * 2;
                 int bx = badgeRight - bw;
                 if (bx <= cursorX + 4) return;
-                g.FillRectangle(panelBrush, bx, 1, bw, Math.Max(1, Height - 2));
-                DrawSegment(g, text, bx + badgePad, tw, titleFg);
+                g.FillRectangle(highlight ? activeBrush : panelBrush, bx, 1, bw, Math.Max(1, Height - 2));
+                DrawSegment(g, text, bx + badgePad, tw, highlight ? OccupiedTagFg : titleFg);
                 _hitRegions.Add(new HitRegion(new Rectangle(bx, 0, bw, Height), "panel", Badge: panelId));
                 badgeRight = bx - badgeGap;
             }
@@ -654,6 +654,8 @@ public sealed class TopBarForm : Form
             bool hasVmBadge = snap.VmCount > 0;
             if (hasVmBadge) DrawBadge($"VM:{snap.VmCount}", "vm", snap.VmActive);
 
+            DrawPanelBtn("BG", "bg");
+            DrawPanelBtn("HUD", "hud", snap.HudVisible);
             DrawPanelBtn("$", "shell");
             DrawPanelBtn("KB", "kb");
             DrawPanelBtn("MON", "mon");

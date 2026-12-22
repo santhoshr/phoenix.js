@@ -92,6 +92,7 @@ struct LiveHudSnapshot: Codable, Equatable {
     var pad: LiveHudPad?
     var floating: Bool?
     var paused: Bool?
+    var hudVisible: Bool?
     var workspaces: [LiveHudWorkspace]?
     var frames: [LiveHudFrame]?
     var status: String?
@@ -168,7 +169,7 @@ struct LiveHudSnapshot: Codable, Equatable {
         let htKey = isNotionMode ? "" : headerTabsKey()
         // Floating indicator (before clock) and ws_bar buttons need float data
         // in every mode.
-        var s = "\(prefix)htype:\(hType)|m:\(minuteBucket)|t:\(resolvedTitle)|f:\((floating ?? false) ? 1 : 0)|p:\((paused ?? false) ? 1 : 0)\(htKey)|"
+        var s = "\(prefix)htype:\(hType)|m:\(minuteBucket)|t:\(resolvedTitle)|f:\((floating ?? false) ? 1 : 0)|p:\((paused ?? false) ? 1 : 0)|hv:\((hudVisible ?? false) ? 1 : 0)\(htKey)|"
         s += floatingBarsKey()
         s += "fc:\(floatCount)|sp:\(spCount ?? 0):\((spVisible ?? false) ? 1 : 0):\((spFocused ?? false) ? 1 : 0)|vm:\(vmCount ?? 0):\((vmActive ?? false) ? 1 : 0)|"
         for w in resolvedWorkspaces {

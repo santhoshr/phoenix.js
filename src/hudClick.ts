@@ -1,9 +1,10 @@
 import { toggleScratchpad } from './actions';
 import { CONFIG } from './config';
 import { dlog } from './debug';
-import { notifyToast, renderPersistentHUD } from './hud';
+import { notifyToast, reloadDesktopBg, renderPersistentHUD } from './hud';
 import { applyLayout, focusWindowReliably } from './layout';
 import { enterMonitorLayoutMode, exitMonitorLayoutMode } from './modes';
+import { saveUserPrefs } from './userPrefs';
 import {
   closeActiveInputPrompt,
   closeHelpOverlay,
@@ -72,7 +73,7 @@ export type HudTabMoveDestination =
   | { kind: 'badge'; badge: 'sp' | 'float' }
   | { kind: 'point'; nx: number; ny: number };
 
-export type HudPanelId = 'cmd' | 'help' | 'rules' | 'goto' | 'ws' | 'vm' | 'mon' | 'kb' | 'shell';
+export type HudPanelId = 'cmd' | 'help' | 'rules' | 'goto' | 'ws' | 'vm' | 'mon' | 'kb' | 'shell' | 'hud' | 'bg';
 
 export type HudClickEvent =
   | { kind: 'ws'; screen?: string; index: number }
@@ -341,6 +342,17 @@ export function handleHudClickEvent(ev: HudClickEvent): void {
       case 'shell':
         queryShellCommand();
         break;
+      case 'hud': {
+        STATE.hudVisible = !STATE.hudVisible;
+        saveUserPrefs();
+        renderPersistentHUD();
+        notifyToast(`HUD Overlay: ${STATE.hudVisible ? 'ON' : 'OFF'}`, 1.0);
+        break;
+      }
+      case 'bg': {
+        reloadDesktopBg();
+        break;
+      }
     }
     return;
   }

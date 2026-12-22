@@ -2456,7 +2456,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
       sessionHeaderQueued = true;
       const mode = STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm";
       chunk = `
-===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-22 13:42"} =====
+===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-22 13:55"} =====
 ` + chunk;
     }
     const script = [
@@ -8711,6 +8711,43 @@ tell application "System Events" to tell appearance preferences to get dark mode
       }
     }
   }
+  function reloadDesktopBg() {
+    const scr = currentScreen();
+    const hasNativePublish = typeof Phoenix !== "undefined" && typeof Phoenix.publishHud === "function";
+    lastLiveHudJson = "";
+    if (hasNativePublish) {
+      try {
+        Phoenix.publishHud(null);
+      } catch (e) {
+      }
+      Timer.after(0.05, () => {
+        lastLiveHudJson = "";
+        renderPersistentHUD(scr);
+        renderFrameTabBars(scr);
+      });
+      notifyToast("Desktop BG reloaded", 1);
+      return;
+    }
+    if (!isNonMac()) {
+      cancelPendingMacHudSend();
+      resolveMacDesktopBgBin((bin) => {
+        try {
+          runShell(
+            `PIDFILE=/tmp/phoenix-hlwm-bg.pid; if [ -f "$PIDFILE" ]; then PID=$(cat "$PIDFILE" 2>/dev/null); [ -n "$PID" ] && kill -TERM "$PID" 2>/dev/null || true; fi; pkill -x phoenix-hlwm-bg 2>/dev/null || true; rm -f "$PIDFILE" /tmp/phoenix-hlwm-hud.sock; sleep 0.1; nohup "${bin}" >/dev/null 2>&1 &`,
+            () => {
+              Timer.after(0.25, () => {
+                if (!STATE.desktopBg) return;
+                lastLiveHudJson = "";
+                renderPersistentHUD(currentScreen());
+              });
+            }
+          );
+        } catch (e) {
+        }
+      });
+      notifyToast("Desktop BG reloading...", 1);
+    }
+  }
   function publishLiveHudSnapshot(scr, ss) {
     const hasNativePublish = typeof Phoenix !== "undefined" && typeof Phoenix.publishHud === "function";
     const useMacSocket = !hasNativePublish && !isNonMac();
@@ -8922,6 +8959,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
         pad: ss.physicalPad || { top: 0, right: 0, bottom: 0, left: 0 },
         floating: Boolean(ws.floating),
         paused: Boolean(STATE.wmPaused),
+        hudVisible: Boolean(STATE.hudVisible),
         workspaces,
         frames,
         status: statusParts.join(" | ")
@@ -22709,6 +22747,17 @@ ${pct}${padLine}`;
         case "shell":
           queryShellCommand();
           break;
+        case "hud": {
+          STATE.hudVisible = !STATE.hudVisible;
+          saveUserPrefs();
+          renderPersistentHUD();
+          notifyToast(`HUD Overlay: ${STATE.hudVisible ? "ON" : "OFF"}`, 1);
+          break;
+        }
+        case "bg": {
+          reloadDesktopBg();
+          break;
+        }
       }
       return;
     }
@@ -23308,7 +23357,7 @@ ${pct}${padLine}`;
     const tSyncMs = Date.now() - tSync0;
     const tPostSyncScheduled = Date.now();
     STATE.startupDebugLog = [
-      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-22 13:42"}`,
+      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-22 13:55"}`,
       `scriptLoad=${tScriptMs}ms (registerEvents=${tEvMs}ms, registerKeys=${tKeyMs}ms)`,
       `firstTimerDelay=${tFirstTimerDelayMs}ms (expected ~50ms) | syncExistingWindows=${tSyncMs}ms`,
       syncReport

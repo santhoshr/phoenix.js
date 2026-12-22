@@ -141,6 +141,8 @@ pub struct LiveHudSnapshot {
     pub floating: bool,
     #[serde(default)]
     pub paused: bool,
+    #[serde(rename = "hudVisible", default)]
+    pub hud_visible: bool,
     #[serde(default)]
     pub workspaces: Vec<LiveHudWorkspace>,
     #[serde(default)]
@@ -256,12 +258,13 @@ impl LiveHudSnapshot {
             self.header_type.as_str()
         };
         let mut s = format!(
-            "{}htype:{}|t:{}|f:{}|p:{}|",
+            "{}htype:{}|t:{}|f:{}|p:{}|hv:{}|",
             prefix,
             htype,
             self.title(),
             u8::from(self.floating),
-            u8::from(self.paused)
+            u8::from(self.paused),
+            u8::from(self.hud_visible)
         );
         if !self.is_notion() {
             let hk = self.header_tabs_key();
@@ -1529,14 +1532,21 @@ impl TopBarRenderer {
                     draw_badge(&ind, "vm", s.vm_active);
                 }
 
-                let mut draw_panel_btn = |text: &str, panel_id: &'static str| {
+                let mut draw_panel_btn = |text: &str, panel_id: &'static str, highlight: bool| {
                     let tw = self.measure_text_width(text, font_size, line_h);
                     let bw = tw + badge_pad * 2.0;
                     let bx = badge_right - bw;
                     if bx <= cursor_x + 4.0 {
                         return;
                     }
-                    fill_rect(&mut pixmap, bx, 1.0, bw, (bar_h - 2.0).max(1.0), panel_bg);
+                    fill_rect(
+                        &mut pixmap,
+                        bx,
+                        1.0,
+                        bw,
+                        (bar_h - 2.0).max(1.0),
+                        if highlight { active_tag_bg } else { panel_bg },
+                    );
                     self.draw_text(
                         &mut pixmap,
                         text,
@@ -1544,7 +1554,11 @@ impl TopBarRenderer {
                         text_y,
                         font_size,
                         line_h,
-                        title_fg,
+                        if highlight {
+                            TextColor::rgb(0xff, 0xff, 0xff)
+                        } else {
+                            title_fg
+                        },
                     );
                     self.push_hit(
                         HudHitSurface::Bar,
@@ -1560,17 +1574,19 @@ impl TopBarRenderer {
                     badge_right = bx - badge_gap;
                 };
 
-                draw_panel_btn("$", "shell");
-                draw_panel_btn("KB", "kb");
-                draw_panel_btn("MON", "mon");
+                draw_panel_btn("BG", "bg", false);
+                draw_panel_btn("HUD", "hud", s.hud_visible);
+                draw_panel_btn("$", "shell", false);
+                draw_panel_btn("KB", "kb", false);
+                draw_panel_btn("MON", "mon", false);
                 if !has_vm_badge {
-                    draw_panel_btn("VM", "vm");
+                    draw_panel_btn("VM", "vm", false);
                 }
-                draw_panel_btn("WS", "ws");
-                draw_panel_btn("G", "goto");
-                draw_panel_btn("R", "rules");
-                draw_panel_btn(":", "cmd");
-                draw_panel_btn("?", "help");
+                draw_panel_btn("WS", "ws", false);
+                draw_panel_btn("G", "goto", false);
+                draw_panel_btn("R", "rules", false);
+                draw_panel_btn(":", "cmd", false);
+                draw_panel_btn("?", "help", false);
 
                 right_limit_x = badge_right;
             }

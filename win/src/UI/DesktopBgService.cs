@@ -97,6 +97,7 @@ public sealed class LiveHudSnapshot
     [JsonPropertyName("pad")] public LiveHudPad? Pad { get; set; }
     [JsonPropertyName("floating")] public bool Floating { get; set; }
     [JsonPropertyName("paused")] public bool Paused { get; set; }
+    [JsonPropertyName("hudVisible")] public bool HudVisible { get; set; }
     [JsonPropertyName("workspaces")] public List<LiveHudWorkspace> Workspaces { get; set; } = [];
     [JsonPropertyName("frames")] public List<LiveHudFrame> Frames { get; set; } = [];
     [JsonPropertyName("status")] public string Status { get; set; } = string.Empty;

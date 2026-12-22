@@ -626,6 +626,49 @@ export function syncMacDesktopBgDaemon(enabled: boolean): void {
   }
 }
 
+export function reloadDesktopBg(): void {
+  const scr = currentScreen();
+  const hasNativePublish = typeof Phoenix !== 'undefined' && typeof Phoenix.publishHud === 'function';
+  lastLiveHudJson = '';
+
+  if (hasNativePublish) {
+    try {
+      Phoenix.publishHud!(null);
+    } catch (e) {}
+    Timer.after(0.05, () => {
+      lastLiveHudJson = '';
+      renderPersistentHUD(scr);
+      renderFrameTabBars(scr);
+    });
+    notifyToast('Desktop BG reloaded', 1.0);
+    return;
+  }
+
+  if (!isNonMac()) {
+    cancelPendingMacHudSend();
+    resolveMacDesktopBgBin((bin: string) => {
+      try {
+        runShell(
+          `PIDFILE=/tmp/phoenix-hlwm-bg.pid; ` +
+            `if [ -f "$PIDFILE" ]; then PID=$(cat "$PIDFILE" 2>/dev/null); [ -n "$PID" ] && kill -TERM "$PID" 2>/dev/null || true; fi; ` +
+            `pkill -x phoenix-hlwm-bg 2>/dev/null || true; ` +
+            `rm -f "$PIDFILE" /tmp/phoenix-hlwm-hud.sock; ` +
+            `sleep 0.1; ` +
+            `nohup "${bin}" >/dev/null 2>&1 &`,
+          () => {
+            Timer.after(0.25, () => {
+              if (!STATE.desktopBg) return;
+              lastLiveHudJson = '';
+              renderPersistentHUD(currentScreen());
+            });
+          }
+        );
+      } catch (e) {}
+    });
+    notifyToast('Desktop BG reloading...', 1.0);
+  }
+}
+
 function publishLiveHudSnapshot(scr: Screen, ss: ReturnType<typeof getScreenState>): void {
   const hasNativePublish = typeof Phoenix !== 'undefined' && typeof Phoenix.publishHud === 'function';
   const useMacSocket = !hasNativePublish && !isNonMac();
@@ -880,6 +923,7 @@ function publishLiveHudSnapshot(scr: Screen, ss: ReturnType<typeof getScreenStat
       pad: ss.physicalPad || { top: 0, right: 0, bottom: 0, left: 0 },
       floating: Boolean(ws.floating),
       paused: Boolean(STATE.wmPaused),
+      hudVisible: Boolean(STATE.hudVisible),
       workspaces,
       frames,
       status: statusParts.join(' | '),
