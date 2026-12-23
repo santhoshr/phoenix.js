@@ -36,6 +36,14 @@ pub struct LiveHudFrame {
     pub urgent_tabs: Vec<bool>,
     #[serde(default)]
     pub urgent: bool,
+    #[serde(rename = "topRow", default)]
+    pub top_row: Option<bool>,
+}
+
+impl LiveHudFrame {
+    pub fn is_top_row(&self) -> bool {
+        self.top_row.unwrap_or(true)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -51,6 +59,14 @@ pub struct LiveHudWorkspace {
     pub visible: bool,
     #[serde(default)]
     pub urgent: bool,
+    #[serde(rename = "topRow", default)]
+    pub top_row: Option<bool>,
+}
+
+impl LiveHudFrame {
+    pub fn is_top_row(&self) -> bool {
+        self.top_row.unwrap_or(true)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -176,6 +192,23 @@ impl LiveHudSnapshot {
         self.mode.eq_ignore_ascii_case("notion")
     }
 
+    pub fn is_msplit_header(&self) -> bool {
+        self.header_type.len() >= 7
+            && self.header_type[self.header_type.len() - 7..].eq_ignore_ascii_case("_msplit")
+    }
+
+    pub fn base_header_type(&self) -> &str {
+        if self.is_msplit_header() {
+            &self.header_type[..self.header_type.len() - 7]
+        } else {
+            self.header_type.as_str()
+        }
+    }
+
+    pub fn should_skip_frame_header_strip(&self, f: &LiveHudFrame) -> bool {
+        self.hide_tiling_headers && (!self.is_msplit_header() || f.is_top_row())
+    }
+
     pub fn bar_pad_top(&self) -> u32 {
         self.pad.bar_top.max(0.0).round() as u32
     }
@@ -222,11 +255,24 @@ impl LiveHudSnapshot {
     pub fn frames_render_key(&self) -> String {
         let notion = self.is_notion();
         let hide_hdr = u8::from(self.hide_tiling_headers);
+        let ms = u8::from(self.is_msplit_header());
+        let hp_top = self.header_pad_top();
+        let hp_bot = self.header_pad_bottom();
+        let fa = u8::from(
+            ms == 1
+                && !self.base_header_type().eq_ignore_ascii_case("top_bar_active")
+                && self.floating_bars.iter().any(|b| b.active),
+        );
         let mut s = if notion {
             format!(
-                "m:notion|tbh:{:.0}|ht:{}|g:{:.1}|",
+                "m:notion|tbh:{:.0}|ht:{}|ms:{}|bt:{}|hp:{}:{}|fa:{}|g:{:.1}|",
                 self.effective_tab_bar_height(),
                 hide_hdr,
+                ms,
+                self.base_header_type(),
+                hp_top,
+                hp_bot,
+                fa,
                 self.gap
             )
         } else {
@@ -234,7 +280,7 @@ impl LiveHudSnapshot {
         };
         for f in &self.frames {
             s.push_str(&format!(
-                "{}:{:.4},{:.4},{:.4},{:.4},{},{},{};",
+                "{}:{:.4},{:.4},{:.4},{:.4},{},{},{},{};",
                 f.id,
                 f.x,
                 f.y,
@@ -242,9 +288,10 @@ impl LiveHudSnapshot {
                 f.h,
                 u8::from(f.active),
                 f.count,
-                u8::from(f.urgent)
+                u8::from(f.urgent),
+                u8::from(f.is_top_row())
             ));
-            if notion && !self.hide_tiling_headers {
+            if notion && !self.should_skip_frame_header_strip(f) {
                 s.push_str(&format!("at:{}|tabs:", f.active_tab));
                 for (idx, t) in f.tabs.iter().enumerate() {
                     if idx > 0 {
@@ -347,15 +394,16 @@ impl LiveHudSnapshot {
     }
 
     pub fn is_layered_header_mode(&self) -> bool {
-        self.header_type.eq_ignore_ascii_case("top_bar_overwrite")
-            || self.header_type.eq_ignore_ascii_case("top_bar_floating_above")
-            || self.header_type.eq_ignore_ascii_case("top_bar_floating_below")
+        let base = self.base_header_type();
+        base.eq_ignore_ascii_case("top_bar_overwrite")
+            || base.eq_ignore_ascii_case("top_bar_floating_above")
+            || base.eq_ignore_ascii_case("top_bar_floating_below")
     }
 
     /// Header bar rows: `top_bar_floating_above` uses a dedicated 2-row band,
     /// all other styles use a single 18px row.
     pub fn header_bar_rows(&self) -> u32 {
-        if self.header_type.eq_ignore_ascii_case("top_bar_floating_above") {
+        if self.base_header_type().eq_ignore_ascii_case("top_bar_floating_above") {
             2
         } else {
             1
@@ -363,7 +411,7 @@ impl LiveHudSnapshot {
     }
 
     pub fn header_bar_logical_height(&self) -> u32 {
-        let bottom = if self.header_type.eq_ignore_ascii_case("top_bar_floating_below") {
+        let bottom = if self.base_header_type().eq_ignore_ascii_case("top_bar_floating_below") {
             0
         } else {
             self.header_pad_bottom()
@@ -393,7 +441,11 @@ impl LiveHudSnapshot {
 
     pub fn positioned_frames_key(&self) -> String {
         let mut s = String::new();
+        let msplit = self.is_msplit_header();
         for f in &self.frames {
+            if msplit && !f.is_top_row() {
+                continue;
+            }
             let tab_list = f.tabs.join("\u{1f}");
             let urg_bits: String =
                 f.urgent_tabs.iter().map(|&v| if v { '1' } else { '0' }).collect();
@@ -414,20 +466,21 @@ impl LiveHudSnapshot {
     /// Key capturing ONLY momentary Notion top-bar content (headerTabs,
     /// positioned floating rows, and positioned tiling rows in layered modes).
     pub fn header_bar_render_key(&self) -> String {
+        let base = self.base_header_type();
         if !self.is_notion()
-            || self.header_type.eq_ignore_ascii_case("hud_bar")
-            || self.header_type.eq_ignore_ascii_case("ws_bar")
+            || base.eq_ignore_ascii_case("hud_bar")
+            || base.eq_ignore_ascii_case("ws_bar")
         {
             return String::new();
         }
         let ht_pad = self.header_pad_top();
-        let hb_pad = if self.header_type.eq_ignore_ascii_case("top_bar_floating_below") {
+        let hb_pad = if base.eq_ignore_ascii_case("top_bar_floating_below") {
             0
         } else {
             self.header_pad_bottom()
         };
         // Below mode shows tiling rows only (floating rows live in the separate band).
-        if self.header_type.eq_ignore_ascii_case("top_bar_floating_below") {
+        if base.eq_ignore_ascii_case("top_bar_floating_below") {
             let s = self.positioned_frames_key();
             return if s.is_empty() {
                 s
@@ -438,8 +491,8 @@ impl LiveHudSnapshot {
         let mut s = self.header_tabs_key();
         // Active mode paints headerTabs only; floating bars must not keep an
         // empty bar visible when nothing is painted from them.
-        if self.header_type.eq_ignore_ascii_case("top_bar_overwrite")
-            || self.header_type.eq_ignore_ascii_case("top_bar_floating_above")
+        if base.eq_ignore_ascii_case("top_bar_overwrite")
+            || base.eq_ignore_ascii_case("top_bar_floating_above")
         {
             s.push_str(&self.floating_bars_key());
             s.push_str(&self.positioned_frames_key());
@@ -453,7 +506,7 @@ impl LiveHudSnapshot {
 
     /// Render key for the separate floating band (`top_bar_floating_below`).
     pub fn header_band_render_key(&self) -> String {
-        if !self.is_notion() || !self.header_type.eq_ignore_ascii_case("top_bar_floating_below")
+        if !self.is_notion() || !self.base_header_type().eq_ignore_ascii_case("top_bar_floating_below")
         {
             return String::new();
         }
@@ -1066,7 +1119,122 @@ impl TopBarRenderer {
             };
             draw_beveled_box_argb(&mut buf, bw, bh, x0, y0, x1, y1, None, f_hi, f_lo, bevel);
 
-            if s.hide_tiling_headers {
+            if s.should_skip_frame_header_strip(f) {
+                continue;
+            }
+
+            if s.is_msplit_header() && !f.is_top_row() {
+                let hdr_top = ((s.header_pad_top() as f32) * scale).round() as i32;
+                let hdr_bottom = ((s.header_pad_bottom() as f32) * scale).round() as i32;
+                let row_h = ((TOP_BAR_LOGICAL_HEIGHT as f32) * scale).ceil().max(16.0) as i32;
+                let band_h = (row_h + hdr_top + hdr_bottom).min(fh);
+                blend_solid_rect(&mut buf, bw, bh, x0, y0, x1, y0 + band_h, (0x1c, 0x1c, 0x22, 0xff));
+                let cy0 = y0 + hdr_top.min(band_h);
+                let cy1 = (cy0 + row_h).min(y0 + band_h);
+                let muted = !s.base_header_type().eq_ignore_ascii_case("top_bar_active")
+                    && s.floating_bars.iter().any(|b| b.active);
+                let names: Vec<&str> = if f.tabs.is_empty() {
+                    vec!["<empty>"]
+                } else {
+                    f.tabs.iter().map(|t| t.as_str()).collect()
+                };
+                let count = names.len();
+                let sel = if f.tabs.is_empty() { None } else { Some(f.active_tab.min(count - 1)) };
+                let gap = if count > 1 { bevel } else { 0 };
+                let total_gap = gap * ((count as i32) - 1);
+                let mut widths: Vec<f32> = Vec::with_capacity(count);
+                let mut raw_sum = 0.0f32;
+                for raw in &names {
+                    let tw = (self.measure_text_width(raw, font_size) + 24.0 * scale)
+                        .clamp(96.0 * scale, 220.0 * scale);
+                    widths.push(tw);
+                    raw_sum += tw;
+                }
+                let avail_w = fw as f32;
+                let scale_down = if raw_sum + (total_gap as f32) > avail_w {
+                    ((avail_w - (total_gap as f32)) / raw_sum.max(1.0)).max(0.1)
+                } else {
+                    1.0
+                };
+                let drawn_w = ((raw_sum * scale_down).round() as i32 + total_gap).min(fw);
+                let mut gx = if s.base_header_type().eq_ignore_ascii_case("top_bar_active") {
+                    x0 + ((fw - drawn_w) / 2).max(0)
+                } else {
+                    x0
+                };
+                for (i, raw) in names.iter().enumerate() {
+                    let tw = (widths[i] * scale_down).round() as i32;
+                    let sx0 = gx;
+                    let sx1 = (gx + tw).min(x1);
+                    if sx1 - sx0 < 8 {
+                        break;
+                    }
+                    let is_sel = sel == Some(i);
+                    let is_urgent = !f.tabs.is_empty() && f.urgent_tabs.get(i).copied().unwrap_or(false);
+                    let (bg, hi, lo, fg) = if is_urgent {
+                        (
+                            if is_sel { (0x90, 0x10, 0x10, 0xff) } else { (0x5c, 0x10, 0x10, 0xff) },
+                            (0xe0, 0x40, 0x40, 0xff),
+                            (0xe0, 0x40, 0x40, 0xff),
+                            if is_sel { TextColor::rgb(0xff, 0xff, 0xff) } else { TextColor::rgb(0xee, 0xee, 0xee) },
+                        )
+                    } else if muted {
+                        (
+                            if is_sel { (0x46, 0x46, 0x5c, 0xff) } else { (0x28, 0x28, 0x32, 0xff) },
+                            if is_sel { (0x66, 0x66, 0x80, 0xff) } else { (0x3e, 0x3e, 0x4e, 0xff) },
+                            if is_sel { (0x2a, 0x2a, 0x38, 0xff) } else { (0x18, 0x18, 0x20, 0xff) },
+                            TextColor::rgb(0x8a, 0x8a, 0x9e),
+                        )
+                    } else if f.active && is_sel {
+                        (
+                            (0x66, 0x66, 0x99, 0xff),
+                            (0x99, 0x99, 0xcc, 0xff),
+                            (0x33, 0x33, 0x66, 0xff),
+                            TextColor::rgb(0xff, 0xff, 0xff),
+                        )
+                    } else if f.active {
+                        (
+                            (0x3f, 0x3f, 0x52, 0xff),
+                            (0x5f, 0x5f, 0x74, 0xff),
+                            (0x23, 0x23, 0x2e, 0xff),
+                            TextColor::rgb(0xc8, 0xc8, 0xdc),
+                        )
+                    } else if is_sel {
+                        (
+                            (0x46, 0x46, 0x5c, 0xff),
+                            (0x66, 0x66, 0x80, 0xff),
+                            (0x2a, 0x2a, 0x38, 0xff),
+                            TextColor::rgb(0xe0, 0xe0, 0xf0),
+                        )
+                    } else {
+                        (
+                            (0x28, 0x28, 0x32, 0xff),
+                            (0x3e, 0x3e, 0x4e, 0xff),
+                            (0x18, 0x18, 0x20, 0xff),
+                            TextColor::rgb(0x8a, 0x8a, 0x9e),
+                        )
+                    };
+                    if !f.tabs.is_empty() {
+                        self.bg_hits.push(HudHitRegion {
+                            x0: (sx0 as f32) / scale,
+                            y0: (cy0 as f32) / scale,
+                            x1: (sx1 as f32) / scale,
+                            y1: (cy1 as f32) / scale,
+                            target: HudHitTarget::Tab {
+                                layer: "tile",
+                                frame_id: Some(f.id.clone()),
+                                window_hash: None,
+                                tab_index: i,
+                            },
+                            row_key: format!("tile:{}", f.id),
+                        });
+                    }
+                    draw_beveled_box_argb(&mut buf, bw, bh, sx0, cy0, sx1, cy1, Some(bg), hi, lo, bevel);
+                    self.draw_centered_tab_text_argb(
+                        &mut buf, bw, bh, raw, sx0, cy0, sx1, cy1, text_pad, font_size, line_h, fg,
+                    );
+                    gx = sx1 + gap;
+                }
                 continue;
             }
 
@@ -1774,19 +1942,20 @@ impl TopBarRenderer {
         pixmap.fill(Color::from_rgba8(0x1c, 0x1c, 0x22, 0xff));
 
         let bar_h = px_h as f32;
+        let base_ht = snap.base_header_type();
         let hdr_top_px = (snap.header_pad_top() as f32) * scale;
-        let hdr_bottom_px = if snap.header_type.eq_ignore_ascii_case("top_bar_floating_below") {
+        let hdr_bottom_px = if base_ht.eq_ignore_ascii_case("top_bar_floating_below") {
             0.0
         } else {
             (snap.header_pad_bottom() as f32) * scale
         };
         let hdr_y = hdr_top_px;
         let hdr_h = (bar_h - hdr_top_px - hdr_bottom_px).max(1.0);
-        if snap.header_type.eq_ignore_ascii_case("top_bar_overwrite") {
+        if base_ht.eq_ignore_ascii_case("top_bar_overwrite") {
             self.draw_overwrite_bar(&mut pixmap, snap, px_w as f32, hdr_y, hdr_h, scale);
-        } else if snap.header_type.eq_ignore_ascii_case("top_bar_floating_above") {
+        } else if base_ht.eq_ignore_ascii_case("top_bar_floating_above") {
             self.draw_floating_band_bar(&mut pixmap, snap, px_w as f32, hdr_y, hdr_h, scale);
-        } else if snap.header_type.eq_ignore_ascii_case("top_bar_floating_below") {
+        } else if base_ht.eq_ignore_ascii_case("top_bar_floating_below") {
             let any_ff_active = snap.floating_bars.iter().any(|b| b.active);
             self.draw_tiling_rows(
                 &mut pixmap,
@@ -1926,7 +2095,11 @@ impl TopBarRenderer {
         muted: bool,
         hit_surface: HudHitSurface,
     ) {
+        let msplit = snap.is_msplit_header();
         for f in &snap.frames {
+            if msplit && !f.is_top_row() {
+                continue;
+            }
             let row_key = format!("tile:{}", f.id);
             self.draw_positioned_row(
                 pixmap,

@@ -5,9 +5,13 @@ export type HudCorner = 'top-right' | 'bottom-right' | 'top-left' | 'bottom-left
 export type HideStrategy = 'park' | 'minimize';
 export type HeaderType =
   | 'top_bar_active'
+  | 'top_bar_active_msplit'
   | 'top_bar_floating_above'
+  | 'top_bar_floating_above_msplit'
   | 'top_bar_floating_below'
+  | 'top_bar_floating_below_msplit'
   | 'top_bar_overwrite'
+  | 'top_bar_overwrite_msplit'
   | 'ws_bar'
   | 'hud_bar';
 

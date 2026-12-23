@@ -15,6 +15,7 @@ import {
   getVisibleWorkspaceIndices,
   getWindowLiveOrLastRect,
   isLayeredTopBarHeaderType,
+  isMsplitHeaderType,
   isRectSignificantlyOccludedBy,
   isVirtualMonitorActiveForCurrentWs,
   nowMs,
@@ -451,11 +452,29 @@ export function getFloatingFrameTabTargetRect(
 
 export const NOTION_TAB_STRIP_HEIGHT = 20;
 
-export function getNotionTabStripHeight(scr?: Screen | null): number {
-  if (STATE.desktopBg && isLayeredTopBarHeaderType(STATE.headerType)) return 0;
-  const s = getScreenScale(scr);
+export function getNotionTabStripHeight(scr?: Screen | null, frameRect?: Rectangle | null): number {
   const ss = scr ? getScreenState(scr) : null;
+  const s = getScreenScale(scr);
+  const headerTop = Math.max(0, Math.round(ss?.physicalPad?.headerTop || 0));
   const headerBottom = Math.max(0, Math.round(ss?.physicalPad?.headerBottom || 0));
+  if (STATE.desktopBg && isLayeredTopBarHeaderType(STATE.headerType)) {
+    if (!isMsplitHeaderType(STATE.headerType) || !frameRect || !scr || !ss) {
+      return 0;
+    }
+    const physBounds = getEffectivePhysicalBounds(ss, scr.flippedVisibleFrame(), scr);
+    if (frameRect.y <= physBounds.y + 4) {
+      return 0;
+    }
+    const total = 18 + headerTop + headerBottom;
+    return s > 1 ? Math.round(total * s) : total;
+  }
+  if (STATE.desktopBg && isMsplitHeaderType(STATE.headerType) && frameRect && scr && ss) {
+    const physBounds = getEffectivePhysicalBounds(ss, scr.flippedVisibleFrame(), scr);
+    if (frameRect.y > physBounds.y + 4) {
+      const total = 18 + headerTop + headerBottom;
+      return s > 1 ? Math.round(total * s) : total;
+    }
+  }
   const total = NOTION_TAB_STRIP_HEIGHT + headerBottom;
   return s > 1 ? Math.round(total * s) : total;
 }
@@ -479,9 +498,9 @@ export function getNotionTabStripHeight(scr?: Screen | null): number {
 export function computeFrameClientRects(frame: FrameNode, rawRect: Rectangle, scr?: Screen | null): Rectangle[] {
   const n = frame.tabs.length;
   if (n === 0) return [];
-  const stripH = getNotionTabStripHeight(scr);
+  const stripH = getNotionTabStripHeight(scr, rawRect);
   const rect: Rectangle =
-    STATE.fakeNotionWM && STATE.desktopBg && !frame.isFloating && rawRect.height > stripH + 40
+    STATE.fakeNotionWM && STATE.desktopBg && !frame.isFloating && stripH > 0 && rawRect.height > stripH + 40
       ? {
           x: rawRect.x,
           y: rawRect.y + stripH,

@@ -740,11 +740,19 @@ tell application "System Events" to tell appearance preferences to get dark mode
     delete boxes["physical"];
     return { physicalBox: physBox, vmBoxes: boxes };
   }
+  function isMsplitHeaderType(ht) {
+    return ht.endsWith("_msplit");
+  }
+  function baseHeaderType(ht) {
+    return ht.endsWith("_msplit") ? ht.slice(0, -"_msplit".length) : ht;
+  }
   function isFloatingBandHeaderType(ht) {
-    return ht === "top_bar_floating_above" || ht === "top_bar_floating_below";
+    const base = baseHeaderType(ht);
+    return base === "top_bar_floating_above" || base === "top_bar_floating_below";
   }
   function isLayeredTopBarHeaderType(ht) {
-    return ht === "top_bar_overwrite" || isFloatingBandHeaderType(ht);
+    const base = baseHeaderType(ht);
+    return base === "top_bar_overwrite" || isFloatingBandHeaderType(base);
   }
   function computeNotionTopReservation(screenState, svf, scale, scr) {
     if (!STATE.fakeNotionWM) return 0;
@@ -1235,8 +1243,10 @@ tell application "System Events" to tell appearance preferences to get dark mode
       if (typeof stored.headerTypeExplicit === "boolean") {
         STATE.headerTypeExplicit = stored.headerTypeExplicit;
       }
-      if (stored.headerType === "top_bar_active" || stored.headerType === "top_bar_floating_above" || stored.headerType === "top_bar_floating_below" || stored.headerType === "top_bar_overwrite" || stored.headerType === "ws_bar" || stored.headerType === "hud_bar") {
+      if (stored.headerType === "top_bar_active" || stored.headerType === "top_bar_active_msplit" || stored.headerType === "top_bar_floating_above" || stored.headerType === "top_bar_floating_above_msplit" || stored.headerType === "top_bar_floating_below" || stored.headerType === "top_bar_floating_below_msplit" || stored.headerType === "top_bar_overwrite" || stored.headerType === "top_bar_overwrite_msplit" || stored.headerType === "ws_bar" || stored.headerType === "hud_bar") {
         STATE.headerType = stored.headerType;
+      } else if (stored.headerType === "msplit") {
+        STATE.headerType = "top_bar_overwrite_msplit";
       } else if (stored.headerType === "top_bar") {
         STATE.headerType = "top_bar_active";
       } else if (stored.headerType === "top_bar_floating") {
@@ -2535,7 +2545,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
       sessionHeaderQueued = true;
       const mode = STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm";
       chunk = `
-===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-22 20:03"} =====
+===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-23 09:11"} =====
 ` + chunk;
     }
     const script = [
@@ -7494,19 +7504,37 @@ tell application "System Events" to tell appearance preferences to get dark mode
     return target;
   }
   var NOTION_TAB_STRIP_HEIGHT = 20;
-  function getNotionTabStripHeight(scr) {
-    if (STATE.desktopBg && isLayeredTopBarHeaderType(STATE.headerType)) return 0;
-    const s = getScreenScale(scr);
+  function getNotionTabStripHeight(scr, frameRect) {
     const ss = scr ? getScreenState(scr) : null;
+    const s = getScreenScale(scr);
+    const headerTop = Math.max(0, Math.round(ss?.physicalPad?.headerTop || 0));
     const headerBottom = Math.max(0, Math.round(ss?.physicalPad?.headerBottom || 0));
+    if (STATE.desktopBg && isLayeredTopBarHeaderType(STATE.headerType)) {
+      if (!isMsplitHeaderType(STATE.headerType) || !frameRect || !scr || !ss) {
+        return 0;
+      }
+      const physBounds = getEffectivePhysicalBounds(ss, scr.flippedVisibleFrame(), scr);
+      if (frameRect.y <= physBounds.y + 4) {
+        return 0;
+      }
+      const total2 = 18 + headerTop + headerBottom;
+      return s > 1 ? Math.round(total2 * s) : total2;
+    }
+    if (STATE.desktopBg && isMsplitHeaderType(STATE.headerType) && frameRect && scr && ss) {
+      const physBounds = getEffectivePhysicalBounds(ss, scr.flippedVisibleFrame(), scr);
+      if (frameRect.y > physBounds.y + 4) {
+        const total2 = 18 + headerTop + headerBottom;
+        return s > 1 ? Math.round(total2 * s) : total2;
+      }
+    }
     const total = NOTION_TAB_STRIP_HEIGHT + headerBottom;
     return s > 1 ? Math.round(total * s) : total;
   }
   function computeFrameClientRects(frame, rawRect, scr) {
     const n = frame.tabs.length;
     if (n === 0) return [];
-    const stripH = getNotionTabStripHeight(scr);
-    const rect = STATE.fakeNotionWM && STATE.desktopBg && !frame.isFloating && rawRect.height > stripH + 40 ? {
+    const stripH = getNotionTabStripHeight(scr, rawRect);
+    const rect = STATE.fakeNotionWM && STATE.desktopBg && !frame.isFloating && stripH > 0 && rawRect.height > stripH + 40 ? {
       x: rawRect.x,
       y: rawRect.y + stripH,
       width: rawRect.width,
@@ -8904,6 +8932,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
         if (isNotion) {
           frames.push({
             ...baseFrame,
+            topRow: r.y <= physBounds.y + 4,
             activeTab: Math.max(0, Math.min(f.activeTab, Math.max(0, f.tabs.length - 1))),
             tabs: f.tabs.map((h) => getWindowShortName(h) || "Window"),
             taggedTabs: f.tabs.map((h) => STATE.tagged.has(h)),
@@ -9043,7 +9072,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
         mode: isNotion ? "notion" : "hlwm",
         tabBarHeight: isNotion ? NOTION_TAB_STRIP_HEIGHT : 0,
         headerType: STATE.headerType,
-        hideTilingHeaders: isLayeredTopBarHeaderType(STATE.headerType) || STATE.headerType === "top_bar_active" && overlayState.hasVisibleOverlayHeader,
+        hideTilingHeaders: isLayeredTopBarHeaderType(STATE.headerType) || baseHeaderType(STATE.headerType) === "top_bar_active" && overlayState.hasVisibleOverlayHeader,
         headerTabs: STATE.headerType !== "hud_bar" ? overlayState.headerTabs : null,
         floatingBars,
         floatCount,
@@ -16590,20 +16619,55 @@ tell application "System Events" to tell appearance preferences to get dark mode
     },
     {
       name: "header_type",
-      options: "<top_bar_active|top_bar_floating_above|top_bar_floating_below|top_bar_overwrite|ws_bar|hud_bar|auto>",
+      options: "<top_bar_active[_msplit]|top_bar_floating_above[_msplit]|top_bar_floating_below[_msplit]|top_bar_overwrite[_msplit]|msplit|ws_bar|hud_bar|auto>",
       defaultKeys: "none",
-      desc: "Tab header placement: active-only, floating band above/below tiling, overwrite (superimposed), workspace bar, or hud bar",
+      desc: "Tab header placement (append _msplit or pass msplit for per-frame headers on splits below top)",
       resolve: (arg) => {
-        const raw = (arg || "").trim().toLowerCase();
-        const a = raw === "top_bar" ? "top_bar_active" : raw === "top_bar_floating" ? "top_bar_floating_above" : raw;
-        if (a !== "top_bar_active" && a !== "top_bar_floating_above" && a !== "top_bar_floating_below" && a !== "top_bar_overwrite" && a !== "ws_bar" && a !== "hud_bar" && a !== "auto" && a !== "") {
+        const tokens = (arg || "").trim().toLowerCase().split(/\s+/).filter(Boolean);
+        const normalizeSingle = (t) => t === "top_bar" ? "top_bar_active" : t === "top_bar_floating" ? "top_bar_floating_above" : t;
+        let a = "";
+        if (tokens.length === 1) {
+          a = normalizeSingle(tokens[0]);
+        } else if (tokens.length === 2 && tokens[1] === "msplit") {
+          const base = normalizeSingle(tokens[0]);
+          if (base === "top_bar_active" || base === "top_bar_floating_above" || base === "top_bar_floating_below" || base === "top_bar_overwrite") {
+            a = `${base}_msplit`;
+          } else {
+            return null;
+          }
+        } else if (tokens.length > 1) {
+          return null;
+        }
+        const validTypes = [
+          "top_bar_active",
+          "top_bar_active_msplit",
+          "top_bar_floating_above",
+          "top_bar_floating_above_msplit",
+          "top_bar_floating_below",
+          "top_bar_floating_below_msplit",
+          "top_bar_overwrite",
+          "top_bar_overwrite_msplit",
+          "ws_bar",
+          "hud_bar"
+        ];
+        if (a !== "" && a !== "auto" && a !== "msplit" && !validTypes.includes(a)) {
           return null;
         }
         return () => {
           if (a === "auto") {
             STATE.headerTypeExplicit = false;
             STATE.headerType = STATE.desktopBg ? "top_bar_active" : "hud_bar";
-          } else if (a === "top_bar_active" || a === "top_bar_floating_above" || a === "top_bar_floating_below" || a === "top_bar_overwrite" || a === "ws_bar" || a === "hud_bar") {
+          } else if (a === "msplit") {
+            STATE.headerTypeExplicit = true;
+            const cur = STATE.headerType;
+            if (cur.endsWith("_msplit")) {
+              STATE.headerType = cur.slice(0, -"_msplit".length);
+            } else if (cur === "top_bar_active" || cur === "top_bar_floating_above" || cur === "top_bar_floating_below" || cur === "top_bar_overwrite") {
+              STATE.headerType = `${cur}_msplit`;
+            } else {
+              STATE.headerType = "top_bar_overwrite_msplit";
+            }
+          } else if (validTypes.includes(a)) {
             STATE.headerTypeExplicit = true;
             STATE.headerType = a;
           }
@@ -20041,9 +20105,14 @@ tell application "System Events" to tell appearance preferences to get dark mode
     },
     header_type: {
       top_bar_active: "Full-width top bar showing only the active frame tabs",
+      top_bar_active_msplit: "top_bar_active + keep per-frame tab headers on splits below top",
       top_bar_floating_above: "Centered floating top bar rendered above tiled windows",
+      top_bar_floating_above_msplit: "top_bar_floating_above for top row + per-frame tab headers on splits below top",
       top_bar_floating_below: "Centered floating top bar rendered below windows (visible on desktop_bg)",
+      top_bar_floating_below_msplit: "top_bar_floating_below for top row + per-frame tab headers on splits below top",
       top_bar_overwrite: "Top bar drawn over the top edge without reserving tiling height",
+      top_bar_overwrite_msplit: "top_bar_overwrite for top row + per-frame tab headers on splits below top",
+      msplit: "Toggle _msplit variant on current top_bar_* header type",
       ws_bar: "Compact workspace-only status bar (no frame tab strip)",
       hud_bar: "Corner HUD overlay (no top bar)",
       auto: "Reset to platform default (top_bar_active when desktop_bg is on, else hud_bar)"
@@ -23728,7 +23797,7 @@ ${pct}${padLine}`;
     const tSyncMs = Date.now() - tSync0;
     const tPostSyncScheduled = Date.now();
     STATE.startupDebugLog = [
-      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-22 20:03"}`,
+      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-23 09:11"}`,
       `scriptLoad=${tScriptMs}ms (registerEvents=${tEvMs}ms, registerKeys=${tKeyMs}ms)`,
       `firstTimerDelay=${tFirstTimerDelayMs}ms (expected ~50ms) | syncExistingWindows=${tSyncMs}ms`,
       syncReport

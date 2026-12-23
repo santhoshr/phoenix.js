@@ -37,6 +37,9 @@ public sealed class LiveHudFrame
     [JsonPropertyName("taggedTabs")] public List<bool>? TaggedTabs { get; set; }
     [JsonPropertyName("urgentTabs")] public List<bool>? UrgentTabs { get; set; }
     [JsonPropertyName("urgent")] public bool Urgent { get; set; }
+    [JsonPropertyName("topRow")] public bool? TopRow { get; set; }
+
+    [JsonIgnore] public bool IsTopRow => TopRow ?? true;
 }
 
 public sealed class LiveHudWorkspace
@@ -108,6 +111,15 @@ public sealed class LiveHudSnapshot
 
     public bool IsNotionMode => string.Equals(Mode, "notion", StringComparison.OrdinalIgnoreCase);
 
+    public bool IsMsplitHeader =>
+        HeaderType.EndsWith("_msplit", StringComparison.OrdinalIgnoreCase);
+
+    public string BaseHeaderType =>
+        IsMsplitHeader ? HeaderType[..^"_msplit".Length] : HeaderType;
+
+    public bool ShouldSkipFrameHeaderStrip(LiveHudFrame f) =>
+        HideTilingHeaders && (!IsMsplitHeader || f.IsTopRow);
+
     public double EffectiveTabBarHeight => TabBarHeight > 0 ? TabBarHeight : (IsNotionMode ? 20.0 : 0.0);
 
     public string EffectiveTitle =>
@@ -121,10 +133,14 @@ public sealed class LiveHudSnapshot
     {
         bool notion = IsNotionMode;
         int hideHdr = HideTilingHeaders ? 1 : 0;
+        int ms = IsMsplitHeader ? 1 : 0;
+        int hpTop = Pad is not null && Pad.HeaderTop > 0 ? (int)Math.Round(Pad.HeaderTop) : 0;
+        int hpBot = Pad is not null && Pad.HeaderBottom > 0 ? (int)Math.Round(Pad.HeaderBottom) : 0;
+        int fa = (ms == 1 && !string.Equals(BaseHeaderType, "top_bar_active", StringComparison.OrdinalIgnoreCase) && FloatingBars.Any(b => b.Active)) ? 1 : 0;
         var sb = new StringBuilder(160);
         if (notion)
         {
-            sb.Append(CultureInfo.InvariantCulture, $"m:notion|tbh:{EffectiveTabBarHeight:F0}|ht:{hideHdr}|g:{Gap:F1}|");
+            sb.Append(CultureInfo.InvariantCulture, $"m:notion|tbh:{EffectiveTabBarHeight:F0}|ht:{hideHdr}|ms:{ms}|bt:{BaseHeaderType}|hp:{hpTop}:{hpBot}|fa:{fa}|g:{Gap:F1}|");
         }
         else
         {
@@ -133,8 +149,8 @@ public sealed class LiveHudSnapshot
         foreach (var f in Frames)
         {
             sb.Append(CultureInfo.InvariantCulture,
-                $"{f.Id}:{f.X:F4},{f.Y:F4},{f.W:F4},{f.H:F4},{(f.Active ? 1 : 0)},{f.Count},{(f.Urgent ? 1 : 0)};");
-            if (notion && !HideTilingHeaders)
+                $"{f.Id}:{f.X:F4},{f.Y:F4},{f.W:F4},{f.H:F4},{(f.Active ? 1 : 0)},{f.Count},{(f.Urgent ? 1 : 0)},{(f.IsTopRow ? 1 : 0)};");
+            if (notion && !ShouldSkipFrameHeaderStrip(f))
             {
                 sb.Append(CultureInfo.InvariantCulture, $"at:{f.ActiveTab}|tabs:");
                 if (f.Tabs is not null)
@@ -226,18 +242,18 @@ public sealed class LiveHudSnapshot
     }
 
     public bool IsLayeredHeaderMode =>
-        string.Equals(HeaderType, "top_bar_overwrite", StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(HeaderType, "top_bar_floating_above", StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(HeaderType, "top_bar_floating_below", StringComparison.OrdinalIgnoreCase);
+        string.Equals(BaseHeaderType, "top_bar_overwrite", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(BaseHeaderType, "top_bar_floating_above", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(BaseHeaderType, "top_bar_floating_below", StringComparison.OrdinalIgnoreCase);
 
     public bool IsFloatingBandHeaderMode =>
-        string.Equals(HeaderType, "top_bar_floating_above", StringComparison.OrdinalIgnoreCase);
+        string.Equals(BaseHeaderType, "top_bar_floating_above", StringComparison.OrdinalIgnoreCase);
 
     public bool IsFloatingBelowHeaderMode =>
-        string.Equals(HeaderType, "top_bar_floating_below", StringComparison.OrdinalIgnoreCase);
+        string.Equals(BaseHeaderType, "top_bar_floating_below", StringComparison.OrdinalIgnoreCase);
 
     public bool IsWsBarHeaderMode =>
-        string.Equals(HeaderType, "ws_bar", StringComparison.OrdinalIgnoreCase);
+        string.Equals(BaseHeaderType, "ws_bar", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Header bar rows: `top_bar_floating_above` uses a dedicated 2-row band,
@@ -266,8 +282,10 @@ public sealed class LiveHudSnapshot
 
     public void AppendPositionedFramesKey(StringBuilder sb)
     {
+        bool msplit = IsMsplitHeader;
         foreach (var f in Frames)
         {
+            if (msplit && !f.IsTopRow) continue;
             sb.Append(CultureInfo.InvariantCulture, $"{f.Id}:{f.X:F3},{f.W:F3},{(f.Active ? 1 : 0)},{f.ActiveTab},");
             if (f.Tabs is not null)
             {
@@ -305,7 +323,7 @@ public sealed class LiveHudSnapshot
         AppendHeaderTabsKey(sb);
         // Active mode paints headerTabs only; floating bars must not keep an
         // empty bar visible when nothing is painted from them.
-        if (string.Equals(HeaderType, "top_bar_overwrite", StringComparison.OrdinalIgnoreCase)
+        if (string.Equals(BaseHeaderType, "top_bar_overwrite", StringComparison.OrdinalIgnoreCase)
             || IsFloatingBandHeaderMode)
         {
             AppendFloatingBarsKey(sb);

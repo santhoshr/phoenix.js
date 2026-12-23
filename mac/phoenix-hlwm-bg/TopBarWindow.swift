@@ -280,7 +280,7 @@ final class TopBarView: NSView {
         let sampleSize = measure("0")
 
         if isBandOnly {
-            if let snap = snapshot, snap.isNotionMode, snap.headerType == "top_bar_floating_below" {
+            if let snap = snapshot, snap.isNotionMode, snap.baseHeaderType == "top_bar_floating_below" {
                 let hdrBottom = snap.pad?.resolvedHeaderBottom ?? 0.0
                 let bandContentH = max(1.0, barH - hdrBottom)
                 drawFloatingRows(ctx: ctx, snap: snap, barW: barW, y: 0.0, h: bandContentH)
@@ -290,7 +290,7 @@ final class TopBarView: NSView {
 
         if isHeaderOnly {
             if let snap = snapshot, snap.isNotionMode {
-                let hType = snap.headerType ?? "top_bar_active"
+                let hType = snap.baseHeaderType
                 guard hType != "hud_bar" && hType != "ws_bar" else { return }
                 let hdrTop = snap.pad?.resolvedHeaderTop ?? 0.0
                 let hdrBottom = hType == "top_bar_floating_below" ? 0.0 : (snap.pad?.resolvedHeaderBottom ?? 0.0)
@@ -788,7 +788,9 @@ final class TopBarView: NSView {
     }
 
     private func drawTilingRows(ctx: CGContext, snap: LiveHudSnapshot, barW: CGFloat, y: CGFloat, h: CGFloat, muted: Bool) {
+        let msplit = snap.isMsplitHeader
         for f in snap.resolvedFrames {
+            if msplit && !f.isTopRow { continue }
             drawPositionedRow(
                 ctx: ctx,
                 tabs: f.tabs ?? [],
@@ -1227,7 +1229,7 @@ final class TopBarWindow: NSPanel {
             guard let snap = snapshot,
                   !hiddenByFullscreen,
                   snap.isNotionMode,
-                  snap.headerType == "top_bar_floating_below",
+                  snap.baseHeaderType == "top_bar_floating_below",
                   !snap.resolvedFloatingBars.isEmpty else {
                 lastBarKey = nil
                 orderOut(nil)
@@ -1246,12 +1248,13 @@ final class TopBarWindow: NSPanel {
         }
         if isHeaderOnly {
             let hdrTop = snapshot?.pad?.resolvedHeaderTop ?? 0.0
-            let isBelow = snapshot?.headerType == "top_bar_floating_below"
+            let baseType = snapshot?.baseHeaderType ?? "top_bar_active"
+            let isBelow = baseType == "top_bar_floating_below"
             let hdrBottom = isBelow ? 0.0 : (snapshot?.pad?.resolvedHeaderBottom ?? 0.0)
             syncScreenGeometry(
                 screen,
                 isBottom: false,
-                rows: snapshot?.headerType == "top_bar_floating_above" ? 2 : 1,
+                rows: baseType == "top_bar_floating_above" ? 2 : 1,
                 extraTop: hdrTop,
                 extraBottom: hdrBottom
             )
@@ -1262,7 +1265,7 @@ final class TopBarWindow: NSPanel {
                 orderOut(nil)
                 return
             }
-            let hType = snap.headerType ?? "top_bar_active"
+            let hType = snap.baseHeaderType
             guard hType != "hud_bar" && hType != "ws_bar" else {
                 lastBarKey = nil
                 orderOut(nil)

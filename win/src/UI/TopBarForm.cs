@@ -515,7 +515,7 @@ public sealed class TopBarForm : Form
                     : 0;
                 int hdrY = hdrTop;
                 int hdrH = Math.Max(1, Height - hdrTop - hdrBottom);
-                if (string.Equals(snap.HeaderType, "top_bar_overwrite", StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(snap.BaseHeaderType, "top_bar_overwrite", StringComparison.OrdinalIgnoreCase))
                 {
                     DrawOverwriteBar(g, snap, scale, hdrY, hdrH);
                 }
@@ -992,8 +992,10 @@ public sealed class TopBarForm : Form
 
     private void DrawTilingRows(Graphics g, LiveHudSnapshot snap, float scale, int y, int h, bool muted)
     {
+        bool msplit = snap.IsMsplitHeader;
         foreach (var f in snap.Frames)
         {
+            if (msplit && !f.IsTopRow) continue;
             DrawPositionedRow(
                 g, f.Tabs, f.ActiveTab, f.Active, f.TaggedTabs, f.UrgentTabs, null,
                 (float)f.X * Width, (float)f.W * Width, y, h, scale, muted,

@@ -152,7 +152,7 @@ import {
   switchToPreviousWorkspaceOrFullScreen,
   switchToWorkspace,
 } from './workspaces';
-import type { CardinalDirection, SplitDirection } from './types/wm';
+import type { CardinalDirection, HeaderType, SplitDirection } from './types/wm';
 
 let MOD = CONFIG.MOD;
 let ALTMOD = CONFIG.ALTMOD;
@@ -1863,39 +1863,68 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
   },
   {
     name: 'header_type',
-    options: '<top_bar_active|top_bar_floating_above|top_bar_floating_below|top_bar_overwrite|ws_bar|hud_bar|auto>',
+    options: '<top_bar_active[_msplit]|top_bar_floating_above[_msplit]|top_bar_floating_below[_msplit]|top_bar_overwrite[_msplit]|msplit|ws_bar|hud_bar|auto>',
     defaultKeys: 'none',
-    desc: 'Tab header placement: active-only, floating band above/below tiling, overwrite (superimposed), workspace bar, or hud bar',
+    desc: 'Tab header placement (append _msplit or pass msplit for per-frame headers on splits below top)',
     resolve: (arg) => {
-      const raw = (arg || '').trim().toLowerCase();
-      const a =
-        raw === 'top_bar' ? 'top_bar_active' : raw === 'top_bar_floating' ? 'top_bar_floating_above' : raw;
-      if (
-        a !== 'top_bar_active' &&
-        a !== 'top_bar_floating_above' &&
-        a !== 'top_bar_floating_below' &&
-        a !== 'top_bar_overwrite' &&
-        a !== 'ws_bar' &&
-        a !== 'hud_bar' &&
-        a !== 'auto' &&
-        a !== ''
-      ) {
+      const tokens = (arg || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+      const normalizeSingle = (t: string): string =>
+        t === 'top_bar' ? 'top_bar_active' : t === 'top_bar_floating' ? 'top_bar_floating_above' : t;
+      let a = '';
+      if (tokens.length === 1) {
+        a = normalizeSingle(tokens[0]);
+      } else if (tokens.length === 2 && tokens[1] === 'msplit') {
+        const base = normalizeSingle(tokens[0]);
+        if (
+          base === 'top_bar_active' ||
+          base === 'top_bar_floating_above' ||
+          base === 'top_bar_floating_below' ||
+          base === 'top_bar_overwrite'
+        ) {
+          a = `${base}_msplit`;
+        } else {
+          return null;
+        }
+      } else if (tokens.length > 1) {
+        return null;
+      }
+      const validTypes: HeaderType[] = [
+        'top_bar_active',
+        'top_bar_active_msplit',
+        'top_bar_floating_above',
+        'top_bar_floating_above_msplit',
+        'top_bar_floating_below',
+        'top_bar_floating_below_msplit',
+        'top_bar_overwrite',
+        'top_bar_overwrite_msplit',
+        'ws_bar',
+        'hud_bar',
+      ];
+      if (a !== '' && a !== 'auto' && a !== 'msplit' && !(validTypes as string[]).includes(a)) {
         return null;
       }
       return () => {
         if (a === 'auto') {
           STATE.headerTypeExplicit = false;
           STATE.headerType = STATE.desktopBg ? 'top_bar_active' : 'hud_bar';
-        } else if (
-          a === 'top_bar_active' ||
-          a === 'top_bar_floating_above' ||
-          a === 'top_bar_floating_below' ||
-          a === 'top_bar_overwrite' ||
-          a === 'ws_bar' ||
-          a === 'hud_bar'
-        ) {
+        } else if (a === 'msplit') {
           STATE.headerTypeExplicit = true;
-          STATE.headerType = a;
+          const cur = STATE.headerType;
+          if (cur.endsWith('_msplit')) {
+            STATE.headerType = cur.slice(0, -'_msplit'.length) as HeaderType;
+          } else if (
+            cur === 'top_bar_active' ||
+            cur === 'top_bar_floating_above' ||
+            cur === 'top_bar_floating_below' ||
+            cur === 'top_bar_overwrite'
+          ) {
+            STATE.headerType = `${cur}_msplit` as HeaderType;
+          } else {
+            STATE.headerType = 'top_bar_overwrite_msplit';
+          }
+        } else if ((validTypes as string[]).includes(a)) {
+          STATE.headerTypeExplicit = true;
+          STATE.headerType = a as HeaderType;
         }
         // No arg: report current value without changing it.
         saveUserPrefs();

@@ -324,12 +324,22 @@ export function getEffectiveMonitorBoxes(screenState: ScreenState): {
   return { physicalBox: physBox, vmBoxes: boxes };
 }
 
+export function isMsplitHeaderType(ht: string): boolean {
+  return ht.endsWith('_msplit');
+}
+
+export function baseHeaderType(ht: string): string {
+  return ht.endsWith('_msplit') ? ht.slice(0, -'_msplit'.length) : ht;
+}
+
 export function isFloatingBandHeaderType(ht: string): boolean {
-  return ht === 'top_bar_floating_above' || ht === 'top_bar_floating_below';
+  const base = baseHeaderType(ht);
+  return base === 'top_bar_floating_above' || base === 'top_bar_floating_below';
 }
 
 export function isLayeredTopBarHeaderType(ht: string): boolean {
-  return ht === 'top_bar_overwrite' || isFloatingBandHeaderType(ht);
+  const base = baseHeaderType(ht);
+  return base === 'top_bar_overwrite' || isFloatingBandHeaderType(base);
 }
 
 function computeNotionTopReservation(

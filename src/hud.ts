@@ -3,6 +3,7 @@ import { computeZoomRect, NOTION_TAB_STRIP_HEIGHT } from './layout';
 import { isNonMac, runShell } from './platform';
 import {
   STATE,
+  baseHeaderType,
   boxToRect,
   currentScreen,
   getActiveWorkspace,
@@ -722,6 +723,7 @@ function publishLiveHudSnapshot(scr: Screen, ss: ReturnType<typeof getScreenStat
       taggedTabs?: boolean[];
       urgentTabs?: boolean[];
       urgent?: boolean;
+      topRow?: boolean;
     }> = [];
 
     const appendFrameEntry = (f: FrameNode, r: Rectangle, isFocused: boolean) => {
@@ -744,6 +746,7 @@ function publishLiveHudSnapshot(scr: Screen, ss: ReturnType<typeof getScreenStat
       if (isNotion) {
         frames.push({
           ...baseFrame,
+          topRow: r.y <= physBounds.y + 4,
           activeTab: Math.max(0, Math.min(f.activeTab, Math.max(0, f.tabs.length - 1))),
           tabs: f.tabs.map((h) => getWindowShortName(h) || 'Window'),
           taggedTabs: f.tabs.map((h) => STATE.tagged.has(h)),
@@ -909,7 +912,7 @@ function publishLiveHudSnapshot(scr: Screen, ss: ReturnType<typeof getScreenStat
       headerType: STATE.headerType,
       hideTilingHeaders:
         isLayeredTopBarHeaderType(STATE.headerType) ||
-        (STATE.headerType === 'top_bar_active' && overlayState.hasVisibleOverlayHeader),
+        (baseHeaderType(STATE.headerType) === 'top_bar_active' && overlayState.hasVisibleOverlayHeader),
       headerTabs: STATE.headerType !== 'hud_bar' ? overlayState.headerTabs : null,
       floatingBars,
       floatCount,

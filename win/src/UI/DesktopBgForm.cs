@@ -40,6 +40,7 @@ public sealed class DesktopBgForm : Form
 
     // NotionWM look_newviolet HiDPI palette (used ONLY when mode == "notion")
     private static readonly Color NotionDesktopBg = Color.FromArgb(0xFF, 0x1C, 0x1C, 0x22);
+    private static readonly SolidBrush NotionBarBgBrush = new(Color.FromArgb(0xFF, 0x1C, 0x1C, 0x22));
     private static readonly SolidBrush NotionFrameBgBrush = new(Color.FromArgb(0xFF, 0x14, 0x14, 0x1A));
     private static readonly SolidBrush NotionActiveHiBrush = new(Color.FromArgb(0xFF, 0x99, 0x99, 0xCC));
     private static readonly SolidBrush NotionActiveMidBrush = new(Color.FromArgb(0xFF, 0x66, 0x66, 0x99));
@@ -161,6 +162,61 @@ public sealed class DesktopBgForm : Form
         return new Point(sx, sy);
     }
 
+    private static (Rectangle BandRect, List<Rectangle> TabRects, bool Muted) ComputeMsplitStripLayout(
+        LiveHudFrame f,
+        LiveHudSnapshot snap,
+        int x0,
+        int y0,
+        int w,
+        int h,
+        float scale,
+        Font? font,
+        Font? boldFont)
+    {
+        int bevel = Math.Max(1, (int)Math.Round(1.0f * scale));
+        int hdrTop = (snap.Pad is not null && snap.Pad.HeaderTop > 0) ? (int)Math.Ceiling(snap.Pad.HeaderTop * scale) : 0;
+        int hdrBottom = (snap.Pad is not null && snap.Pad.HeaderBottom > 0) ? (int)Math.Ceiling(snap.Pad.HeaderBottom * scale) : 0;
+        int rowH = Math.Max(16, (int)Math.Ceiling(18.0f * scale));
+        int bandH = Math.Min(h, rowH + hdrTop + hdrBottom);
+        int contentY = y0 + Math.Min(hdrTop, bandH);
+        int contentH = Math.Max(1, Math.Min(rowH, bandH - Math.Min(hdrTop, bandH)));
+        bool muted = !string.Equals(snap.BaseHeaderType, "top_bar_active", StringComparison.OrdinalIgnoreCase)
+            && snap.FloatingBars.Any(b => b.Active);
+        var tabs = f.Tabs;
+        int count = (tabs is not null && tabs.Count > 0) ? tabs.Count : 1;
+        int sel = (tabs is not null && tabs.Count > 0) ? Math.Clamp(f.ActiveTab, 0, tabs.Count - 1) : -1;
+        int segGap = count > 1 ? bevel : 0;
+        var widths = new float[count];
+        float rawSum = 0f;
+        for (int i = 0; i < count; i++)
+        {
+            string raw = (tabs is not null && tabs.Count > 0) ? tabs[i] : "<empty>";
+            Font? useFont = (i == sel && !muted && f.Active) ? boldFont : font;
+            float measured = useFont is not null
+                ? TextRenderer.MeasureText(raw, useFont, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPadding).Width
+                : raw.Length * 7.0f * scale;
+            float tw = Math.Clamp(measured + 24.0f * scale, 96.0f * scale, 220.0f * scale);
+            widths[i] = tw;
+            rawSum += tw;
+        }
+        int totalGap = segGap * Math.Max(0, count - 1);
+        float scaleDown = rawSum + totalGap > w ? Math.Max(0.1f, (w - totalGap) / Math.Max(1.0f, rawSum)) : 1.0f;
+        int drawnW = Math.Min(w, (int)Math.Round(rawSum * scaleDown) + totalGap);
+        int startX = string.Equals(snap.BaseHeaderType, "top_bar_active", StringComparison.OrdinalIgnoreCase)
+            ? x0 + Math.Max(0, (w - drawnW) / 2)
+            : x0;
+        int gx = startX;
+        var rects = new List<Rectangle>(count);
+        for (int i = 0; i < count; i++)
+        {
+            int tw = (int)Math.Round(widths[i] * scaleDown);
+            int rw = Math.Max(4, Math.Min(tw, x0 + w - gx));
+            rects.Add(new Rectangle(gx, contentY, rw, contentH));
+            gx += tw + (i < count - 1 ? segGap : 0);
+        }
+        return (new Rectangle(x0, y0, w, bandH), rects, muted);
+    }
+
     public static (string FrameId, int TabIndex, bool OnTabStrip, bool HasTabs)? ResolveFrameHitDetailed(
         LiveHudSnapshot? snap,
         int width,
@@ -180,11 +236,27 @@ public sealed class DesktopBgForm : Form
             if (pt.X < x0 || pt.X >= x1 || pt.Y < y0 || pt.Y >= y1) continue;
             int tabIdx = f.ActiveTab;
             bool onStrip = false;
-            if (snap.IsNotionMode && !snap.HideTilingHeaders && f.Tabs is { Count: > 0 } tabs && pt.Y < y0 + tabBarH)
+            if (snap.IsNotionMode && !snap.ShouldSkipFrameHeaderStrip(f) && f.Tabs is { Count: > 0 } tabs)
             {
-                int fw = Math.Max(1, x1 - x0);
-                tabIdx = Math.Clamp((int)((pt.X - x0) * (long)tabs.Count / fw), 0, tabs.Count - 1);
-                onStrip = true;
+                if (snap.IsMsplitHeader && !f.IsTopRow)
+                {
+                    var layout = ComputeMsplitStripLayout(f, snap, x0, y0, x1 - x0, y1 - y0, scale, null, null);
+                    for (int i = 0; i < layout.TabRects.Count && i < tabs.Count; i++)
+                    {
+                        if (layout.TabRects[i].Contains(pt))
+                        {
+                            tabIdx = i;
+                            onStrip = true;
+                            break;
+                        }
+                    }
+                }
+                else if (pt.Y < y0 + tabBarH)
+                {
+                    int fw = Math.Max(1, x1 - x0);
+                    tabIdx = Math.Clamp((int)((pt.X - x0) * (long)tabs.Count / fw), 0, tabs.Count - 1);
+                    onStrip = true;
+                }
             }
             bool hasTabs = f.Count > 0 || (f.Tabs is { Count: > 0 });
             return (f.Id, tabIdx, onStrip, hasTabs);
@@ -567,10 +639,81 @@ public sealed class DesktopBgForm : Form
                     bevel);
 
                 // Hide tiling headers whenever floating windows / Scratchpad / overlay headers are visible
-                if (snap.HideTilingHeaders) continue;
+                if (snap.ShouldSkipFrameHeaderStrip(f)) continue;
+
+                var tabs = f.Tabs;
+                if (snap.IsMsplitHeader && !f.IsTopRow)
+                {
+                    var layout = ComputeMsplitStripLayout(f, snap, x0, y0, w, h, scale, _tabFont, _tabBoldFont);
+                    g.FillRectangle(NotionBarBgBrush, layout.BandRect);
+                    int mCount = (tabs is not null && tabs.Count > 0) ? tabs.Count : 1;
+                    int mSel = (tabs is not null && tabs.Count > 0) ? Math.Clamp(f.ActiveTab, 0, tabs.Count - 1) : -1;
+                    for (int i = 0; i < mCount && i < layout.TabRects.Count; i++)
+                    {
+                        var segRect = layout.TabRects[i];
+                        if (segRect.Width < 8) break;
+                        string raw = (tabs is not null && tabs.Count > 0) ? tabs[i] : "<empty>";
+                        bool isSel = i == mSel;
+                        bool isUrgent = tabs is not null && tabs.Count > 0 && f.UrgentTabs is not null && i < f.UrgentTabs.Count && f.UrgentTabs[i];
+                        Brush bgBrush, hiBrush, loBrush;
+                        Color fg;
+                        Font font;
+                        if (isUrgent)
+                        {
+                            bgBrush = isSel ? NotionUrgentTabSelBgBrush : NotionUrgentTabUnselBgBrush;
+                            hiBrush = NotionUrgentTabBorderBrush;
+                            loBrush = NotionUrgentTabBorderBrush;
+                            fg = isSel ? Color.White : NotionUrgentFg;
+                            font = isSel ? _tabBoldFont! : _tabFont!;
+                        }
+                        else if (layout.Muted)
+                        {
+                            bgBrush = isSel ? NotionTabUnfActBgBrush : NotionTabUnfInactBgBrush;
+                            hiBrush = isSel ? NotionTabUnfActHiBrush : NotionTabUnfInactHiBrush;
+                            loBrush = isSel ? NotionTabUnfActLoBrush : NotionTabUnfInactLoBrush;
+                            fg = NotionTabUnfInactFg;
+                            font = _tabFont!;
+                        }
+                        else if (f.Active && isSel)
+                        {
+                            bgBrush = NotionActiveMidBrush;
+                            hiBrush = NotionActiveHiBrush;
+                            loBrush = NotionActiveLoBrush;
+                            fg = Color.White;
+                            font = _tabBoldFont!;
+                        }
+                        else if (f.Active)
+                        {
+                            bgBrush = NotionTabActInactBgBrush;
+                            hiBrush = NotionTabActInactHiBrush;
+                            loBrush = NotionTabActInactLoBrush;
+                            fg = NotionTabActInactFg;
+                            font = _tabFont!;
+                        }
+                        else if (isSel)
+                        {
+                            bgBrush = NotionTabUnfActBgBrush;
+                            hiBrush = NotionTabUnfActHiBrush;
+                            loBrush = NotionTabUnfActLoBrush;
+                            fg = NotionTabUnfActFg;
+                            font = _tabFont!;
+                        }
+                        else
+                        {
+                            bgBrush = NotionTabUnfInactBgBrush;
+                            hiBrush = NotionTabUnfInactHiBrush;
+                            loBrush = NotionTabUnfInactLoBrush;
+                            fg = NotionTabUnfInactFg;
+                            font = _tabFont!;
+                        }
+                        DrawBeveledBox(g, segRect, bgBrush, hiBrush, loBrush, bevel);
+                        var labelRect = new Rectangle(segRect.X + textPad, segRect.Y, Math.Max(1, segRect.Width - textPad * 2), segRect.Height);
+                        TextRenderer.DrawText(g, raw, font, labelRect, fg, NotionTabTextFlags);
+                    }
+                    continue;
+                }
 
                 int stripH = Math.Min(tabBarH, h);
-                var tabs = f.Tabs;
                 if (tabs is null || tabs.Count == 0)
                 {
                     var segRect = new Rectangle(x0, y0, w, stripH);

@@ -242,10 +242,59 @@ final class DesktopBgView: NSView {
         TabDragCoordinator.shared.register(bgView: self)
     }
 
+    private func msplitStripLayout(
+        f: LiveHudFrame,
+        snap: LiveHudSnapshot,
+        x0: CGFloat,
+        y0: CGFloat,
+        w: CGFloat,
+        h: CGFloat,
+        scale: CGFloat
+    ) -> (bandRect: CGRect, tabRects: [CGRect], muted: Bool) {
+        let px = 1.0 / scale
+        let borderT = max(px, (1.0 * scale).rounded() / scale)
+        let hdrTop = snap.pad?.resolvedHeaderTop ?? 0.0
+        let hdrBottom = snap.pad?.resolvedHeaderBottom ?? 0.0
+        let bandH = min(h, topBarLogicalHeight + hdrTop + hdrBottom)
+        let contentY = y0 + min(hdrTop, bandH)
+        let contentH = max(1.0, min(topBarLogicalHeight, bandH - min(hdrTop, bandH)))
+        let muted = snap.baseHeaderType != "top_bar_active" && snap.resolvedFloatingBars.contains { $0.active ?? false }
+        let tabs = f.tabs ?? []
+        let names = tabs.isEmpty ? ["<empty>"] : tabs
+        let sel = tabs.isEmpty ? -1 : max(0, min(f.activeTab ?? 0, tabs.count - 1))
+        let segGap: CGFloat = names.count > 1 ? borderT : 0.0
+        var widths: [CGFloat] = []
+        widths.reserveCapacity(names.count)
+        for (i, raw) in names.enumerated() {
+            let wantSelected = (i == sel) && !muted
+            let fnt: NSFont = (wantSelected && f.active) ? tabBoldFont : tabFont
+            let tw = max(96.0, min(220.0, (raw as NSString).size(withAttributes: [.font: fnt]).width + 24.0))
+            widths.append(tw)
+        }
+        let totalGap = segGap * CGFloat(max(0, names.count - 1))
+        let rawSum = widths.reduce(0.0, +)
+        let scaleDown = rawSum + totalGap > w ? max(0.1, (w - totalGap) / max(1.0, rawSum)) : 1.0
+        let finalWidths = widths.map { (($0 * scaleDown) * scale).rounded() / scale }
+        let drawnW = min(w, finalWidths.reduce(0.0, +) + totalGap)
+        let startX: CGFloat = (snap.baseHeaderType == "top_bar_active")
+            ? (((x0 + (w - drawnW) * 0.5) * scale).rounded() / scale)
+            : x0
+        var gx = startX
+        var rects: [CGRect] = []
+        rects.reserveCapacity(names.count)
+        for (i, tw) in finalWidths.enumerated() {
+            let rw = max(4.0, min(tw, x0 + w - gx))
+            rects.append(CGRect(x: gx, y: contentY, width: rw, height: contentH))
+            gx += tw + (i < finalWidths.count - 1 ? segGap : 0.0)
+        }
+        return (CGRect(x: x0, y: y0, width: w, height: bandH), rects, muted)
+    }
+
     private func hitTestFrame(_ pt: CGPoint) -> (frame: LiveHudFrame, tabIndex: Int, onTabStrip: Bool)? {
         guard let snap = snapshot, !snap.resolvedFrames.isEmpty else { return nil }
         let area = visibleAreaInView.width > 0 ? visibleAreaInView : bounds
         guard area.width > 0, area.height > 0 else { return nil }
+        let scale = max(1.0, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 1.0)
         let tabBarH = snap.resolvedTabBarHeight
         for f in snap.resolvedFrames {
             let x0 = area.minX + CGFloat(f.x) * area.width
@@ -255,11 +304,22 @@ final class DesktopBgView: NSView {
             guard pt.x >= x0, pt.x <= x1, pt.y >= y0, pt.y <= y1 else { continue }
             var tabIdx = f.activeTab ?? 0
             var onStrip = false
-            if snap.isNotionMode && !(snap.hideTilingHeaders ?? false),
-               let tabs = f.tabs, !tabs.isEmpty, pt.y <= y0 + tabBarH {
-                let fw = max(1.0, x1 - x0)
-                tabIdx = max(0, min(tabs.count - 1, Int(((pt.x - x0) / fw) * CGFloat(tabs.count))))
-                onStrip = true
+            if snap.isNotionMode && !snap.shouldSkipFrameHeaderStrip(f),
+               let tabs = f.tabs, !tabs.isEmpty {
+                if snap.isMsplitHeader && !f.isTopRow {
+                    let layout = msplitStripLayout(f: f, snap: snap, x0: x0, y0: y0, w: x1 - x0, h: y1 - y0, scale: scale)
+                    for (i, tr) in layout.tabRects.enumerated() where i < tabs.count {
+                        if tr.contains(pt) {
+                            tabIdx = i
+                            onStrip = true
+                            break
+                        }
+                    }
+                } else if pt.y <= y0 + tabBarH {
+                    let fw = max(1.0, x1 - x0)
+                    tabIdx = max(0, min(tabs.count - 1, Int(((pt.x - x0) / fw) * CGFloat(tabs.count))))
+                    onStrip = true
+                }
             }
             return (f, tabIdx, onStrip)
         }
@@ -566,14 +626,89 @@ final class DesktopBgView: NSView {
             )
 
             // Segmented look_newviolet tab strip along the top edge of the frame
-            // (hidden whenever floating windows / Scratchpad / overlay headers are visible)
-            if snap.hideTilingHeaders ?? false {
+            // (hidden whenever floating windows / Scratchpad / overlay headers are visible,
+            // or for top-row frames in *_msplit modes where top-row headers live in the top bar)
+            if snap.shouldSkipFrameHeaderStrip(f) {
                 continue
             }
-            let stripH = min(tabBarH, h)
-            let stripY = y0
             let tabs = f.tabs ?? []
             let activeIdx = max(0, min(f.activeTab ?? 0, max(0, tabs.count - 1)))
+
+            if snap.isMsplitHeader && !f.isTopRow {
+                let layout = msplitStripLayout(f: f, snap: snap, x0: x0, y0: y0, w: w, h: h, scale: scale)
+                ctx.setFillColor(NSColor.notionBarBg.cgColor)
+                ctx.fill(layout.bandRect)
+                let names = tabs.isEmpty ? ["<empty>"] : tabs
+                let sel = tabs.isEmpty ? -1 : activeIdx
+                for (i, raw) in names.enumerated() where i < layout.tabRects.count {
+                    let segRect = layout.tabRects[i]
+                    guard segRect.width >= 8.0 else { break }
+                    let isSel = (i == sel)
+                    let isUrgent = (f.urgentTabs != nil && i < f.urgentTabs!.count) ? f.urgentTabs![i] : false
+                    let bg: CGColor
+                    let hi: CGColor
+                    let lo: CGColor
+                    let fg: NSColor
+                    let font: NSFont
+                    if isUrgent {
+                        bg = isSel ? NSColor.notionUrgentTabSelBg.cgColor : NSColor.notionUrgentTabUnselBg.cgColor
+                        hi = NSColor.notionUrgentTabBorder.cgColor
+                        lo = NSColor.notionUrgentTabBorder.cgColor
+                        fg = isSel ? NSColor.white : NSColor.srgbHex(0xee, 0xee, 0xee)
+                        font = isSel ? tabBoldFont : tabFont
+                    } else if layout.muted {
+                        bg = isSel ? NSColor.notionTabUnfActBg.cgColor : NSColor.notionTabUnfInactBg.cgColor
+                        hi = isSel ? NSColor.notionTabUnfActHi.cgColor : NSColor.notionTabUnfInactHi.cgColor
+                        lo = isSel ? NSColor.notionTabUnfActLo.cgColor : NSColor.notionTabUnfInactLo.cgColor
+                        fg = isSel ? NSColor.srgbHex(0x8a, 0x8a, 0x9e) : NSColor.srgbHex(0x6c, 0x6c, 0x7e)
+                        font = tabFont
+                    } else if f.active && isSel {
+                        bg = NSColor.notionActiveMid.cgColor
+                        hi = NSColor.notionActiveHi.cgColor
+                        lo = NSColor.notionActiveLo.cgColor
+                        fg = NSColor.white
+                        font = tabBoldFont
+                    } else if f.active {
+                        bg = NSColor.notionTabActInactBg.cgColor
+                        hi = NSColor.notionTabActInactHi.cgColor
+                        lo = NSColor.notionTabActInactLo.cgColor
+                        fg = NSColor.srgbHex(0xc8, 0xc8, 0xdc)
+                        font = tabFont
+                    } else if isSel {
+                        bg = NSColor.notionTabUnfActBg.cgColor
+                        hi = NSColor.notionTabUnfActHi.cgColor
+                        lo = NSColor.notionTabUnfActLo.cgColor
+                        fg = NSColor.srgbHex(0xe0, 0xe0, 0xf0)
+                        font = tabFont
+                    } else {
+                        bg = NSColor.notionTabUnfInactBg.cgColor
+                        hi = NSColor.notionTabUnfInactHi.cgColor
+                        lo = NSColor.notionTabUnfInactLo.cgColor
+                        fg = NSColor.srgbHex(0x8a, 0x8a, 0x9e)
+                        font = tabFont
+                    }
+                    drawBeveledBox(ctx: ctx, rect: segRect, fill: bg, hi: hi, lo: lo, bevel: borderT)
+                    let isTagged = !tabs.isEmpty && (f.taggedTabs != nil && i < f.taggedTabs!.count) ? f.taggedTabs![i] : false
+                    if isTagged {
+                        let inset = borderT + max(px, (1.5 * scale).rounded() / scale)
+                        let arm: CGFloat = 6.0
+                        let stroke: CGFloat = 2.0
+                        if segRect.width > inset * 2.0 + arm && segRect.height > inset + arm {
+                            let markColor = (!layout.muted && (isSel || f.active))
+                                ? NSColor.white.cgColor
+                                : NSColor.srgbHex(0xd8, 0xd8, 0xf0).cgColor
+                            ctx.setFillColor(markColor)
+                            ctx.fill(CGRect(x: segRect.maxX - inset - arm, y: segRect.minY + inset, width: arm, height: stroke))
+                            ctx.fill(CGRect(x: segRect.maxX - inset - stroke, y: segRect.minY + inset, width: stroke, height: arm))
+                        }
+                    }
+                    drawCenteredTabLabel(raw, in: segRect, font: font, color: fg)
+                }
+                continue
+            }
+
+            let stripH = min(tabBarH, h)
+            let stripY = y0
 
             if tabs.isEmpty {
                 let segRect = CGRect(x: x0, y: stripY, width: w, height: stripH)

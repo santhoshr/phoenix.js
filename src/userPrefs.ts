@@ -284,13 +284,19 @@ export function loadUserPrefs(): void {
     }
     if (
       stored.headerType === 'top_bar_active' ||
+      stored.headerType === 'top_bar_active_msplit' ||
       stored.headerType === 'top_bar_floating_above' ||
+      stored.headerType === 'top_bar_floating_above_msplit' ||
       stored.headerType === 'top_bar_floating_below' ||
+      stored.headerType === 'top_bar_floating_below_msplit' ||
       stored.headerType === 'top_bar_overwrite' ||
+      stored.headerType === 'top_bar_overwrite_msplit' ||
       stored.headerType === 'ws_bar' ||
       stored.headerType === 'hud_bar'
     ) {
       STATE.headerType = stored.headerType;
+    } else if ((stored.headerType as unknown as string) === 'msplit') {
+      STATE.headerType = 'top_bar_overwrite_msplit';
     } else if ((stored.headerType as unknown as string) === 'top_bar') {
       STATE.headerType = 'top_bar_active';
     } else if ((stored.headerType as unknown as string) === 'top_bar_floating') {

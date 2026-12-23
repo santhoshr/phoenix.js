@@ -36,6 +36,9 @@ struct LiveHudFrame: Codable, Equatable {
     var taggedTabs: [Bool]?
     var urgentTabs: [Bool]?
     var urgent: Bool?
+    var topRow: Bool?
+
+    var isTopRow: Bool { topRow ?? true }
 }
 
 struct LiveHudWorkspace: Codable, Equatable {
@@ -110,6 +113,20 @@ struct LiveHudSnapshot: Codable, Equatable {
         mode == "notion"
     }
 
+    var isMsplitHeader: Bool {
+        (headerType ?? "").hasSuffix("_msplit")
+    }
+
+    var baseHeaderType: String {
+        let raw = headerType ?? "top_bar_active"
+        return raw.hasSuffix("_msplit") ? String(raw.dropLast("_msplit".count)) : raw
+    }
+
+    func shouldSkipFrameHeaderStrip(_ f: LiveHudFrame) -> Bool {
+        guard hideTilingHeaders ?? false else { return false }
+        return !isMsplitHeader || f.isTopRow
+    }
+
     var resolvedTabBarHeight: CGFloat {
         let h = tabBarHeight ?? (isNotionMode ? 20.0 : 0.0)
         return CGFloat(max(0.0, h))
@@ -141,15 +158,19 @@ struct LiveHudSnapshot: Codable, Equatable {
     func framesRenderKey() -> String {
         let notion = isNotionMode
         let hideHdr = (hideTilingHeaders ?? false) ? 1 : 0
+        let ms = isMsplitHeader ? 1 : 0
+        let hpTop = Int(pad?.resolvedHeaderTop ?? 0)
+        let hpBot = Int(pad?.resolvedHeaderBottom ?? 0)
+        let fa = (ms == 1 && baseHeaderType != "top_bar_active" && resolvedFloatingBars.contains { $0.active ?? false }) ? 1 : 0
         var s = notion
-            ? String(format: "m:notion|tbh:%.0f|ht:%d|g:%.1f|", resolvedTabBarHeight, hideHdr, resolvedGap)
+            ? String(format: "m:notion|tbh:%.0f|ht:%d|ms:%d|bt:%@|hp:%d:%d|fa:%d|g:%.1f|", resolvedTabBarHeight, hideHdr, ms, baseHeaderType, hpTop, hpBot, fa, resolvedGap)
             : String(format: "ht:%d|g:%.1f|", hideHdr, resolvedGap)
         for f in resolvedFrames {
             s += String(
-                format: "%@:%.4f,%.4f,%.4f,%.4f,%d,%d,%d;",
-                f.id, f.x, f.y, f.w, f.h, f.active ? 1 : 0, f.count, (f.urgent ?? false) ? 1 : 0
+                format: "%@:%.4f,%.4f,%.4f,%.4f,%d,%d,%d,%d;",
+                f.id, f.x, f.y, f.w, f.h, f.active ? 1 : 0, f.count, (f.urgent ?? false) ? 1 : 0, f.isTopRow ? 1 : 0
             )
-            if notion && !(hideTilingHeaders ?? false) {
+            if notion && !shouldSkipFrameHeaderStrip(f) {
                 let at = f.activeTab ?? 0
                 let tabList = (f.tabs ?? []).joined(separator: "\u{1f}")
                 let tagBits = (f.taggedTabs ?? []).map { $0 ? "1" : "0" }.joined()
@@ -205,7 +226,9 @@ struct LiveHudSnapshot: Codable, Equatable {
 
     func positionedFramesKey() -> String {
         var s = ""
+        let msplit = isMsplitHeader
         for f in resolvedFrames {
+            if msplit && !f.isTopRow { continue }
             let tabList = (f.tabs ?? []).joined(separator: "\u{1f}")
             let urgBits = (f.urgentTabs ?? []).map { $0 ? "1" : "0" }.joined()
             s += String(
@@ -218,7 +241,7 @@ struct LiveHudSnapshot: Codable, Equatable {
 
     func notionHeaderBarRenderKey() -> String {
         guard isNotionMode else { return "" }
-        let hType = headerType ?? "top_bar_active"
+        let hType = baseHeaderType
         guard hType != "hud_bar" && hType != "ws_bar" else { return "" }
         let htPad = Int(pad?.resolvedHeaderTop ?? 0)
         let hbPad = hType == "top_bar_floating_below" ? 0 : Int(pad?.resolvedHeaderBottom ?? 0)
@@ -237,7 +260,7 @@ struct LiveHudSnapshot: Codable, Equatable {
 
     /// Render key for the separate floating band (`top_bar_floating_below`).
     func notionHeaderBandRenderKey() -> String {
-        guard isNotionMode, headerType == "top_bar_floating_below" else { return "" }
+        guard isNotionMode, baseHeaderType == "top_bar_floating_below" else { return "" }
         let s = floatingBarsKey()
         guard !s.isEmpty else { return "" }
         let htPad = Int(pad?.resolvedHeaderTop ?? 0)
