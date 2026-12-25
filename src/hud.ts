@@ -746,7 +746,7 @@ function publishLiveHudSnapshot(scr: Screen, ss: ReturnType<typeof getScreenStat
       if (isNotion) {
         frames.push({
           ...baseFrame,
-          topRow: r.y <= physBounds.y + 4,
+          topRow: r.y <= physBounds.y + gap + 4,
           activeTab: Math.max(0, Math.min(f.activeTab, Math.max(0, f.tabs.length - 1))),
           tabs: f.tabs.map((h) => getWindowShortName(h) || 'Window'),
           taggedTabs: f.tabs.map((h) => STATE.tagged.has(h)),

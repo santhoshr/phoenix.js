@@ -457,26 +457,40 @@ export function getNotionTabStripHeight(scr?: Screen | null, frameRect?: Rectang
   const s = getScreenScale(scr);
   const headerTop = Math.max(0, Math.round(ss?.physicalPad?.headerTop || 0));
   const headerBottom = Math.max(0, Math.round(ss?.physicalPad?.headerBottom || 0));
+  const topRowThreshold = Math.max(0, Number(CONFIG.GAP) || 0) + 4;
+  const msplitStripHeight = () => {
+    if (s > 1) {
+      return (
+        Math.max(16, Math.ceil(18 * s)) +
+        (headerTop > 0 ? Math.ceil(headerTop * s) : 0) +
+        (headerBottom > 0 ? Math.ceil(headerBottom * s) : 0)
+      );
+    }
+    return 18 + headerTop + headerBottom;
+  };
   if (STATE.desktopBg && isLayeredTopBarHeaderType(STATE.headerType)) {
     if (!isMsplitHeaderType(STATE.headerType) || !frameRect || !scr || !ss) {
       return 0;
     }
     const physBounds = getEffectivePhysicalBounds(ss, scr.flippedVisibleFrame(), scr);
-    if (frameRect.y <= physBounds.y + 4) {
+    if (frameRect.y <= physBounds.y + topRowThreshold) {
       return 0;
     }
-    const total = 18 + headerTop + headerBottom;
-    return s > 1 ? Math.round(total * s) : total;
+    return msplitStripHeight();
   }
   if (STATE.desktopBg && isMsplitHeaderType(STATE.headerType) && frameRect && scr && ss) {
     const physBounds = getEffectivePhysicalBounds(ss, scr.flippedVisibleFrame(), scr);
-    if (frameRect.y > physBounds.y + 4) {
-      const total = 18 + headerTop + headerBottom;
-      return s > 1 ? Math.round(total * s) : total;
+    if (frameRect.y > physBounds.y + topRowThreshold) {
+      return msplitStripHeight();
     }
   }
-  const total = NOTION_TAB_STRIP_HEIGHT + headerBottom;
-  return s > 1 ? Math.round(total * s) : total;
+  if (s > 1) {
+    return (
+      Math.max(16, Math.round(NOTION_TAB_STRIP_HEIGHT * s)) +
+      (headerBottom > 0 ? Math.ceil(headerBottom * s) : 0)
+    );
+  }
+  return NOTION_TAB_STRIP_HEIGHT + headerBottom;
 }
 
 /**
@@ -905,7 +919,7 @@ function layoutZoomedContainer(
   }
 
   const rawZoomRect = computeZoomRect(bounds);
-  const stripH = getNotionTabStripHeight(scr);
+  const stripH = getNotionTabStripHeight(scr, rawZoomRect);
   const zoomRect: Rectangle =
     !isScratchpad && STATE.fakeNotionWM && STATE.desktopBg && rawZoomRect.height > stripH + 40
       ? {
@@ -1359,6 +1373,7 @@ export function applyLayout(screen?: Screen, options?: ApplyLayoutOptions): void
               raiseActive: bringSpToFront,
               bringToFront: bringSpToFront,
               focusActive: false,
+              screen: scr,
             });
           }
           const activeSpFrame = findFrameById(sp.root, sp.activeFrameId);
@@ -1379,6 +1394,7 @@ export function applyLayout(screen?: Screen, options?: ApplyLayoutOptions): void
               raiseActive: bringSpToFront || spFocused,
               bringToFront: bringSpToFront,
               focusActive: Boolean(opts.focusActive) && spFocused && !spFloatIsNewer,
+              screen: scr,
             });
           }
           layoutFloatingFramesList(

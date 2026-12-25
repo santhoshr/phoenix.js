@@ -1,5 +1,5 @@
 import { CONFIG } from './config';
-import { getScreenScale, getScreenScaleById, isLinux } from './platform';
+import { getScreenScale, getScreenScaleById, isLinux, isWindows } from './platform';
 import type {
   FrameNode,
   LayoutNode,
@@ -342,6 +342,20 @@ export function isLayeredTopBarHeaderType(ht: string): boolean {
   return base === 'top_bar_overwrite' || isFloatingBandHeaderType(base);
 }
 
+function getTopChromeHeight(screenState: ScreenState, svf: Rectangle, scr?: Screen): number {
+  // On Windows, TopBarForm anchors to monitorWorkArea.Top (svf.y), not full.y,
+  // so the entire bar always occupies work-area space regardless of taskbar edge.
+  if (isWindows()) return 0;
+  let chromeH = 24;
+  try {
+    const full = scr
+      ? scr.flippedFrame()
+      : Screen.all().find((s) => s.identifier() === screenState.screenId)?.flippedFrame();
+    if (full) chromeH = Math.max(0, svf.y - full.y);
+  } catch (e) {}
+  return chromeH;
+}
+
 function computeNotionTopReservation(
   screenState: ScreenState,
   svf: Rectangle,
@@ -359,17 +373,31 @@ function computeNotionTopReservation(
   let topBandOverlap = 0;
   if (STATE.desktopBg && isLayeredTopBarHeaderType(STATE.headerType)) {
     const rows = isFloatingBandHeaderType(STATE.headerType) ? 2 : 1;
-    const bandH = Math.ceil((rows * 18 + headerTop + headerBottom) * scale);
-    let chromeH = 24;
-    try {
-      const full = scr
-        ? scr.flippedFrame()
-        : Screen.all().find((s) => s.identifier() === screenState.screenId)?.flippedFrame();
-      if (full) chromeH = Math.max(0, svf.y - full.y);
-    } catch (e) {}
+    const rowH = Math.max(16, Math.ceil(18 * scale));
+    const headerBottomScaled = headerBottom > 0 ? Math.ceil(headerBottom * scale) : 0;
+    const bandH = rows * rowH + headerTopScaled + headerBottomScaled;
+    const chromeH = getTopChromeHeight(screenState, svf, scr);
     topBandOverlap = Math.max(0, bandH - chromeH);
   }
   return Math.max(topBandOverlap, headerTopScaled);
+}
+
+function computeHlwmTopBarReservation(
+  screenState: ScreenState,
+  svf: Rectangle,
+  scale: number,
+  scr?: Screen
+): number {
+  if (STATE.fakeNotionWM || !STATE.desktopBg) return 0;
+  const rawPad = screenState.physicalPad;
+  const barTop = Math.max(0, Math.round(rawPad?.barTop || 0));
+  const barBottom = Math.max(0, Math.round(rawPad?.barBottom || 0));
+  const rowH = Math.max(16, Math.ceil(18 * scale));
+  const barExtra =
+    (barTop > 0 ? Math.ceil(barTop * scale) : 0) +
+    (barBottom > 0 ? Math.ceil(barBottom * scale) : 0);
+  const chromeH = getTopChromeHeight(screenState, svf, scr);
+  return Math.max(0, rowH + barExtra - chromeH);
 }
 
 export function getEffectivePhysicalBounds(
@@ -387,8 +415,10 @@ export function getEffectivePhysicalBounds(
     (barBottom > 0 ? Math.ceil(barBottom * scale) : 0);
   // In fakeNotionWM + live desktopBg mode, the 18px status bar moves to the bottom:
   // reclaim top bar padding and reserve 18px (DPI-scaled on Windows) at the bottom without mutating saved herbstluftwm padding.
-  const bottomBarH = STATE.fakeNotionWM && STATE.desktopBg ? Math.ceil(18 * scale) : 0;
+  const bottomBarH = STATE.fakeNotionWM && STATE.desktopBg ? Math.max(16, Math.ceil(18 * scale)) : 0;
   const notionTop = computeNotionTopReservation(screenState, svf, scale, scr);
+  const hlwmTopBar = computeHlwmTopBarReservation(screenState, svf, scale, scr);
+  const hlwmTop = Math.max(hlwmTopBar, (rawPad?.top || 0) + barExtra);
   const effectivePad: MonitorPadding | undefined =
     STATE.fakeNotionWM && STATE.desktopBg
       ? {
@@ -404,9 +434,9 @@ export function getEffectivePhysicalBounds(
           bottom: rawPad?.bottom || 0,
           left: rawPad?.left || 0,
         }
-      : barExtra > 0
+      : !STATE.fakeNotionWM && hlwmTop > (rawPad?.top || 0)
       ? {
-          top: (rawPad?.top || 0) + barExtra,
+          top: hlwmTop,
           right: rawPad?.right || 0,
           bottom: rawPad?.bottom || 0,
           left: rawPad?.left || 0,
@@ -423,9 +453,11 @@ export function getEffectiveVmBounds(
   const { vmBoxes } = getEffectiveMonitorBoxes(screenState);
   const box = vmBoxes[vm.id] || vm.box;
   let pad = vm.pad;
-  if (STATE.fakeNotionWM && box.y <= 0.001) {
+  if (box.y <= 0.001) {
     const scale = getScreenScaleById(screenState.screenId);
-    const minTop = computeNotionTopReservation(screenState, svf, scale);
+    const minTop = STATE.fakeNotionWM
+      ? computeNotionTopReservation(screenState, svf, scale)
+      : computeHlwmTopBarReservation(screenState, svf, scale);
     if (minTop > (pad?.top || 0)) {
       pad = {
         top: minTop,
