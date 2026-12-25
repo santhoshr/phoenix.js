@@ -59,14 +59,6 @@ pub struct LiveHudWorkspace {
     pub visible: bool,
     #[serde(default)]
     pub urgent: bool,
-    #[serde(rename = "topRow", default)]
-    pub top_row: Option<bool>,
-}
-
-impl LiveHudFrame {
-    pub fn is_top_row(&self) -> bool {
-        self.top_row.unwrap_or(true)
-    }
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -1145,7 +1137,7 @@ impl TopBarRenderer {
                 let mut widths: Vec<f32> = Vec::with_capacity(count);
                 let mut raw_sum = 0.0f32;
                 for raw in &names {
-                    let tw = (self.measure_text_width(raw, font_size) + 24.0 * scale)
+                    let tw = (self.measure_text_width(raw, font_size, line_h) + 24.0 * scale)
                         .clamp(96.0 * scale, 220.0 * scale);
                     widths.push(tw);
                     raw_sum += tw;
