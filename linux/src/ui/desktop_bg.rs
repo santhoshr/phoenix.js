@@ -111,6 +111,57 @@ pub struct LiveHudFloatingBar {
     pub window_hash: Option<i64>,
 }
 
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct LiveHudTitleBar {
+    #[serde(rename = "frameId", default)]
+    pub frame_id: String,
+    #[serde(default)]
+    pub x: f64,
+    #[serde(default)]
+    pub y: f64,
+    #[serde(default)]
+    pub w: f64,
+    #[serde(default)]
+    pub h: f64,
+    #[serde(rename = "tileX", default)]
+    pub tile_x: Option<f64>,
+    #[serde(rename = "tileY", default)]
+    pub tile_y: Option<f64>,
+    #[serde(rename = "tileW", default)]
+    pub tile_w: Option<f64>,
+    #[serde(rename = "tileH", default)]
+    pub tile_h: Option<f64>,
+    #[serde(default)]
+    pub active: bool,
+    #[serde(rename = "activeTab", default)]
+    pub active_tab: usize,
+    #[serde(rename = "tabIndices", default)]
+    pub tab_indices: Vec<usize>,
+    #[serde(default)]
+    pub tabs: Vec<String>,
+    #[serde(rename = "taggedTabs", default)]
+    pub tagged_tabs: Vec<bool>,
+    #[serde(rename = "urgentTabs", default)]
+    pub urgent_tabs: Vec<bool>,
+    #[serde(rename = "pseudoTabs", default)]
+    pub pseudo_tabs: Vec<bool>,
+}
+
+impl LiveHudTitleBar {
+    pub fn resolved_tile_x(&self) -> f64 {
+        self.tile_x.unwrap_or(self.x)
+    }
+    pub fn resolved_tile_y(&self) -> f64 {
+        self.tile_y.unwrap_or(self.y)
+    }
+    pub fn resolved_tile_w(&self) -> f64 {
+        self.tile_w.unwrap_or(self.w)
+    }
+    pub fn resolved_tile_h(&self) -> f64 {
+        self.tile_h.unwrap_or(self.h)
+    }
+}
+
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 pub struct LiveHudPad {
     #[serde(default)]
@@ -139,6 +190,8 @@ pub struct LiveHudSnapshot {
     pub mode: String,
     #[serde(rename = "tabBarHeight", default)]
     pub tab_bar_height: f64,
+    #[serde(rename = "titleWhen", default)]
+    pub title_when: String,
     #[serde(rename = "headerType", default)]
     pub header_type: String,
     #[serde(rename = "hideTilingHeaders", default)]
@@ -147,6 +200,8 @@ pub struct LiveHudSnapshot {
     pub header_tabs: Option<LiveHudHeaderTabs>,
     #[serde(rename = "floatingBars", default)]
     pub floating_bars: Vec<LiveHudFloatingBar>,
+    #[serde(rename = "titleBars", default)]
+    pub title_bars: Vec<LiveHudTitleBar>,
     #[serde(rename = "floatCount", default)]
     pub float_count: usize,
     #[serde(rename = "spCount", default)]
@@ -300,6 +355,33 @@ impl LiveHudSnapshot {
                     s.push(if is_u { '1' } else { '0' });
                 }
                 s.push(';');
+            }
+        }
+        if !notion {
+            for tb in &self.title_bars {
+                let idxs: Vec<String> = tb.tab_indices.iter().map(|v| v.to_string()).collect();
+                let tab_list = tb.tabs.join("\x1f");
+                let tag_bits: String =
+                    tb.tagged_tabs.iter().map(|&v| if v { '1' } else { '0' }).collect();
+                let urg_bits: String =
+                    tb.urgent_tabs.iter().map(|&v| if v { '1' } else { '0' }).collect();
+                let ps_bits: String =
+                    tb.pseudo_tabs.iter().map(|&v| if v { '1' } else { '0' }).collect();
+                s.push_str(&format!(
+                    "tb:{}:{:.4},{:.4},{:.4},{:.4},{},{},[{}],{},{},{},{};",
+                    tb.frame_id,
+                    tb.x,
+                    tb.y,
+                    tb.w,
+                    tb.h,
+                    u8::from(tb.active),
+                    tb.active_tab,
+                    idxs.join(","),
+                    tab_list,
+                    tag_bits,
+                    urg_bits,
+                    ps_bits
+                ));
             }
         }
         s
@@ -1048,7 +1130,20 @@ impl TopBarRenderer {
                     row_key: String::new(),
                 });
             }
-            return render_bg_frames_argb8888(logical_w, logical_h, scale, Some(s));
+            let (px_w, px_h, mut buf) =
+                render_bg_frames_argb8888(logical_w, logical_h, scale, Some(s))?;
+            if !s.title_bars.is_empty() {
+                self.draw_hlwm_title_bars_argb(
+                    &mut buf,
+                    px_w as i32,
+                    px_h as i32,
+                    lw,
+                    lh,
+                    scale.max(1.0),
+                    s,
+                );
+            }
+            return Some((px_w, px_h, buf));
         }
 
         let scale = scale.max(1.0);
@@ -1374,6 +1469,210 @@ impl TopBarRenderer {
     }
 
     #[allow(clippy::too_many_arguments)]
+    fn draw_hlwm_title_bars_argb(
+        &mut self,
+        buf: &mut [u8],
+        bw: i32,
+        bh: i32,
+        logical_w: f32,
+        logical_h: f32,
+        scale: f32,
+        s: &LiveHudSnapshot,
+    ) {
+        let border_t = (1.0 * scale).round().max(1.0) as i32;
+        let font_size = (11.0 * scale).clamp(9.0, 44.0);
+        let line_h = (font_size * 1.2).ceil();
+        let text_pad = (7.0 * scale).round().max(4.0) as i32;
+
+        // Push tile-cell hit regions first so segment hits pushed below take priority in rev() order.
+        for tb in &s.title_bars {
+            let active_seg = tb.active_tab.min(tb.tab_indices.len().saturating_sub(1));
+            let real_idx = tb
+                .tab_indices
+                .get(active_seg)
+                .copied()
+                .unwrap_or(tb.active_tab);
+            let tx0 = (tb.resolved_tile_x() as f32) * logical_w;
+            let ty0 = (tb.resolved_tile_y() as f32) * logical_h;
+            let tx1 = ((tb.resolved_tile_x() + tb.resolved_tile_w()) as f32) * logical_w;
+            let ty1 = ((tb.resolved_tile_y() + tb.resolved_tile_h()) as f32) * logical_h;
+            self.bg_hits.push(HudHitRegion {
+                x0: tx0,
+                y0: ty0,
+                x1: tx1,
+                y1: ty1,
+                target: HudHitTarget::Tab {
+                    layer: "tile",
+                    frame_id: Some(tb.frame_id.clone()),
+                    window_hash: None,
+                    tab_index: real_idx,
+                },
+                row_key: String::new(),
+            });
+        }
+
+        let mut ordered: Vec<&LiveHudTitleBar> = s.title_bars.iter().collect();
+        ordered.sort_by_key(|tb| tb.active);
+
+        for tb in ordered {
+            if tb.tabs.is_empty() {
+                continue;
+            }
+            let x0 = ((tb.x as f32) * logical_w * scale).round() as i32;
+            let y0 = ((tb.y as f32) * logical_h * scale).round() as i32;
+            let x1 = (((tb.x + tb.w) as f32) * logical_w * scale).round() as i32;
+            let y1 = (((tb.y + tb.h) as f32) * logical_h * scale).round() as i32;
+            let fw = x1 - x0;
+            let fh = y1 - y0;
+            if fw < 8 || fh < 8 {
+                continue;
+            }
+
+            let count = tb.tabs.len();
+            let active_idx = tb.active_tab.min(count - 1);
+            let seg_w = (fw as f32) / (count as f32);
+            let bottom_scheme_outer = if tb.active {
+                (0x78, 0x91, 0x61, 0xff)
+            } else {
+                (0x60, 0x60, 0x60, 0xff)
+            };
+
+            for (i, raw_label) in tb.tabs.iter().enumerate() {
+                let sx0 = x0 + ((i as f32) * seg_w).round() as i32;
+                let sx1 = if i + 1 == count {
+                    x1
+                } else {
+                    x0 + (((i + 1) as f32) * seg_w).round() as i32
+                };
+                if sx1 - sx0 < 4 {
+                    continue;
+                }
+                let real_idx = tb.tab_indices.get(i).copied().unwrap_or(i);
+                self.bg_hits.push(HudHitRegion {
+                    x0: (sx0 as f32) / scale,
+                    y0: (y0 as f32) / scale,
+                    x1: (sx1 as f32) / scale,
+                    y1: (y1 as f32) / scale,
+                    target: HudHitTarget::Tab {
+                        layer: "tile",
+                        frame_id: Some(tb.frame_id.clone()),
+                        window_hash: None,
+                        tab_index: real_idx,
+                    },
+                    row_key: format!("tile:{}", tb.frame_id),
+                });
+
+                let is_sel = i == active_idx;
+                let is_urgent = tb.urgent_tabs.get(i).copied().unwrap_or(false);
+                let is_tagged = tb.tagged_tabs.get(i).copied().unwrap_or(false);
+                let is_pseudo = tb.pseudo_tabs.get(i).copied().unwrap_or(false);
+
+                let (bg, outer, fg) = if is_urgent {
+                    (
+                        (0x78, 0x11, 0xa1, 0xff),
+                        (0x9a, 0x65, 0xb0, 0xff),
+                        TextColor::rgb(0xff, 0xff, 0xff),
+                    )
+                } else if tb.active && is_sel {
+                    (
+                        (0x34, 0x5f, 0x0c, 0xff),
+                        (0x78, 0x91, 0x61, 0xff),
+                        TextColor::rgb(0xff, 0xff, 0xff),
+                    )
+                } else if tb.active {
+                    (
+                        (0x2b, 0x4f, 0x0a, 0xff),
+                        (0x6c, 0x82, 0x57, 0xff),
+                        TextColor::rgb(0xab, 0xab, 0xab),
+                    )
+                } else if is_sel {
+                    (
+                        (0x32, 0x32, 0x32, 0xff),
+                        (0x60, 0x60, 0x60, 0xff),
+                        TextColor::rgb(0x89, 0x89, 0x89),
+                    )
+                } else {
+                    (
+                        (0x1f, 0x1f, 0x1f, 0xff),
+                        (0x60, 0x60, 0x60, 0xff),
+                        TextColor::rgb(0x89, 0x89, 0x89),
+                    )
+                };
+
+                // Fill tab background
+                blend_solid_rect(buf, bw, bh, sx0, y0, sx1, y1, bg);
+                // 1px outer border on top, left, right
+                blend_solid_rect(buf, bw, bh, sx0, y0, sx1, (y0 + border_t).min(y1), outer);
+                blend_solid_rect(buf, bw, bh, sx0, y0, (sx0 + border_t).min(sx1), y1, outer);
+                blend_solid_rect(buf, bw, bh, (sx1 - border_t).max(sx0), y0, sx1, y1, outer);
+                // Unselected tabs in tabbed_max draw scheme.outer_color along bottom
+                if !is_sel {
+                    let bot_c = if is_urgent {
+                        (0x9a, 0x65, 0xb0, 0xff)
+                    } else {
+                        bottom_scheme_outer
+                    };
+                    blend_solid_rect(buf, bw, bh, sx0, (y1 - border_t).max(y0), sx1, y1, bot_c);
+                }
+
+                if is_tagged {
+                    let inset = border_t + (1.5 * scale).round().max(1.0) as i32;
+                    let arm = (6.0 * scale).round().max(4.0) as i32;
+                    let stroke = (2.0 * scale).round().max(1.0) as i32;
+                    if sx1 - sx0 > inset * 2 + arm && y1 - y0 > inset + arm {
+                        let mc = if tb.active || is_sel {
+                            (0xff, 0xff, 0xff, 0xff)
+                        } else {
+                            (0x9c, 0xa6, 0x68, 0xff)
+                        };
+                        blend_solid_rect(
+                            buf,
+                            bw,
+                            bh,
+                            sx1 - inset - arm,
+                            y0 + inset,
+                            sx1 - inset,
+                            y0 + inset + stroke,
+                            mc,
+                        );
+                        blend_solid_rect(
+                            buf,
+                            bw,
+                            bh,
+                            sx1 - inset - stroke,
+                            y0 + inset,
+                            sx1 - inset,
+                            y0 + inset + arm,
+                            mc,
+                        );
+                    }
+                }
+
+                let display_label = if is_pseudo {
+                    format!("{} ◰", raw_label)
+                } else {
+                    raw_label.clone()
+                };
+                self.draw_aligned_tab_text_argb(
+                    buf,
+                    bw,
+                    bh,
+                    &display_label,
+                    sx0,
+                    y0,
+                    sx1,
+                    y1,
+                    text_pad,
+                    font_size,
+                    line_h,
+                    fg,
+                    false,
+                );
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn draw_centered_tab_text_argb(
         &mut self,
         buf: &mut [u8],
@@ -1388,6 +1687,28 @@ impl TopBarRenderer {
         font_size: f32,
         line_h: f32,
         color: TextColor,
+    ) {
+        self.draw_aligned_tab_text_argb(
+            buf, bw, bh, raw_text, x0, y0, x1, y1, pad, font_size, line_h, color, true,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_aligned_tab_text_argb(
+        &mut self,
+        buf: &mut [u8],
+        bw: i32,
+        bh: i32,
+        raw_text: &str,
+        x0: i32,
+        y0: i32,
+        x1: i32,
+        y1: i32,
+        pad: i32,
+        font_size: f32,
+        line_h: f32,
+        color: TextColor,
+        centered: bool,
     ) {
         let avail_w = (x1 - x0 - pad * 2).max(0);
         if avail_w < 8 {
@@ -1404,7 +1725,11 @@ impl TopBarRenderer {
                 tw = self.measure_text_width(&text, font_size, line_h);
             }
         }
-        let origin_x = x0 + pad + (((avail_w as f32) - tw).max(0.0) * 0.5).round() as i32;
+        let origin_x = if centered {
+            x0 + pad + (((avail_w as f32) - tw).max(0.0) * 0.5).round() as i32
+        } else {
+            x0 + pad
+        };
         let origin_y = y0 + ((((y1 - y0) as f32) - line_h).max(0.0) * 0.5).round() as i32;
 
         let mut text_buf = Buffer::new(&mut self.font_system, Metrics::new(font_size, line_h));

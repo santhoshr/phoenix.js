@@ -537,6 +537,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
     desktopBg: isLinux(),
     headerType: isLinux() ? "top_bar_active" : "hud_bar",
     headerTypeExplicit: false,
+    titleWhen: "always",
     savedPhysicalPads: {},
     hudModal: null,
     hudShown: false,
@@ -1222,6 +1223,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
       desktopBg: STATE.desktopBg,
       headerType: STATE.headerType,
       headerTypeExplicit: STATE.headerTypeExplicit,
+      titleWhen: STATE.titleWhen,
       demandAutoJump: Array.from(STATE.demandAutoJump),
       physicalPads: { ...STATE.savedPhysicalPads },
       showFrameTabBars: CONFIG.SHOW_FRAME_TAB_BARS,
@@ -1272,6 +1274,9 @@ tell application "System Events" to tell appearance preferences to get dark mode
         STATE.headerType = "top_bar_floating_above";
       } else if (!STATE.headerTypeExplicit) {
         STATE.headerType = STATE.desktopBg ? "top_bar_active" : "hud_bar";
+      }
+      if (stored.titleWhen === "always" || stored.titleWhen === "multiple_tabs" || stored.titleWhen === "one_tab" || stored.titleWhen === "never") {
+        STATE.titleWhen = stored.titleWhen;
       }
       if (Array.isArray(stored.demandAutoJump)) {
         const nextFlags = /* @__PURE__ */ new Set();
@@ -1340,6 +1345,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
     STATE.desktopBg = isLinux();
     STATE.headerTypeExplicit = false;
     STATE.headerType = STATE.desktopBg ? "top_bar_active" : "hud_bar";
+    STATE.titleWhen = "always";
     STATE.demandAutoJump = /* @__PURE__ */ new Set(["activate"]);
     STATE.debugTopics = /* @__PURE__ */ new Set();
     STATE.savedPhysicalPads = {};
@@ -2564,7 +2570,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
       sessionHeaderQueued = true;
       const mode = STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm";
       chunk = `
-===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-25 05:25"} =====
+===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-27 21:00"} =====
 ` + chunk;
     }
     const script = [
@@ -7523,6 +7529,37 @@ tell application "System Events" to tell appearance preferences to get dark mode
     return target;
   }
   var NOTION_TAB_STRIP_HEIGHT = 20;
+  var HLWM_TITLE_BAR_HEIGHT = 20;
+  function shouldShowHlwmTitleBar(frame, isScratchpad = false) {
+    if (STATE.fakeNotionWM || !STATE.desktopBg || isScratchpad || frame.isFloating) return false;
+    const n = frame.tabs.length;
+    if (n === 0) return false;
+    const algo = frame.layout || "vertical";
+    switch (STATE.titleWhen) {
+      case "never":
+        return false;
+      case "multiple_tabs":
+        return algo === "max" && n >= 2;
+      case "one_tab":
+        return algo === "max" && n >= 1;
+      case "always":
+      default:
+        return true;
+    }
+  }
+  function getHlwmTitleBarVisualHeight(scr) {
+    const s = getScreenScale(scr);
+    return s > 1 ? Math.max(16, Math.round(HLWM_TITLE_BAR_HEIGHT * s)) : HLWM_TITLE_BAR_HEIGHT;
+  }
+  function getHlwmTitleBarHeight(scr) {
+    const ss = scr ? getScreenState(scr) : null;
+    const s = getScreenScale(scr);
+    const headerBottom = Math.max(0, Math.round(ss?.physicalPad?.headerBottom || 0));
+    if (s > 1) {
+      return Math.max(16, Math.round(HLWM_TITLE_BAR_HEIGHT * s)) + (headerBottom > 0 ? Math.ceil(headerBottom * s) : 0);
+    }
+    return HLWM_TITLE_BAR_HEIGHT + headerBottom;
+  }
   function getNotionTabStripHeight(scr, frameRect) {
     const ss = scr ? getScreenState(scr) : null;
     const s = getScreenScale(scr);
@@ -7556,16 +7593,9 @@ tell application "System Events" to tell appearance preferences to get dark mode
     }
     return NOTION_TAB_STRIP_HEIGHT + headerBottom;
   }
-  function computeFrameClientRects(frame, rawRect, scr) {
+  function computeRawFrameTileRects(frame, rect) {
     const n = frame.tabs.length;
     if (n === 0) return [];
-    const stripH = getNotionTabStripHeight(scr, rawRect);
-    const rect = STATE.fakeNotionWM && STATE.desktopBg && !frame.isFloating && stripH > 0 && rawRect.height > stripH + 40 ? {
-      x: rawRect.x,
-      y: rawRect.y + stripH,
-      width: rawRect.width,
-      height: rawRect.height - stripH
-    } : rawRect;
     const algo = frame.layout || "vertical";
     if (n === 1 || algo === "max") {
       return frame.tabs.map(() => ({ ...rect }));
@@ -7617,6 +7647,34 @@ tell application "System Events" to tell appearance preferences to get dark mode
     }
     return out;
   }
+  function computeFrameClientRects(frame, rawRect, scr, isScratchpad) {
+    const n = frame.tabs.length;
+    if (n === 0) return [];
+    if (STATE.fakeNotionWM) {
+      const stripH2 = getNotionTabStripHeight(scr, rawRect);
+      const rect = STATE.desktopBg && !frame.isFloating && stripH2 > 0 && rawRect.height > stripH2 + 40 ? {
+        x: rawRect.x,
+        y: rawRect.y + stripH2,
+        width: rawRect.width,
+        height: rawRect.height - stripH2
+      } : rawRect;
+      return computeRawFrameTileRects(frame, rect);
+    }
+    const rawTiles = computeRawFrameTileRects(frame, rawRect);
+    if (!shouldShowHlwmTitleBar(frame, Boolean(isScratchpad))) {
+      return rawTiles;
+    }
+    const stripH = getHlwmTitleBarHeight(scr);
+    if (stripH <= 0) return rawTiles;
+    return rawTiles.map(
+      (t) => t.height > stripH + 40 ? {
+        x: t.x,
+        y: t.y + stripH,
+        width: t.width,
+        height: t.height - stripH
+      } : t
+    );
+  }
   function applyWindowFrameIfNeeded(meta, targetRect, forceResize, wasParked) {
     const needsCheck = forceResize || wasParked || !meta.lastAppliedRect || !rectAlmostEqual(meta.lastAppliedRect, targetRect, 3);
     if (!needsCheck) return false;
@@ -7646,7 +7704,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
     const opts = options || {};
     normalizeFrameTabsAndScroll(frame);
     if (frame.tabs.length === 0) return;
-    const clientRects = computeFrameClientRects(frame, rect, opts.screen);
+    const clientRects = computeFrameClientRects(frame, rect, opts.screen, opts.isScratchpad);
     const effectiveAlgo = frame.layout || "vertical";
     const isMultiTiled = frame.tabs.length > 1 && effectiveAlgo !== "max";
     const activeHashPre = frame.tabs[frame.activeTab];
@@ -7870,8 +7928,8 @@ tell application "System Events" to tell appearance preferences to get dark mode
       }
     }
     const rawZoomRect = computeZoomRect(bounds);
-    const stripH = getNotionTabStripHeight(scr, rawZoomRect);
-    const zoomRect = !isScratchpad && STATE.fakeNotionWM && STATE.desktopBg && rawZoomRect.height > stripH + 40 ? {
+    const stripH = STATE.fakeNotionWM ? getNotionTabStripHeight(scr, rawZoomRect) : shouldShowHlwmTitleBar(activeFrame, Boolean(isScratchpad)) ? getHlwmTitleBarHeight(scr) : 0;
+    const zoomRect = !isScratchpad && STATE.desktopBg && stripH > 0 && rawZoomRect.height > stripH + 40 ? {
       x: rawZoomRect.x,
       y: rawZoomRect.y + stripH,
       width: rawZoomRect.width,
@@ -8247,7 +8305,8 @@ tell application "System Events" to tell appearance preferences to get dark mode
                 raiseActive: bringSpToFront,
                 bringToFront: bringSpToFront,
                 focusActive: false,
-                screen: scr
+                screen: scr,
+                isScratchpad: true
               });
             }
             const activeSpFrame = findFrameById(sp.root, sp.activeFrameId);
@@ -8263,7 +8322,8 @@ tell application "System Events" to tell appearance preferences to get dark mode
                 raiseActive: bringSpToFront || spFocused,
                 bringToFront: bringSpToFront,
                 focusActive: Boolean(opts.focusActive) && spFocused && !spFloatIsNewer,
-                screen: scr
+                screen: scr,
+                isScratchpad: true
               });
             }
             layoutFloatingFramesList(
@@ -8938,44 +8998,148 @@ tell application "System Events" to tell appearance preferences to get dark mode
       const focusedVm = getFocusedVirtualMonitor(ss);
       const sp = ss.scratchpad;
       const spFocused = Boolean(sp.visible && sp.focused);
+      const overlayState = getVisibleFloatingOverlayInfo(ss, getVisibleWorkspaceIndices(ss));
+      const normX = (px) => Math.max(0, Math.min(1, (px - svf.x) / svf.width));
+      const normY = (py) => Math.max(0, Math.min(1, (py - svf.y) / svf.height));
+      const normW = (pw) => Math.max(0, Math.min(1, pw / svf.width));
+      const normH = (ph) => Math.max(0, Math.min(1, ph / svf.height));
       let activeTitle = "";
       const frames = [];
-      const appendFrameEntry = (f, r, isFocused) => {
-        const activeHash = f.tabs[f.activeTab];
+      const titleBars = [];
+      const hlwmStripH = !isNotion ? getHlwmTitleBarHeight(scr) : 0;
+      const hlwmVisualBarH = !isNotion ? getHlwmTitleBarVisualHeight(scr) : 0;
+      const appendHlwmTitleBars = (f, r, isFocusedFrame, isZoomed) => {
+        if (isNotion || !shouldShowHlwmTitleBar(f, false)) return;
+        if (hlwmStripH <= 0 || hlwmVisualBarH <= 0 || r.height <= hlwmStripH + 40) return;
+        const safeActive = Math.max(0, Math.min(f.activeTab, Math.max(0, f.tabs.length - 1)));
+        const algo = f.layout || "vertical";
+        const clientCanBeActive = isFocusedFrame && !overlayState.hasVisibleOverlayHeader && !STATE.armedEmptyFrame;
+        if (isZoomed) {
+          if (algo === "max") {
+            titleBars.push({
+              frameId: f.id,
+              x: normX(r.x),
+              y: normY(r.y),
+              w: normW(r.width),
+              h: normH(hlwmVisualBarH),
+              tileX: normX(r.x),
+              tileY: normY(r.y),
+              tileW: normW(r.width),
+              tileH: normH(r.height),
+              active: clientCanBeActive,
+              activeTab: safeActive,
+              tabIndices: f.tabs.map((_, idx) => idx),
+              tabs: f.tabs.map((h) => getWindowShortName(h) || "Window"),
+              taggedTabs: f.tabs.map((h) => STATE.tagged.has(h)),
+              urgentTabs: f.tabs.map((h) => STATE.urgent.has(h)),
+              pseudoTabs: f.tabs.map((h) => STATE.pseudotiled.has(h))
+            });
+          } else {
+            const ah = f.tabs[safeActive];
+            titleBars.push({
+              frameId: f.id,
+              x: normX(r.x),
+              y: normY(r.y),
+              w: normW(r.width),
+              h: normH(hlwmVisualBarH),
+              tileX: normX(r.x),
+              tileY: normY(r.y),
+              tileW: normW(r.width),
+              tileH: normH(r.height),
+              active: clientCanBeActive,
+              activeTab: 0,
+              tabIndices: [safeActive],
+              tabs: [getWindowShortName(ah) || "Window"],
+              taggedTabs: [STATE.tagged.has(ah)],
+              urgentTabs: [STATE.urgent.has(ah)],
+              pseudoTabs: [STATE.pseudotiled.has(ah)]
+            });
+          }
+          return;
+        }
+        if (algo === "max" && f.tabs.length >= 2) {
+          titleBars.push({
+            frameId: f.id,
+            x: normX(r.x),
+            y: normY(r.y),
+            w: normW(r.width),
+            h: normH(hlwmVisualBarH),
+            tileX: normX(r.x),
+            tileY: normY(r.y),
+            tileW: normW(r.width),
+            tileH: normH(r.height),
+            active: clientCanBeActive,
+            activeTab: safeActive,
+            tabIndices: f.tabs.map((_, idx) => idx),
+            tabs: f.tabs.map((h) => getWindowShortName(h) || "Window"),
+            taggedTabs: f.tabs.map((h) => STATE.tagged.has(h)),
+            urgentTabs: f.tabs.map((h) => STATE.urgent.has(h)),
+            pseudoTabs: f.tabs.map((h) => STATE.pseudotiled.has(h))
+          });
+          return;
+        }
+        const rawTiles = computeRawFrameTileRects(f, r);
+        const clientRects = computeFrameClientRects(f, r, scr, false);
+        for (let i = 0; i < f.tabs.length; i++) {
+          const rawTile = rawTiles[i] || r;
+          if (rawTile.height <= hlwmStripH + 40) continue;
+          const h = f.tabs[i];
+          const clientArea = clientRects[i] || rawTile;
+          const winRect = getWindowTargetRect(h, clientArea);
+          const barX = winRect.x;
+          const barW = winRect.width;
+          const barY = Math.max(rawTile.y, winRect.y - hlwmStripH);
+          titleBars.push({
+            frameId: f.id,
+            x: normX(barX),
+            y: normY(barY),
+            w: normW(barW),
+            h: normH(hlwmVisualBarH),
+            tileX: normX(rawTile.x),
+            tileY: normY(rawTile.y),
+            tileW: normW(rawTile.width),
+            tileH: normH(rawTile.height),
+            active: clientCanBeActive && i === safeActive,
+            activeTab: 0,
+            tabIndices: [i],
+            tabs: [getWindowShortName(h) || "Window"],
+            taggedTabs: [STATE.tagged.has(h)],
+            urgentTabs: [STATE.urgent.has(h)],
+            pseudoTabs: [STATE.pseudotiled.has(h)]
+          });
+        }
+      };
+      const appendFrameEntry = (f, r, isFocused, isZoomed = false) => {
+        const safeActive = Math.max(0, Math.min(f.activeTab, Math.max(0, f.tabs.length - 1)));
+        const activeHash = f.tabs[safeActive];
         const title = activeHash ? getWindowShortName(activeHash) : "";
         if (isFocused && title) activeTitle = title;
         const hasUrgent = f.tabs.some((h) => STATE.urgent.has(h));
-        const baseFrame = {
+        frames.push({
           id: f.id,
-          x: Math.max(0, Math.min(1, (r.x - svf.x) / svf.width)),
-          y: Math.max(0, Math.min(1, (r.y - svf.y) / svf.height)),
-          w: Math.max(0, Math.min(1, r.width / svf.width)),
-          h: Math.max(0, Math.min(1, r.height / svf.height)),
+          x: normX(r.x),
+          y: normY(r.y),
+          w: normW(r.width),
+          h: normH(r.height),
           active: isFocused,
           layout: f.layout || "vertical",
           count: f.tabs.length,
           title,
-          urgent: hasUrgent
-        };
-        if (isNotion) {
-          frames.push({
-            ...baseFrame,
-            topRow: r.y <= physBounds.y + gap + 4,
-            activeTab: Math.max(0, Math.min(f.activeTab, Math.max(0, f.tabs.length - 1))),
-            tabs: f.tabs.map((h) => getWindowShortName(h) || "Window"),
-            taggedTabs: f.tabs.map((h) => STATE.tagged.has(h)),
-            urgentTabs: f.tabs.map((h) => STATE.urgent.has(h))
-          });
-        } else {
-          frames.push(baseFrame);
-        }
+          urgent: hasUrgent,
+          topRow: r.y <= physBounds.y + gap + 4,
+          activeTab: safeActive,
+          tabs: f.tabs.map((h) => getWindowShortName(h) || "Window"),
+          taggedTabs: f.tabs.map((h) => STATE.tagged.has(h)),
+          urgentTabs: f.tabs.map((h) => STATE.urgent.has(h))
+        });
+        appendHlwmTitleBars(f, r, isFocused, isZoomed);
       };
       const collectContainerFrames = (cWs, cBounds, isContainerFocused) => {
         if (!cWs || cWs.floating || cBounds.width <= 0 || cBounds.height <= 0) return;
         if (cWs.zoomed) {
           const zf = findFrameById(cWs.root, cWs.activeFrameId);
           if (zf && zf.tabs.length > 0) {
-            appendFrameEntry(zf, computeZoomRect(cBounds), isContainerFocused);
+            appendFrameEntry(zf, computeZoomRect(cBounds), isContainerFocused, true);
             return;
           }
         }
@@ -8984,7 +9148,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
           const base = rects[f.id] || cBounds;
           const isFocused = isContainerFocused && f.id === cWs.activeFrameId;
           const r = isFocused ? getEffectiveFrameRect(f, base, cBounds, gap) : base;
-          appendFrameEntry(f, r, isFocused);
+          appendFrameEntry(f, r, isFocused, false);
         }
       };
       const physWs = ss.workspaces[ss.activeWsIndex];
@@ -9059,7 +9223,6 @@ tell application "System Events" to tell appearance preferences to get dark mode
       const statusParts = [];
       if (STATE.lastNavLabel) statusParts.push(STATE.lastNavLabel);
       if (STATE.lastActionLabel) statusParts.push(STATE.lastActionLabel);
-      const overlayState = getVisibleFloatingOverlayInfo(ss, visibleWsIndices);
       const floatingBars = buildFloatingBarsPayload(ss, visibleWsIndices, svf);
       let floatCount = floatingBars.reduce((acc, b) => acc + b.tabs.length, 0);
       const countFloatingWsTabs = (w) => {
@@ -9098,11 +9261,13 @@ tell application "System Events" to tell appearance preferences to get dark mode
       const payload = {
         screen: scr.identifier(),
         mode: isNotion ? "notion" : "hlwm",
-        tabBarHeight: isNotion ? NOTION_TAB_STRIP_HEIGHT : 0,
+        tabBarHeight: isNotion ? NOTION_TAB_STRIP_HEIGHT : HLWM_TITLE_BAR_HEIGHT,
+        titleWhen: STATE.titleWhen,
         headerType: STATE.headerType,
-        hideTilingHeaders: isLayeredTopBarHeaderType(STATE.headerType) || baseHeaderType(STATE.headerType) === "top_bar_active" && overlayState.hasVisibleOverlayHeader,
+        hideTilingHeaders: isNotion ? isLayeredTopBarHeaderType(STATE.headerType) || baseHeaderType(STATE.headerType) === "top_bar_active" && overlayState.hasVisibleOverlayHeader : false,
         headerTabs: STATE.headerType !== "hud_bar" ? overlayState.headerTabs : null,
         floatingBars,
+        titleBars,
         floatCount,
         spCount,
         spVisible: Boolean(sp.visible),
@@ -11552,6 +11717,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
     if (savedZenState) {
       STATE.hudVisible = savedZenState.hudVisible;
       CONFIG.SHOW_FRAME_TAB_BARS = savedZenState.showFrameTabBars;
+      STATE.titleWhen = savedZenState.titleWhen;
       CONFIG.GAP = savedZenState.gap;
       savedZenState = null;
       if (scr) {
@@ -11564,10 +11730,12 @@ tell application "System Events" to tell appearance preferences to get dark mode
       savedZenState = {
         hudVisible: STATE.hudVisible,
         showFrameTabBars: CONFIG.SHOW_FRAME_TAB_BARS,
+        titleWhen: STATE.titleWhen,
         gap: CONFIG.GAP
       };
       STATE.hudVisible = false;
       CONFIG.SHOW_FRAME_TAB_BARS = false;
+      STATE.titleWhen = "never";
       CONFIG.GAP = 0;
       if (scr) {
         applyLayout(scr, { forceResize: true, raiseAll: false, raiseActive: true, focusActive: false });
@@ -15087,6 +15255,33 @@ tell application "System Events" to tell appearance preferences to get dark mode
   }
 
   // src/keybindings.ts
+  var lastNonNeverTitleWhen = "always";
+  function toggleTabBarsOrHlwmTitles() {
+    if (STATE.desktopBg && !STATE.fakeNotionWM && STATE.headerType !== "hud_bar") {
+      if (STATE.titleWhen !== "never") {
+        lastNonNeverTitleWhen = STATE.titleWhen;
+        STATE.titleWhen = "never";
+      } else {
+        STATE.titleWhen = lastNonNeverTitleWhen || "always";
+      }
+      saveUserPrefs();
+      const scr = currentScreen();
+      if (scr) {
+        applyLayout(scr, { forceResize: true, raiseAll: false, raiseActive: true, focusActive: false });
+        renderPersistentHUD(scr);
+        renderFrameTabBars(scr);
+      } else {
+        renderPersistentHUD();
+        renderFrameTabBars();
+      }
+      notifyToast(`Title bars: ${STATE.titleWhen}`, 1.1);
+      return;
+    }
+    CONFIG.SHOW_FRAME_TAB_BARS = !CONFIG.SHOW_FRAME_TAB_BARS;
+    saveUserPrefs();
+    renderFrameTabBars();
+    notifyToast(`Per-frame tab bars: ${CONFIG.SHOW_FRAME_TAB_BARS ? "ON" : "OFF"}`, 1.1);
+  }
   var MOD = CONFIG.MOD;
   var ALTMOD = CONFIG.ALTMOD;
   var CTRLMOD = MOD.includes("ctrl") || MOD.includes("control") ? MOD : ["ctrl", ...MOD];
@@ -15431,10 +15626,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
       "b",
       MOD,
       () => {
-        CONFIG.SHOW_FRAME_TAB_BARS = !CONFIG.SHOW_FRAME_TAB_BARS;
-        saveUserPrefs();
-        renderFrameTabBars();
-        notifyToast(`Per-frame tab bars: ${CONFIG.SHOW_FRAME_TAB_BARS ? "ON" : "OFF"}`, 1.1);
+        toggleTabBarsOrHlwmTitles();
       },
       "tab_bars"
     );
@@ -16635,7 +16827,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
           saveUserPrefs();
           syncMacDesktopBgDaemon(STATE.desktopBg);
           const scr = currentScreen();
-          if (STATE.fakeNotionWM && scr) {
+          if (scr) {
             applyLayout(scr, { forceResize: true, raiseAll: false, raiseActive: true, focusActive: false });
           } else {
             renderPersistentHUD(scr);
@@ -16731,14 +16923,62 @@ tell application "System Events" to tell appearance preferences to get dark mode
       }
     },
     {
+      name: "title_when",
+      options: "<always|multiple_tabs|one_tab|never|toggle>",
+      defaultKeys: "none",
+      desc: "When to show herbstluftwm window title/tab bars on desktop_bg (default: always)",
+      resolve: (arg) => {
+        const raw = (arg || "").trim().toLowerCase();
+        const map = {
+          always: "always",
+          on: "always",
+          multiple_tabs: "multiple_tabs",
+          multiple: "multiple_tabs",
+          multi: "multiple_tabs",
+          one_tab: "one_tab",
+          one: "one_tab",
+          max: "one_tab",
+          never: "never",
+          off: "never",
+          none: "never"
+        };
+        if (raw !== "" && raw !== "toggle" && raw !== "cycle" && !map[raw]) {
+          return null;
+        }
+        return () => {
+          if (raw === "toggle" || raw === "cycle") {
+            if (STATE.titleWhen !== "never") {
+              lastNonNeverTitleWhen = STATE.titleWhen;
+              STATE.titleWhen = "never";
+            } else {
+              STATE.titleWhen = lastNonNeverTitleWhen || "always";
+            }
+          } else if (map[raw]) {
+            STATE.titleWhen = map[raw];
+            if (STATE.titleWhen !== "never") {
+              lastNonNeverTitleWhen = STATE.titleWhen;
+            }
+          }
+          saveUserPrefs();
+          const scr = currentScreen();
+          if (scr) {
+            applyLayout(scr, { forceResize: true, raiseAll: false, raiseActive: true, focusActive: false });
+            renderPersistentHUD(scr);
+            renderFrameTabBars(scr);
+          } else {
+            renderPersistentHUD();
+            renderFrameTabBars();
+          }
+          notifyToast(`Title bars: ${STATE.titleWhen}`, 1.1);
+        };
+      }
+    },
+    {
       name: "tab_bars",
       defaultKeys: "META+B",
-      desc: "Toggle per-frame / per-window top Tab Bar overlays",
+      desc: "Toggle per-frame / per-window top Tab Bar overlays (or herbstluftwm title bars on desktop_bg)",
       resolve: () => () => {
-        CONFIG.SHOW_FRAME_TAB_BARS = !CONFIG.SHOW_FRAME_TAB_BARS;
-        saveUserPrefs();
-        renderFrameTabBars();
-        notifyToast(`Per-frame tab bars: ${CONFIG.SHOW_FRAME_TAB_BARS ? "ON" : "OFF"}`, 1.1);
+        toggleTabBarsOrHlwmTitles();
       }
     },
     {
@@ -20147,8 +20387,15 @@ tell application "System Events" to tell appearance preferences to get dark mode
     },
     header_pad: {
       top: "Set or +/- adjust fnwm tab header top padding in px (0..200, e.g. header_pad top 18)",
-      bottom: "Set or +/- adjust fnwm tab header bottom padding in px (0..200, e.g. header_pad bottom 4)",
-      clear: "Reset fnwm tab header top/bottom padding to 0"
+      bottom: "Set or +/- adjust tab header bottom padding in px (0..200, e.g. header_pad bottom 4)",
+      clear: "Reset tab header top/bottom padding to 0"
+    },
+    title_when: {
+      always: "Show title bar above every tiled window and tabbed bar on max frames (default)",
+      multiple_tabs: "Show tabbed title bar only on max frames with 2 or more windows",
+      one_tab: "Show title/tab bar on max frames with 1 or more windows",
+      never: "Hide herbstluftwm title bars on desktop_bg",
+      toggle: "Toggle herbstluftwm title bars between never and active setting"
     },
     desktop_bg: {
       on: "Show solid desktop backdrop behind tiled windows",
@@ -20210,6 +20457,8 @@ tell application "System Events" to tell appearance preferences to get dark mode
       }
       case "header_type":
         return STATE.headerType;
+      case "title_when":
+        return STATE.titleWhen;
       case "header_pad": {
         const ss = getScreenState(currentScreen());
         const ht = ss?.physicalPad?.headerTop || 0;
@@ -23625,7 +23874,7 @@ ${pct}${padLine}`;
     }
     const physWs = ss.workspaces[ss.activeWsIndex];
     if (physWs && !physWs.floating) {
-      const physBounds = getEffectivePhysicalBounds(ss, svf);
+      const physBounds = getEffectivePhysicalBounds(ss, svf, scr);
       const hit = checkContainer(physWs.root, physBounds, physWs.activeFrameId, false, null, physWs);
       if (hit) return hit;
     }
@@ -23825,7 +24074,7 @@ ${pct}${padLine}`;
     const tSyncMs = Date.now() - tSync0;
     const tPostSyncScheduled = Date.now();
     STATE.startupDebugLog = [
-      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-25 05:25"}`,
+      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-27 21:00"}`,
       `scriptLoad=${tScriptMs}ms (registerEvents=${tEvMs}ms, registerKeys=${tKeyMs}ms)`,
       `firstTimerDelay=${tFirstTimerDelayMs}ms (expected ~50ms) | syncExistingWindows=${tSyncMs}ms`,
       syncReport

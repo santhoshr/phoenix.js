@@ -38,6 +38,27 @@ public sealed class DesktopBgForm : Form
     private static readonly SolidBrush UrgentInnerBrush = new(Color.FromArgb(0xFF, 0x74, 0x22, 0x93));
     private static readonly SolidBrush UrgentOuterBrush = new(Color.FromArgb(0xFF, 0x96, 0x68, 0xA8));
 
+    // herbstluftwm share/autostart client decoration & tabbed_max title bar palette
+    private static readonly SolidBrush HlwmDecActiveBgBrush = new(Color.FromArgb(0xFF, 0x34, 0x5F, 0x0C));
+    private static readonly SolidBrush HlwmDecActiveOuterBrush = new(Color.FromArgb(0xFF, 0x78, 0x91, 0x61));
+    private static readonly SolidBrush HlwmDecActTabBgBrush = new(Color.FromArgb(0xFF, 0x2B, 0x4F, 0x0A));
+    private static readonly SolidBrush HlwmDecActTabOuterBrush = new(Color.FromArgb(0xFF, 0x6C, 0x82, 0x57));
+    private static readonly SolidBrush HlwmDecNormalBgBrush = new(Color.FromArgb(0xFF, 0x32, 0x32, 0x32));
+    private static readonly SolidBrush HlwmDecNormalOuterBrush = new(Color.FromArgb(0xFF, 0x60, 0x60, 0x60));
+    private static readonly SolidBrush HlwmDecNormTabBgBrush = new(Color.FromArgb(0xFF, 0x1F, 0x1F, 0x1F));
+    private static readonly SolidBrush HlwmDecUrgentBgBrush = new(Color.FromArgb(0xFF, 0x78, 0x11, 0xA1));
+    private static readonly SolidBrush HlwmDecUrgentOuterBrush = new(Color.FromArgb(0xFF, 0x9A, 0x65, 0xB0));
+    private static readonly SolidBrush HlwmDecMarkDimBrush = new(Color.FromArgb(0xFF, 0x9C, 0xA6, 0x68));
+    private static readonly Color HlwmDecActTabFg = Color.FromArgb(0xFF, 0xAB, 0xAB, 0xAB);
+    private static readonly Color HlwmDecNormalFg = Color.FromArgb(0xFF, 0x89, 0x89, 0x89);
+
+    private const TextFormatFlags HlwmTabTextFlags =
+        TextFormatFlags.NoPrefix
+        | TextFormatFlags.SingleLine
+        | TextFormatFlags.VerticalCenter
+        | TextFormatFlags.Left
+        | TextFormatFlags.EndEllipsis;
+
     // NotionWM look_newviolet HiDPI palette (used ONLY when mode == "notion")
     private static readonly Color NotionDesktopBg = Color.FromArgb(0xFF, 0x1C, 0x1C, 0x22);
     private static readonly SolidBrush NotionBarBgBrush = new(Color.FromArgb(0xFF, 0x1C, 0x1C, 0x22));
@@ -227,6 +248,59 @@ public sealed class DesktopBgForm : Form
         if (snap is null || width <= 0 || height <= 0 || snap.Frames.Count == 0) return null;
         float scale = Math.Max(1.0f, dpi / 96.0f);
         int tabBarH = Math.Max(16, (int)Math.Round(snap.EffectiveTabBarHeight * scale));
+
+        if (!snap.IsNotionMode && snap.TitleBars.Count > 0)
+        {
+            for (int bi = snap.TitleBars.Count - 1; bi >= 0; bi--)
+            {
+                var tb = snap.TitleBars[bi];
+                int bx0 = (int)Math.Round(tb.X * width);
+                int by0 = (int)Math.Round(tb.Y * height);
+                int bx1 = (int)Math.Round((tb.X + tb.W) * width);
+                int by1 = (int)Math.Round((tb.Y + tb.H) * height);
+                if (pt.X >= bx0 && pt.X < bx1 && pt.Y >= by0 && pt.Y < by1)
+                {
+                    var matchedFrame = snap.Frames.FirstOrDefault(f => f.Id == tb.FrameId);
+                    if (matchedFrame is not null)
+                    {
+                        int count = tb.Tabs is { Count: > 0 } ? tb.Tabs.Count : 1;
+                        int bw = Math.Max(1, bx1 - bx0);
+                        int segIdx = Math.Clamp((int)((pt.X - bx0) * (long)count / bw), 0, count - 1);
+                        int realIdx = (tb.TabIndices is not null && segIdx < tb.TabIndices.Count)
+                            ? tb.TabIndices[segIdx]
+                            : segIdx;
+                        bool hasTabs = matchedFrame.Count > 0 || (tb.Tabs is { Count: > 0 });
+                        return (matchedFrame.Id, realIdx, true, hasTabs);
+                    }
+                }
+            }
+
+            for (int bi = snap.TitleBars.Count - 1; bi >= 0; bi--)
+            {
+                var tb = snap.TitleBars[bi];
+                int tx0 = (int)Math.Round(tb.ResolvedTileX * width);
+                int ty0 = (int)Math.Round(tb.ResolvedTileY * height);
+                int tx1 = (int)Math.Round((tb.ResolvedTileX + tb.ResolvedTileW) * width);
+                int ty1 = (int)Math.Round((tb.ResolvedTileY + tb.ResolvedTileH) * height);
+                if (pt.X >= tx0 && pt.X < tx1 && pt.Y >= ty0 && pt.Y < ty1)
+                {
+                    var matchedFrame = snap.Frames.FirstOrDefault(f => f.Id == tb.FrameId);
+                    if (matchedFrame is not null)
+                    {
+                        int activeSeg = tb.TabIndices is { Count: > 0 }
+                            ? Math.Clamp(tb.ActiveTab, 0, tb.TabIndices.Count - 1)
+                            : 0;
+                        int realIdx = (tb.TabIndices is { Count: > 0 } && activeSeg < tb.TabIndices.Count)
+                            ? tb.TabIndices[activeSeg]
+                            : matchedFrame.ActiveTab;
+                        bool multiTile = snap.TitleBars.Count(x => x.FrameId == tb.FrameId) > 1;
+                        bool hasTabs = matchedFrame.Count > 0 || (tb.Tabs is { Count: > 0 });
+                        return (matchedFrame.Id, realIdx, multiTile, hasTabs);
+                    }
+                }
+            }
+        }
+
         foreach (var f in snap.Frames)
         {
             int x0 = (int)Math.Round(f.X * width);
@@ -481,7 +555,7 @@ public sealed class DesktopBgForm : Form
         _bufferDirty = false;
     }
 
-    private static void PaintHerbstluftwm(Graphics g, int w, int h, int dpi, LiveHudSnapshot? snap)
+    private void PaintHerbstluftwm(Graphics g, int w, int h, int dpi, LiveHudSnapshot? snap)
     {
         g.Clear(DesktopGreen);
 
@@ -545,6 +619,120 @@ public sealed class DesktopBgForm : Form
                 {
                     FillHollowRect(g, NormalInnerBrush, x0 + outerT, y0 + outerT, x1 - outerT, y1 - outerT, innerT);
                     FillHollowRect(g, NormalOuterBrush, x0, y0, x1, y1, outerT);
+                }
+            }
+        }
+
+        if (snap.TitleBars.Count > 0)
+        {
+            PaintHlwmTitleBars(g, w, h, scale, snap);
+        }
+    }
+
+    private void PaintHlwmTitleBars(Graphics g, int width, int height, float scale, LiveHudSnapshot snap)
+    {
+        EnsureTabFonts(scale);
+        int borderT = Math.Max(1, (int)Math.Round(1.0f * scale));
+        int textPad = Math.Max(4, (int)Math.Round(7.0f * scale));
+        int markInset = borderT + Math.Max(1, (int)Math.Round(1.5f * scale));
+        int markArm = Math.Max(4, (int)Math.Round(6.0f * scale));
+        int markStroke = Math.Max(1, (int)Math.Round(2.0f * scale));
+
+        for (int pass = 0; pass < 2; pass++)
+        {
+            bool drawActive = pass == 1;
+            foreach (var tb in snap.TitleBars)
+            {
+                if (tb.Active != drawActive) continue;
+                var tabs = tb.Tabs;
+                if (tabs is null || tabs.Count == 0) continue;
+
+                int x0 = (int)Math.Round(tb.X * width);
+                int y0 = (int)Math.Round(tb.Y * height);
+                int x1 = (int)Math.Round((tb.X + tb.W) * width);
+                int y1 = (int)Math.Round((tb.Y + tb.H) * height);
+                int fw = x1 - x0;
+                int fh = y1 - y0;
+                if (fw < 8 || fh < 8) continue;
+
+                int count = tabs.Count;
+                int activeIdx = Math.Clamp(tb.ActiveTab, 0, count - 1);
+                float segW = fw / (float)count;
+                Brush bottomSchemeOuter = tb.Active ? HlwmDecActiveOuterBrush : HlwmDecNormalOuterBrush;
+
+                for (int i = 0; i < count; i++)
+                {
+                    int sx = x0 + (int)Math.Round(i * segW);
+                    int sxEnd = (i == count - 1) ? x1 : (x0 + (int)Math.Round((i + 1) * segW));
+                    var segRect = new Rectangle(sx, y0, Math.Max(4, sxEnd - sx), fh);
+                    bool isSel = i == activeIdx;
+                    bool isUrgent = tb.UrgentTabs is not null && i < tb.UrgentTabs.Count && tb.UrgentTabs[i];
+                    bool isTagged = tb.TaggedTabs is not null && i < tb.TaggedTabs.Count && tb.TaggedTabs[i];
+                    bool isPseudo = tb.PseudoTabs is not null && i < tb.PseudoTabs.Count && tb.PseudoTabs[i];
+
+                    Brush bgBrush, outerBrush;
+                    Color fg;
+                    Font font;
+                    if (isUrgent)
+                    {
+                        bgBrush = HlwmDecUrgentBgBrush;
+                        outerBrush = HlwmDecUrgentOuterBrush;
+                        fg = Color.White;
+                        font = isSel ? _tabBoldFont! : _tabFont!;
+                    }
+                    else if (tb.Active && isSel)
+                    {
+                        bgBrush = HlwmDecActiveBgBrush;
+                        outerBrush = HlwmDecActiveOuterBrush;
+                        fg = Color.White;
+                        font = _tabBoldFont!;
+                    }
+                    else if (tb.Active)
+                    {
+                        bgBrush = HlwmDecActTabBgBrush;
+                        outerBrush = HlwmDecActTabOuterBrush;
+                        fg = HlwmDecActTabFg;
+                        font = _tabFont!;
+                    }
+                    else if (isSel)
+                    {
+                        bgBrush = HlwmDecNormalBgBrush;
+                        outerBrush = HlwmDecNormalOuterBrush;
+                        fg = HlwmDecNormalFg;
+                        font = _tabFont!;
+                    }
+                    else
+                    {
+                        bgBrush = HlwmDecNormTabBgBrush;
+                        outerBrush = HlwmDecNormalOuterBrush;
+                        fg = HlwmDecNormalFg;
+                        font = _tabFont!;
+                    }
+
+                    g.FillRectangle(bgBrush, segRect);
+                    g.FillRectangle(outerBrush, segRect.X, segRect.Y, segRect.Width, Math.Min(borderT, segRect.Height));
+                    g.FillRectangle(outerBrush, segRect.X, segRect.Y, Math.Min(borderT, segRect.Width), segRect.Height);
+                    g.FillRectangle(outerBrush, segRect.Right - borderT, segRect.Y, Math.Min(borderT, segRect.Width), segRect.Height);
+                    if (!isSel)
+                    {
+                        var botBrush = isUrgent ? HlwmDecUrgentOuterBrush : bottomSchemeOuter;
+                        g.FillRectangle(botBrush, segRect.X, segRect.Bottom - borderT, segRect.Width, Math.Min(borderT, segRect.Height));
+                    }
+
+                    if (isTagged && segRect.Width > markInset * 2 + markArm && segRect.Height > markInset + markArm)
+                    {
+                        var markBrush = (tb.Active || isSel) ? Brushes.White : HlwmDecMarkDimBrush;
+                        g.FillRectangle(markBrush, segRect.Right - markInset - markArm, segRect.Top + markInset, markArm, markStroke);
+                        g.FillRectangle(markBrush, segRect.Right - markInset - markStroke, segRect.Top + markInset, markStroke, markArm);
+                    }
+
+                    if (segRect.Width > textPad * 2 + 4)
+                    {
+                        string raw = tabs[i] ?? "Window";
+                        string label = isPseudo ? $"{raw} ◰" : raw;
+                        var labelRect = new Rectangle(segRect.X + textPad, segRect.Y, segRect.Width - textPad * 2, segRect.Height);
+                        TextRenderer.DrawText(g, label, font, labelRect, fg, HlwmTabTextFlags);
+                    }
                 }
             }
         }

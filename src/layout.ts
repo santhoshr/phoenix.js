@@ -451,6 +451,43 @@ export function getFloatingFrameTabTargetRect(
 }
 
 export const NOTION_TAB_STRIP_HEIGHT = 20;
+export const HLWM_TITLE_BAR_HEIGHT = 20;
+
+export function shouldShowHlwmTitleBar(frame: FrameNode, isScratchpad = false): boolean {
+  if (STATE.fakeNotionWM || !STATE.desktopBg || isScratchpad || frame.isFloating) return false;
+  const n = frame.tabs.length;
+  if (n === 0) return false;
+  const algo = frame.layout || 'vertical';
+  switch (STATE.titleWhen) {
+    case 'never':
+      return false;
+    case 'multiple_tabs':
+      return algo === 'max' && n >= 2;
+    case 'one_tab':
+      return algo === 'max' && n >= 1;
+    case 'always':
+    default:
+      return true;
+  }
+}
+
+export function getHlwmTitleBarVisualHeight(scr?: Screen | null): number {
+  const s = getScreenScale(scr);
+  return s > 1 ? Math.max(16, Math.round(HLWM_TITLE_BAR_HEIGHT * s)) : HLWM_TITLE_BAR_HEIGHT;
+}
+
+export function getHlwmTitleBarHeight(scr?: Screen | null): number {
+  const ss = scr ? getScreenState(scr) : null;
+  const s = getScreenScale(scr);
+  const headerBottom = Math.max(0, Math.round(ss?.physicalPad?.headerBottom || 0));
+  if (s > 1) {
+    return (
+      Math.max(16, Math.round(HLWM_TITLE_BAR_HEIGHT * s)) +
+      (headerBottom > 0 ? Math.ceil(headerBottom * s) : 0)
+    );
+  }
+  return HLWM_TITLE_BAR_HEIGHT + headerBottom;
+}
 
 export function getNotionTabStripHeight(scr?: Screen | null, frameRect?: Rectangle | null): number {
   const ss = scr ? getScreenState(scr) : null;
@@ -509,19 +546,9 @@ export function getNotionTabStripHeight(scr?: Screen | null, frameRect?: Rectang
  * only (native renderers skip drawing the strip); coupling client geometry to it
  * made every tiled window jump 20px on each tiled/floating focus change.
  */
-export function computeFrameClientRects(frame: FrameNode, rawRect: Rectangle, scr?: Screen | null): Rectangle[] {
+export function computeRawFrameTileRects(frame: FrameNode, rect: Rectangle): Rectangle[] {
   const n = frame.tabs.length;
   if (n === 0) return [];
-  const stripH = getNotionTabStripHeight(scr, rawRect);
-  const rect: Rectangle =
-    STATE.fakeNotionWM && STATE.desktopBg && !frame.isFloating && stripH > 0 && rawRect.height > stripH + 40
-      ? {
-          x: rawRect.x,
-          y: rawRect.y + stripH,
-          width: rawRect.width,
-          height: rawRect.height - stripH,
-        }
-      : rawRect;
   const algo = frame.layout || 'vertical';
   if (n === 1 || algo === 'max') {
     return frame.tabs.map(() => ({ ...rect }));
@@ -583,6 +610,46 @@ export function computeFrameClientRects(frame: FrameNode, rawRect: Rectangle, sc
   return out;
 }
 
+export function computeFrameClientRects(
+  frame: FrameNode,
+  rawRect: Rectangle,
+  scr?: Screen | null,
+  isScratchpad?: boolean
+): Rectangle[] {
+  const n = frame.tabs.length;
+  if (n === 0) return [];
+  if (STATE.fakeNotionWM) {
+    const stripH = getNotionTabStripHeight(scr, rawRect);
+    const rect: Rectangle =
+      STATE.desktopBg && !frame.isFloating && stripH > 0 && rawRect.height > stripH + 40
+        ? {
+            x: rawRect.x,
+            y: rawRect.y + stripH,
+            width: rawRect.width,
+            height: rawRect.height - stripH,
+          }
+        : rawRect;
+    return computeRawFrameTileRects(frame, rect);
+  }
+
+  const rawTiles = computeRawFrameTileRects(frame, rawRect);
+  if (!shouldShowHlwmTitleBar(frame, Boolean(isScratchpad))) {
+    return rawTiles;
+  }
+  const stripH = getHlwmTitleBarHeight(scr);
+  if (stripH <= 0) return rawTiles;
+  return rawTiles.map((t) =>
+    t.height > stripH + 40
+      ? {
+          x: t.x,
+          y: t.y + stripH,
+          width: t.width,
+          height: t.height - stripH,
+        }
+      : t
+  );
+}
+
 function applyWindowFrameIfNeeded(
   meta: { win: Window; lastAppliedRect: Rectangle | null },
   targetRect: Rectangle,
@@ -635,7 +702,7 @@ export function applyFrameTabsGeometry(
   normalizeFrameTabsAndScroll(frame);
   if (frame.tabs.length === 0) return;
 
-  const clientRects = computeFrameClientRects(frame, rect, opts.screen);
+  const clientRects = computeFrameClientRects(frame, rect, opts.screen, opts.isScratchpad);
   const effectiveAlgo = frame.layout || 'vertical';
   const isMultiTiled = frame.tabs.length > 1 && effectiveAlgo !== 'max';
   const activeHashPre = frame.tabs[frame.activeTab];
@@ -919,9 +986,13 @@ function layoutZoomedContainer(
   }
 
   const rawZoomRect = computeZoomRect(bounds);
-  const stripH = getNotionTabStripHeight(scr, rawZoomRect);
+  const stripH = STATE.fakeNotionWM
+    ? getNotionTabStripHeight(scr, rawZoomRect)
+    : shouldShowHlwmTitleBar(activeFrame, Boolean(isScratchpad))
+    ? getHlwmTitleBarHeight(scr)
+    : 0;
   const zoomRect: Rectangle =
-    !isScratchpad && STATE.fakeNotionWM && STATE.desktopBg && rawZoomRect.height > stripH + 40
+    !isScratchpad && STATE.desktopBg && stripH > 0 && rawZoomRect.height > stripH + 40
       ? {
           x: rawZoomRect.x,
           y: rawZoomRect.y + stripH,
@@ -1374,6 +1445,7 @@ export function applyLayout(screen?: Screen, options?: ApplyLayoutOptions): void
               bringToFront: bringSpToFront,
               focusActive: false,
               screen: scr,
+              isScratchpad: true,
             });
           }
           const activeSpFrame = findFrameById(sp.root, sp.activeFrameId);
@@ -1395,6 +1467,7 @@ export function applyLayout(screen?: Screen, options?: ApplyLayoutOptions): void
               bringToFront: bringSpToFront,
               focusActive: Boolean(opts.focusActive) && spFocused && !spFloatIsNewer,
               screen: scr,
+              isScratchpad: true,
             });
           }
           layoutFloatingFramesList(

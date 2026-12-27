@@ -82,14 +82,41 @@ struct LiveHudFloatingBar: Codable, Equatable {
     var windowHash: Int64?
 }
 
+struct LiveHudTitleBar: Codable, Equatable {
+    var frameId: String
+    var x: Double
+    var y: Double
+    var w: Double
+    var h: Double
+    var tileX: Double?
+    var tileY: Double?
+    var tileW: Double?
+    var tileH: Double?
+    var active: Bool?
+    var activeTab: Int?
+    var tabIndices: [Int]?
+    var tabs: [String]?
+    var taggedTabs: [Bool]?
+    var urgentTabs: [Bool]?
+    var pseudoTabs: [Bool]?
+
+    var isActive: Bool { active ?? false }
+    var resolvedTileX: Double { tileX ?? x }
+    var resolvedTileY: Double { tileY ?? y }
+    var resolvedTileW: Double { tileW ?? w }
+    var resolvedTileH: Double { tileH ?? h }
+}
+
 struct LiveHudSnapshot: Codable, Equatable {
     var screen: String?
     var mode: String?
     var tabBarHeight: Double?
+    var titleWhen: String?
     var headerType: String?
     var hideTilingHeaders: Bool?
     var headerTabs: LiveHudHeaderTabs?
     var floatingBars: [LiveHudFloatingBar]?
+    var titleBars: [LiveHudTitleBar]?
     var floatCount: Int = 0
     var spCount: Int?
     var spVisible: Bool?
@@ -150,6 +177,10 @@ struct LiveHudSnapshot: Codable, Equatable {
         floatingBars ?? []
     }
 
+    var resolvedTitleBars: [LiveHudTitleBar] {
+        titleBars ?? []
+    }
+
     var resolvedWorkspaces: [LiveHudWorkspace] {
         workspaces ?? []
     }
@@ -176,6 +207,20 @@ struct LiveHudSnapshot: Codable, Equatable {
                 let tagBits = (f.taggedTabs ?? []).map { $0 ? "1" : "0" }.joined()
                 let urgBits = (f.urgentTabs ?? []).map { $0 ? "1" : "0" }.joined()
                 s += "at:\(at)|tabs:\(tabList)|tag:\(tagBits)|urg:\(urgBits);"
+            }
+        }
+        if !notion {
+            for tb in resolvedTitleBars {
+                let at = tb.activeTab ?? 0
+                let idxs = (tb.tabIndices ?? []).map(String.init).joined(separator: ",")
+                let tabList = (tb.tabs ?? []).joined(separator: "\u{1f}")
+                let tagBits = (tb.taggedTabs ?? []).map { $0 ? "1" : "0" }.joined()
+                let urgBits = (tb.urgentTabs ?? []).map { $0 ? "1" : "0" }.joined()
+                let psBits = (tb.pseudoTabs ?? []).map { $0 ? "1" : "0" }.joined()
+                s += String(
+                    format: "tb:%@:%.4f,%.4f,%.4f,%.4f,%d,%d,[%@],%@,%@,%@,%@;",
+                    tb.frameId, tb.x, tb.y, tb.w, tb.h, tb.isActive ? 1 : 0, at, idxs, tabList, tagBits, urgBits, psBits
+                )
             }
         }
         return s
@@ -320,6 +365,21 @@ extension NSColor {
     static let hlwmSepFg = NSColor.srgbHex(0x34, 0x5f, 0x0c, 0xff)
     static let hlwmTitleFg = NSColor.srgbHex(0xef, 0xef, 0xef, 0xff)
     static let hlwmDateMidFg = NSColor.srgbHex(0x90, 0x90, 0x90, 0xff)
+
+    // herbstluftwm share/autostart client decoration & tabbed_max title bar palette
+    static let hlwmDecActiveBg = NSColor.srgbHex(0x34, 0x5f, 0x0c, 0xff)
+    static let hlwmDecActiveOuter = NSColor.srgbHex(0x78, 0x91, 0x61, 0xff)
+    static let hlwmDecActiveFg = NSColor.srgbHex(0xff, 0xff, 0xff, 0xff)
+    static let hlwmDecActTabBg = NSColor.srgbHex(0x2b, 0x4f, 0x0a, 0xff)
+    static let hlwmDecActTabOuter = NSColor.srgbHex(0x6c, 0x82, 0x57, 0xff)
+    static let hlwmDecActTabFg = NSColor.srgbHex(0xab, 0xab, 0xab, 0xff)
+    static let hlwmDecNormalBg = NSColor.srgbHex(0x32, 0x32, 0x32, 0xff)
+    static let hlwmDecNormalOuter = NSColor.srgbHex(0x60, 0x60, 0x60, 0xff)
+    static let hlwmDecNormalFg = NSColor.srgbHex(0x89, 0x89, 0x89, 0xff)
+    static let hlwmDecNormTabBg = NSColor.srgbHex(0x1f, 0x1f, 0x1f, 0xff)
+    static let hlwmDecUrgentBg = NSColor.srgbHex(0x78, 0x11, 0xa1, 0xff)
+    static let hlwmDecUrgentOuter = NSColor.srgbHex(0x9a, 0x65, 0xb0, 0xff)
+    static let hlwmDecMarkDim = NSColor.srgbHex(0x9c, 0xa6, 0x68, 0xff)
 
     // NotionWM look_newviolet HiDPI palette (used ONLY when mode == "notion")
     static let notionDesktopBg = NSColor.srgbHex(0x1c, 0x1c, 0x22, 0xff)

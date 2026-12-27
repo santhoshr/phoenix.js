@@ -296,6 +296,41 @@ final class DesktopBgView: NSView {
         guard area.width > 0, area.height > 0 else { return nil }
         let scale = max(1.0, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 1.0)
         let tabBarH = snap.resolvedTabBarHeight
+
+        if !snap.isNotionMode {
+            let tbars = snap.resolvedTitleBars
+            for tb in tbars.reversed() {
+                let bx0 = area.minX + CGFloat(tb.x) * area.width
+                let by0 = area.minY + CGFloat(tb.y) * area.height
+                let bx1 = area.minX + CGFloat(tb.x + tb.w) * area.width
+                let by1 = area.minY + CGFloat(tb.y + tb.h) * area.height
+                if pt.x >= bx0, pt.x <= bx1, pt.y >= by0, pt.y <= by1,
+                   let f = snap.resolvedFrames.first(where: { $0.id == tb.frameId }) {
+                    let tabs = tb.tabs ?? []
+                    let count = max(1, tabs.count)
+                    let bw = max(1.0, bx1 - bx0)
+                    let segIdx = max(0, min(count - 1, Int(((pt.x - bx0) / bw) * CGFloat(count))))
+                    let idxs = tb.tabIndices ?? []
+                    let realIdx = segIdx < idxs.count ? idxs[segIdx] : segIdx
+                    return (f, realIdx, true)
+                }
+            }
+            for tb in tbars.reversed() {
+                let tx0 = area.minX + CGFloat(tb.resolvedTileX) * area.width
+                let ty0 = area.minY + CGFloat(tb.resolvedTileY) * area.height
+                let tx1 = area.minX + CGFloat(tb.resolvedTileX + tb.resolvedTileW) * area.width
+                let ty1 = area.minY + CGFloat(tb.resolvedTileY + tb.resolvedTileH) * area.height
+                if pt.x >= tx0, pt.x <= tx1, pt.y >= ty0, pt.y <= ty1,
+                   let f = snap.resolvedFrames.first(where: { $0.id == tb.frameId }) {
+                    let idxs = tb.tabIndices ?? []
+                    let activeSeg = max(0, min(tb.activeTab ?? 0, max(0, idxs.count - 1)))
+                    let realIdx = activeSeg < idxs.count ? idxs[activeSeg] : (f.activeTab ?? 0)
+                    let multiTileFrame = tbars.filter { $0.frameId == tb.frameId }.count > 1
+                    return (f, realIdx, multiTileFrame)
+                }
+            }
+        }
+
         for f in snap.resolvedFrames {
             let x0 = area.minX + CGFloat(f.x) * area.width
             let y0 = area.minY + CGFloat(f.y) * area.height
@@ -537,6 +572,119 @@ final class DesktopBgView: NSView {
                     thickness: outerT,
                     color: NSColor.hlwmOuterNormal.cgColor
                 )
+            }
+        }
+
+        drawHlwmTitleBars(ctx: ctx, snap: snap, vis: vis, scale: scale)
+    }
+
+    private func drawHlwmTitleBars(ctx: CGContext, snap: LiveHudSnapshot, vis: CGRect, scale: CGFloat) {
+        let tbars = snap.resolvedTitleBars
+        guard !tbars.isEmpty else { return }
+
+        let px = 1.0 / scale
+        let borderT = max(px, (1.0 * scale).rounded() / scale)
+        let ordered = tbars.sorted { !$0.isActive && $1.isActive }
+
+        ctx.setShouldAntialias(false)
+
+        for tb in ordered {
+            let tabs = tb.tabs ?? []
+            guard !tabs.isEmpty else { continue }
+
+            let fx = vis.minX + CGFloat(tb.x) * vis.width
+            let fy = vis.minY + CGFloat(tb.y) * vis.height
+            let fw = CGFloat(tb.w) * vis.width
+            let fh = CGFloat(tb.h) * vis.height
+
+            let x0 = (fx * scale).rounded() / scale
+            let y0 = (fy * scale).rounded() / scale
+            let x1 = ((fx + fw) * scale).rounded() / scale
+            let y1 = ((fy + fh) * scale).rounded() / scale
+            let w = x1 - x0
+            let h = y1 - y0
+            guard w >= 8.0, h >= 8.0 else { continue }
+
+            let count = tabs.count
+            let activeIdx = max(0, min(tb.activeTab ?? 0, count - 1))
+            let segW = w / CGFloat(count)
+            let bottomSchemeOuter: CGColor = tb.isActive
+                ? NSColor.hlwmDecActiveOuter.cgColor
+                : NSColor.hlwmDecNormalOuter.cgColor
+
+            for i in 0..<count {
+                let sx = ((x0 + CGFloat(i) * segW) * scale).rounded() / scale
+                let sxEnd = (i == count - 1) ? x1 : (((x0 + CGFloat(i + 1) * segW) * scale).rounded() / scale)
+                let segRect = CGRect(x: sx, y: y0, width: max(4.0, sxEnd - sx), height: h)
+                let isSel = (i == activeIdx)
+                let isUrgent = (tb.urgentTabs != nil && i < tb.urgentTabs!.count) ? tb.urgentTabs![i] : false
+                let isTagged = (tb.taggedTabs != nil && i < tb.taggedTabs!.count) ? tb.taggedTabs![i] : false
+                let isPseudo = (tb.pseudoTabs != nil && i < tb.pseudoTabs!.count) ? tb.pseudoTabs![i] : false
+
+                let bg: CGColor
+                let outer: CGColor
+                let fg: NSColor
+                let font: NSFont
+
+                if isUrgent {
+                    bg = NSColor.hlwmDecUrgentBg.cgColor
+                    outer = NSColor.hlwmDecUrgentOuter.cgColor
+                    fg = .hlwmDecActiveFg
+                    font = isSel ? tabBoldFont : tabFont
+                } else if tb.isActive && isSel {
+                    bg = NSColor.hlwmDecActiveBg.cgColor
+                    outer = NSColor.hlwmDecActiveOuter.cgColor
+                    fg = .hlwmDecActiveFg
+                    font = tabBoldFont
+                } else if tb.isActive {
+                    bg = NSColor.hlwmDecActTabBg.cgColor
+                    outer = NSColor.hlwmDecActTabOuter.cgColor
+                    fg = .hlwmDecActTabFg
+                    font = tabFont
+                } else if isSel {
+                    bg = NSColor.hlwmDecNormalBg.cgColor
+                    outer = NSColor.hlwmDecNormalOuter.cgColor
+                    fg = .hlwmDecNormalFg
+                    font = tabFont
+                } else {
+                    bg = NSColor.hlwmDecNormTabBg.cgColor
+                    outer = NSColor.hlwmDecNormalOuter.cgColor
+                    fg = .hlwmDecNormalFg
+                    font = tabFont
+                }
+
+                // Fill tab background
+                ctx.setFillColor(bg)
+                ctx.fill(segRect)
+
+                // 1px outer border on top, left, right (matching herbstluftwm theme.cpp)
+                ctx.setFillColor(outer)
+                ctx.fill(CGRect(x: segRect.minX, y: segRect.minY, width: segRect.width, height: min(borderT, segRect.height)))
+                ctx.fill(CGRect(x: segRect.minX, y: segRect.minY, width: min(borderT, segRect.width), height: segRect.height))
+                ctx.fill(CGRect(x: segRect.maxX - borderT, y: segRect.minY, width: min(borderT, segRect.width), height: segRect.height))
+
+                // Unselected tabs in tabbed_max draw scheme.outer_color along bottom; selected tab opens into client
+                if !isSel {
+                    ctx.setFillColor(isUrgent ? NSColor.hlwmDecUrgentOuter.cgColor : bottomSchemeOuter)
+                    ctx.fill(CGRect(x: segRect.minX, y: segRect.maxY - borderT, width: segRect.width, height: min(borderT, segRect.height)))
+                }
+
+                if isTagged {
+                    let inset = borderT + max(px, (1.5 * scale).rounded() / scale)
+                    let arm: CGFloat = 6.0
+                    let stroke: CGFloat = 2.0
+                    if segRect.width > inset * 2.0 + arm && segRect.height > inset + arm {
+                        let markColor = (tb.isActive || isSel)
+                            ? NSColor.white.cgColor
+                            : NSColor.hlwmDecMarkDim.cgColor
+                        ctx.setFillColor(markColor)
+                        ctx.fill(CGRect(x: segRect.maxX - inset - arm, y: segRect.minY + inset, width: arm, height: stroke))
+                        ctx.fill(CGRect(x: segRect.maxX - inset - stroke, y: segRect.minY + inset, width: stroke, height: arm))
+                    }
+                }
+
+                let labelText = isPseudo ? "\(tabs[i]) ◰" : tabs[i]
+                drawLeftTabLabel(labelText, in: segRect, font: font, color: fg)
             }
         }
     }
@@ -828,6 +976,29 @@ final class DesktopBgView: NSView {
 
         let style = NSMutableParagraphStyle()
         style.alignment = .center
+        style.lineBreakMode = .byTruncatingTail
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: color,
+            .paragraphStyle: style,
+        ]
+        let textH = (rawText as NSString).size(withAttributes: attrs).height
+        let textRect = CGRect(
+            x: rect.minX + pad,
+            y: rect.minY + max(0.0, ((rect.height - textH) * 0.5).rounded()),
+            width: availW,
+            height: min(rect.height, textH + 2.0)
+        )
+        (rawText as NSString).draw(in: textRect, withAttributes: attrs)
+    }
+
+    private func drawLeftTabLabel(_ rawText: String, in rect: CGRect, font: NSFont, color: NSColor) {
+        let pad: CGFloat = 7.0
+        let availW = rect.width - pad * 2.0
+        guard availW > 8.0 else { return }
+
+        let style = NSMutableParagraphStyle()
+        style.alignment = .left
         style.lineBreakMode = .byTruncatingTail
         let attrs: [NSAttributedString.Key: Any] = [
             .font: font,

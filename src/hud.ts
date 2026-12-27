@@ -1,5 +1,15 @@
 import { ALTMETA_SYM, CONFIG, META_SYM, OFFSCREEN_ORIGIN } from './config';
-import { computeZoomRect, NOTION_TAB_STRIP_HEIGHT } from './layout';
+import {
+  HLWM_TITLE_BAR_HEIGHT,
+  NOTION_TAB_STRIP_HEIGHT,
+  computeFrameClientRects,
+  computeRawFrameTileRects,
+  computeZoomRect,
+  getHlwmTitleBarHeight,
+  getHlwmTitleBarVisualHeight,
+  getWindowTargetRect,
+  shouldShowHlwmTitleBar,
+} from './layout';
 import { isNonMac, runShell } from './platform';
 import {
   STATE,
@@ -707,6 +717,12 @@ function publishLiveHudSnapshot(scr: Screen, ss: ReturnType<typeof getScreenStat
     const sp = ss.scratchpad;
     const spFocused = Boolean(sp.visible && sp.focused);
 
+    const overlayState = getVisibleFloatingOverlayInfo(ss, getVisibleWorkspaceIndices(ss));
+    const normX = (px: number): number => Math.max(0, Math.min(1, (px - svf.x) / svf.width));
+    const normY = (py: number): number => Math.max(0, Math.min(1, (py - svf.y) / svf.height));
+    const normW = (pw: number): number => Math.max(0, Math.min(1, pw / svf.width));
+    const normH = (ph: number): number => Math.max(0, Math.min(1, ph / svf.height));
+
     let activeTitle = '';
     const frames: Array<{
       id: string;
@@ -726,35 +742,164 @@ function publishLiveHudSnapshot(scr: Screen, ss: ReturnType<typeof getScreenStat
       topRow?: boolean;
     }> = [];
 
-    const appendFrameEntry = (f: FrameNode, r: Rectangle, isFocused: boolean) => {
-      const activeHash = f.tabs[f.activeTab];
+    const titleBars: Array<{
+      frameId: string;
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+      tileX: number;
+      tileY: number;
+      tileW: number;
+      tileH: number;
+      active: boolean;
+      activeTab: number;
+      tabIndices: number[];
+      tabs: string[];
+      taggedTabs: boolean[];
+      urgentTabs: boolean[];
+      pseudoTabs: boolean[];
+    }> = [];
+
+    const hlwmStripH = !isNotion ? getHlwmTitleBarHeight(scr) : 0;
+    const hlwmVisualBarH = !isNotion ? getHlwmTitleBarVisualHeight(scr) : 0;
+
+    const appendHlwmTitleBars = (
+      f: FrameNode,
+      r: Rectangle,
+      isFocusedFrame: boolean,
+      isZoomed: boolean
+    ) => {
+      if (isNotion || !shouldShowHlwmTitleBar(f, false)) return;
+      if (hlwmStripH <= 0 || hlwmVisualBarH <= 0 || r.height <= hlwmStripH + 40) return;
+
+      const safeActive = Math.max(0, Math.min(f.activeTab, Math.max(0, f.tabs.length - 1)));
+      const algo = f.layout || 'vertical';
+      const clientCanBeActive =
+        isFocusedFrame && !overlayState.hasVisibleOverlayHeader && !STATE.armedEmptyFrame;
+
+      if (isZoomed) {
+        if (algo === 'max') {
+          titleBars.push({
+            frameId: f.id,
+            x: normX(r.x),
+            y: normY(r.y),
+            w: normW(r.width),
+            h: normH(hlwmVisualBarH),
+            tileX: normX(r.x),
+            tileY: normY(r.y),
+            tileW: normW(r.width),
+            tileH: normH(r.height),
+            active: clientCanBeActive,
+            activeTab: safeActive,
+            tabIndices: f.tabs.map((_, idx) => idx),
+            tabs: f.tabs.map((h) => getWindowShortName(h) || 'Window'),
+            taggedTabs: f.tabs.map((h) => STATE.tagged.has(h)),
+            urgentTabs: f.tabs.map((h) => STATE.urgent.has(h)),
+            pseudoTabs: f.tabs.map((h) => STATE.pseudotiled.has(h)),
+          });
+        } else {
+          const ah = f.tabs[safeActive];
+          titleBars.push({
+            frameId: f.id,
+            x: normX(r.x),
+            y: normY(r.y),
+            w: normW(r.width),
+            h: normH(hlwmVisualBarH),
+            tileX: normX(r.x),
+            tileY: normY(r.y),
+            tileW: normW(r.width),
+            tileH: normH(r.height),
+            active: clientCanBeActive,
+            activeTab: 0,
+            tabIndices: [safeActive],
+            tabs: [getWindowShortName(ah) || 'Window'],
+            taggedTabs: [STATE.tagged.has(ah)],
+            urgentTabs: [STATE.urgent.has(ah)],
+            pseudoTabs: [STATE.pseudotiled.has(ah)],
+          });
+        }
+        return;
+      }
+
+      if (algo === 'max' && f.tabs.length >= 2) {
+        titleBars.push({
+          frameId: f.id,
+          x: normX(r.x),
+          y: normY(r.y),
+          w: normW(r.width),
+          h: normH(hlwmVisualBarH),
+          tileX: normX(r.x),
+          tileY: normY(r.y),
+          tileW: normW(r.width),
+          tileH: normH(r.height),
+          active: clientCanBeActive,
+          activeTab: safeActive,
+          tabIndices: f.tabs.map((_, idx) => idx),
+          tabs: f.tabs.map((h) => getWindowShortName(h) || 'Window'),
+          taggedTabs: f.tabs.map((h) => STATE.tagged.has(h)),
+          urgentTabs: f.tabs.map((h) => STATE.urgent.has(h)),
+          pseudoTabs: f.tabs.map((h) => STATE.pseudotiled.has(h)),
+        });
+        return;
+      }
+
+      const rawTiles = computeRawFrameTileRects(f, r);
+      const clientRects = computeFrameClientRects(f, r, scr, false);
+      for (let i = 0; i < f.tabs.length; i++) {
+        const rawTile = rawTiles[i] || r;
+        if (rawTile.height <= hlwmStripH + 40) continue;
+        const h = f.tabs[i];
+        const clientArea = clientRects[i] || rawTile;
+        const winRect = getWindowTargetRect(h, clientArea);
+        const barX = winRect.x;
+        const barW = winRect.width;
+        const barY = Math.max(rawTile.y, winRect.y - hlwmStripH);
+        titleBars.push({
+          frameId: f.id,
+          x: normX(barX),
+          y: normY(barY),
+          w: normW(barW),
+          h: normH(hlwmVisualBarH),
+          tileX: normX(rawTile.x),
+          tileY: normY(rawTile.y),
+          tileW: normW(rawTile.width),
+          tileH: normH(rawTile.height),
+          active: clientCanBeActive && i === safeActive,
+          activeTab: 0,
+          tabIndices: [i],
+          tabs: [getWindowShortName(h) || 'Window'],
+          taggedTabs: [STATE.tagged.has(h)],
+          urgentTabs: [STATE.urgent.has(h)],
+          pseudoTabs: [STATE.pseudotiled.has(h)],
+        });
+      }
+    };
+
+    const appendFrameEntry = (f: FrameNode, r: Rectangle, isFocused: boolean, isZoomed = false) => {
+      const safeActive = Math.max(0, Math.min(f.activeTab, Math.max(0, f.tabs.length - 1)));
+      const activeHash = f.tabs[safeActive];
       const title = activeHash ? getWindowShortName(activeHash) : '';
       if (isFocused && title) activeTitle = title;
       const hasUrgent = f.tabs.some((h) => STATE.urgent.has(h));
-      const baseFrame = {
+      frames.push({
         id: f.id,
-        x: Math.max(0, Math.min(1, (r.x - svf.x) / svf.width)),
-        y: Math.max(0, Math.min(1, (r.y - svf.y) / svf.height)),
-        w: Math.max(0, Math.min(1, r.width / svf.width)),
-        h: Math.max(0, Math.min(1, r.height / svf.height)),
+        x: normX(r.x),
+        y: normY(r.y),
+        w: normW(r.width),
+        h: normH(r.height),
         active: isFocused,
         layout: f.layout || 'vertical',
         count: f.tabs.length,
         title,
         urgent: hasUrgent,
-      };
-      if (isNotion) {
-        frames.push({
-          ...baseFrame,
-          topRow: r.y <= physBounds.y + gap + 4,
-          activeTab: Math.max(0, Math.min(f.activeTab, Math.max(0, f.tabs.length - 1))),
-          tabs: f.tabs.map((h) => getWindowShortName(h) || 'Window'),
-          taggedTabs: f.tabs.map((h) => STATE.tagged.has(h)),
-          urgentTabs: f.tabs.map((h) => STATE.urgent.has(h)),
-        });
-      } else {
-        frames.push(baseFrame);
-      }
+        topRow: r.y <= physBounds.y + gap + 4,
+        activeTab: safeActive,
+        tabs: f.tabs.map((h) => getWindowShortName(h) || 'Window'),
+        taggedTabs: f.tabs.map((h) => STATE.tagged.has(h)),
+        urgentTabs: f.tabs.map((h) => STATE.urgent.has(h)),
+      });
+      appendHlwmTitleBars(f, r, isFocused, isZoomed);
     };
 
     const collectContainerFrames = (
@@ -766,7 +911,7 @@ function publishLiveHudSnapshot(scr: Screen, ss: ReturnType<typeof getScreenStat
       if (cWs.zoomed) {
         const zf = findFrameById(cWs.root, cWs.activeFrameId);
         if (zf && zf.tabs.length > 0) {
-          appendFrameEntry(zf, computeZoomRect(cBounds), isContainerFocused);
+          appendFrameEntry(zf, computeZoomRect(cBounds), isContainerFocused, true);
           return;
         }
       }
@@ -775,7 +920,7 @@ function publishLiveHudSnapshot(scr: Screen, ss: ReturnType<typeof getScreenStat
         const base = rects[f.id] || cBounds;
         const isFocused = isContainerFocused && f.id === cWs.activeFrameId;
         const r = isFocused ? getEffectiveFrameRect(f, base, cBounds, gap) : base;
-        appendFrameEntry(f, r, isFocused);
+        appendFrameEntry(f, r, isFocused, false);
       }
     };
 
@@ -864,7 +1009,6 @@ function publishLiveHudSnapshot(scr: Screen, ss: ReturnType<typeof getScreenStat
     if (STATE.lastNavLabel) statusParts.push(STATE.lastNavLabel);
     if (STATE.lastActionLabel) statusParts.push(STATE.lastActionLabel);
 
-    const overlayState = getVisibleFloatingOverlayInfo(ss, visibleWsIndices);
     const floatingBars = buildFloatingBarsPayload(ss, visibleWsIndices, svf);
     // Total visible floating clients for the bar indicator. Floating workspaces
     // keep windows in leaf frames (excluded from both frames[] and floatingBars),
@@ -908,13 +1052,16 @@ function publishLiveHudSnapshot(scr: Screen, ss: ReturnType<typeof getScreenStat
     const payload = {
       screen: scr.identifier(),
       mode: isNotion ? 'notion' : 'hlwm',
-      tabBarHeight: isNotion ? NOTION_TAB_STRIP_HEIGHT : 0,
+      tabBarHeight: isNotion ? NOTION_TAB_STRIP_HEIGHT : HLWM_TITLE_BAR_HEIGHT,
+      titleWhen: STATE.titleWhen,
       headerType: STATE.headerType,
-      hideTilingHeaders:
-        isLayeredTopBarHeaderType(STATE.headerType) ||
-        (baseHeaderType(STATE.headerType) === 'top_bar_active' && overlayState.hasVisibleOverlayHeader),
+      hideTilingHeaders: isNotion
+        ? isLayeredTopBarHeaderType(STATE.headerType) ||
+          (baseHeaderType(STATE.headerType) === 'top_bar_active' && overlayState.hasVisibleOverlayHeader)
+        : false,
       headerTabs: STATE.headerType !== 'hud_bar' ? overlayState.headerTabs : null,
       floatingBars,
+      titleBars,
       floatCount,
       spCount,
       spVisible: Boolean(sp.visible),

@@ -938,7 +938,7 @@ function hitTestTiledFrameAtPoint(
 
   const physWs = ss.workspaces[ss.activeWsIndex];
   if (physWs && !physWs.floating) {
-    const physBounds = getEffectivePhysicalBounds(ss, svf);
+    const physBounds = getEffectivePhysicalBounds(ss, svf, scr);
     const hit = checkContainer(physWs.root, physBounds, physWs.activeFrameId, false, null, physWs);
     if (hit) return hit;
   }

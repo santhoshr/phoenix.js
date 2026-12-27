@@ -152,7 +152,36 @@ import {
   switchToPreviousWorkspaceOrFullScreen,
   switchToWorkspace,
 } from './workspaces';
-import type { CardinalDirection, HeaderType, SplitDirection } from './types/wm';
+import type { CardinalDirection, HeaderType, SplitDirection, TitleWhen } from './types/wm';
+
+let lastNonNeverTitleWhen: TitleWhen = 'always';
+
+function toggleTabBarsOrHlwmTitles(): void {
+  if (STATE.desktopBg && !STATE.fakeNotionWM && STATE.headerType !== 'hud_bar') {
+    if (STATE.titleWhen !== 'never') {
+      lastNonNeverTitleWhen = STATE.titleWhen;
+      STATE.titleWhen = 'never';
+    } else {
+      STATE.titleWhen = lastNonNeverTitleWhen || 'always';
+    }
+    saveUserPrefs();
+    const scr = currentScreen();
+    if (scr) {
+      applyLayout(scr, { forceResize: true, raiseAll: false, raiseActive: true, focusActive: false });
+      renderPersistentHUD(scr);
+      renderFrameTabBars(scr);
+    } else {
+      renderPersistentHUD();
+      renderFrameTabBars();
+    }
+    notifyToast(`Title bars: ${STATE.titleWhen}`, 1.1);
+    return;
+  }
+  CONFIG.SHOW_FRAME_TAB_BARS = !CONFIG.SHOW_FRAME_TAB_BARS;
+  saveUserPrefs();
+  renderFrameTabBars();
+  notifyToast(`Per-frame tab bars: ${CONFIG.SHOW_FRAME_TAB_BARS ? 'ON' : 'OFF'}`, 1.1);
+}
 
 let MOD = CONFIG.MOD;
 let ALTMOD = CONFIG.ALTMOD;
@@ -556,10 +585,7 @@ function registerSharedKeybindings(): void {
     'b',
     MOD,
     () => {
-      CONFIG.SHOW_FRAME_TAB_BARS = !CONFIG.SHOW_FRAME_TAB_BARS;
-      saveUserPrefs();
-      renderFrameTabBars();
-      notifyToast(`Per-frame tab bars: ${CONFIG.SHOW_FRAME_TAB_BARS ? 'ON' : 'OFF'}`, 1.1);
+      toggleTabBarsOrHlwmTitles();
     },
     'tab_bars'
   );
@@ -1851,7 +1877,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
         saveUserPrefs();
         syncMacDesktopBgDaemon(STATE.desktopBg);
         const scr = currentScreen();
-        if (STATE.fakeNotionWM && scr) {
+        if (scr) {
           applyLayout(scr, { forceResize: true, raiseAll: false, raiseActive: true, focusActive: false });
         } else {
           renderPersistentHUD(scr);
@@ -1959,14 +1985,62 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     },
   },
   {
+    name: 'title_when',
+    options: '<always|multiple_tabs|one_tab|never|toggle>',
+    defaultKeys: 'none',
+    desc: 'When to show herbstluftwm window title/tab bars on desktop_bg (default: always)',
+    resolve: (arg) => {
+      const raw = (arg || '').trim().toLowerCase();
+      const map: Record<string, TitleWhen> = {
+        always: 'always',
+        on: 'always',
+        multiple_tabs: 'multiple_tabs',
+        multiple: 'multiple_tabs',
+        multi: 'multiple_tabs',
+        one_tab: 'one_tab',
+        one: 'one_tab',
+        max: 'one_tab',
+        never: 'never',
+        off: 'never',
+        none: 'never',
+      };
+      if (raw !== '' && raw !== 'toggle' && raw !== 'cycle' && !map[raw]) {
+        return null;
+      }
+      return () => {
+        if (raw === 'toggle' || raw === 'cycle') {
+          if (STATE.titleWhen !== 'never') {
+            lastNonNeverTitleWhen = STATE.titleWhen;
+            STATE.titleWhen = 'never';
+          } else {
+            STATE.titleWhen = lastNonNeverTitleWhen || 'always';
+          }
+        } else if (map[raw]) {
+          STATE.titleWhen = map[raw];
+          if (STATE.titleWhen !== 'never') {
+            lastNonNeverTitleWhen = STATE.titleWhen;
+          }
+        }
+        saveUserPrefs();
+        const scr = currentScreen();
+        if (scr) {
+          applyLayout(scr, { forceResize: true, raiseAll: false, raiseActive: true, focusActive: false });
+          renderPersistentHUD(scr);
+          renderFrameTabBars(scr);
+        } else {
+          renderPersistentHUD();
+          renderFrameTabBars();
+        }
+        notifyToast(`Title bars: ${STATE.titleWhen}`, 1.1);
+      };
+    },
+  },
+  {
     name: 'tab_bars',
     defaultKeys: 'META+B',
-    desc: 'Toggle per-frame / per-window top Tab Bar overlays',
+    desc: 'Toggle per-frame / per-window top Tab Bar overlays (or herbstluftwm title bars on desktop_bg)',
     resolve: () => () => {
-      CONFIG.SHOW_FRAME_TAB_BARS = !CONFIG.SHOW_FRAME_TAB_BARS;
-      saveUserPrefs();
-      renderFrameTabBars();
-      notifyToast(`Per-frame tab bars: ${CONFIG.SHOW_FRAME_TAB_BARS ? 'ON' : 'OFF'}`, 1.1);
+      toggleTabBarsOrHlwmTitles();
     },
   },
   {

@@ -3491,8 +3491,15 @@ const ACTION_OPTION_HELP: Record<string, Record<string, string>> = {
   },
   header_pad: {
     top: 'Set or +/- adjust fnwm tab header top padding in px (0..200, e.g. header_pad top 18)',
-    bottom: 'Set or +/- adjust fnwm tab header bottom padding in px (0..200, e.g. header_pad bottom 4)',
-    clear: 'Reset fnwm tab header top/bottom padding to 0',
+    bottom: 'Set or +/- adjust tab header bottom padding in px (0..200, e.g. header_pad bottom 4)',
+    clear: 'Reset tab header top/bottom padding to 0',
+  },
+  title_when: {
+    always: 'Show title bar above every tiled window and tabbed bar on max frames (default)',
+    multiple_tabs: 'Show tabbed title bar only on max frames with 2 or more windows',
+    one_tab: 'Show title/tab bar on max frames with 1 or more windows',
+    never: 'Hide herbstluftwm title bars on desktop_bg',
+    toggle: 'Toggle herbstluftwm title bars between never and active setting',
   },
   desktop_bg: {
     on: 'Show solid desktop backdrop behind tiled windows',
@@ -3555,6 +3562,8 @@ function getActionCurrentValue(name: string): string | null {
     }
     case 'header_type':
       return STATE.headerType;
+    case 'title_when':
+      return STATE.titleWhen;
     case 'header_pad': {
       const ss = getScreenState(currentScreen());
       const ht = ss?.physicalPad?.headerTop || 0;

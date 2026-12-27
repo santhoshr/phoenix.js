@@ -12,6 +12,7 @@ import type {
   HeaderType,
   KeyOverrideEntry,
   MonitorPadding,
+  TitleWhen,
   UrgentReason,
   WindowKeybind,
   WindowRule,
@@ -31,6 +32,7 @@ interface StoredUserPrefs {
   desktopBg?: boolean;
   headerType?: HeaderType;
   headerTypeExplicit?: boolean;
+  titleWhen?: TitleWhen;
   demandAutoJump?: UrgentReason[];
   physicalPads?: Record<string, MonitorPadding>;
   showFrameTabBars?: boolean;
@@ -237,6 +239,7 @@ export function saveUserPrefs(): void {
     desktopBg: STATE.desktopBg,
     headerType: STATE.headerType,
     headerTypeExplicit: STATE.headerTypeExplicit,
+    titleWhen: STATE.titleWhen,
     demandAutoJump: Array.from(STATE.demandAutoJump),
     physicalPads: { ...STATE.savedPhysicalPads },
     showFrameTabBars: CONFIG.SHOW_FRAME_TAB_BARS,
@@ -303,6 +306,14 @@ export function loadUserPrefs(): void {
       STATE.headerType = 'top_bar_floating_above';
     } else if (!STATE.headerTypeExplicit) {
       STATE.headerType = STATE.desktopBg ? 'top_bar_active' : 'hud_bar';
+    }
+    if (
+      stored.titleWhen === 'always' ||
+      stored.titleWhen === 'multiple_tabs' ||
+      stored.titleWhen === 'one_tab' ||
+      stored.titleWhen === 'never'
+    ) {
+      STATE.titleWhen = stored.titleWhen;
     }
     if (Array.isArray(stored.demandAutoJump)) {
       const nextFlags = new Set<UrgentReason>();
@@ -379,6 +390,7 @@ export function resetUserPrefs(): void {
   STATE.desktopBg = isLinux();
   STATE.headerTypeExplicit = false;
   STATE.headerType = STATE.desktopBg ? 'top_bar_active' : 'hud_bar';
+  STATE.titleWhen = 'always';
   STATE.demandAutoJump = new Set(['activate']);
   STATE.debugTopics = new Set();
   STATE.savedPhysicalPads = {};

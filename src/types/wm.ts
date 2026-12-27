@@ -14,6 +14,7 @@ export type HeaderType =
   | 'top_bar_overwrite_msplit'
   | 'ws_bar'
   | 'hud_bar';
+export type TitleWhen = 'always' | 'multiple_tabs' | 'one_tab' | 'never';
 
 export interface FrameNode {
   id: string;
@@ -335,6 +336,7 @@ export interface ApplyFrameOptions {
   focusActive?: boolean;
   bringToFront?: boolean;
   screen?: Screen;
+  isScratchpad?: boolean;
 }
 
 export interface ApplyLayoutOptions {
@@ -535,6 +537,7 @@ export interface WMState {
   desktopBg: boolean;
   headerType: HeaderType;
   headerTypeExplicit: boolean;
+  titleWhen: TitleWhen;
   savedPhysicalPads: Record<string, MonitorPadding>;
   hudModal: Modal | null;
   hudShown: boolean;

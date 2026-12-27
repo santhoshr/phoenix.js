@@ -86,6 +86,7 @@ export const STATE: WMState = {
   desktopBg: isLinux(),
   headerType: isLinux() ? 'top_bar_active' : 'hud_bar',
   headerTypeExplicit: false,
+  titleWhen: 'always',
   savedPhysicalPads: {},
   hudModal: null,
   hudShown: false,

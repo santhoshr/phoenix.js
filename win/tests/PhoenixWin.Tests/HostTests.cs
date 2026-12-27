@@ -459,6 +459,58 @@ public sealed class HostTests
 
         // Clicking gap outside any frame returns null (HTTRANSPARENT pass-through)
         Assert.Null(DesktopBgForm.ResolveFrameHit(snap, 2000, 1000, 144, new Point(1000, 500)));
+
+        // herbstluftwm mode: per-tile title bars (e.g. vertical layout with 2 stacked clients in F0)
+        // and tabbed_max title bar (F1 with 2 tabs)
+        var hlwmSnap = new LiveHudSnapshot
+        {
+            Screen = @"\\.\DISPLAY1",
+            Mode = "hlwm",
+            TabBarHeight = 20,
+            Frames =
+            [
+                new LiveHudFrame
+                {
+                    Id = "F0", X = 0.0, Y = 0.0, W = 0.45, H = 1.0,
+                    Active = true, Layout = "vertical", Count = 2, ActiveTab = 0,
+                    Tabs = ["top-term", "bot-term"],
+                },
+                new LiveHudFrame
+                {
+                    Id = "F1", X = 0.55, Y = 0.0, W = 0.45, H = 1.0,
+                    Active = false, Layout = "max", Count = 2, ActiveTab = 0,
+                    Tabs = ["docs", "chat"],
+                },
+            ],
+            TitleBars =
+            [
+                new LiveHudTitleBar
+                {
+                    FrameId = "F0", X = 0.0, Y = 0.0, W = 0.45, H = 0.03,
+                    TileX = 0.0, TileY = 0.0, TileW = 0.45, TileH = 0.49,
+                    Active = true, ActiveTab = 0, TabIndices = [0], Tabs = ["top-term"],
+                },
+                new LiveHudTitleBar
+                {
+                    FrameId = "F0", X = 0.0, Y = 0.51, W = 0.45, H = 0.03,
+                    TileX = 0.0, TileY = 0.51, TileW = 0.45, TileH = 0.49,
+                    Active = false, ActiveTab = 0, TabIndices = [1], Tabs = ["bot-term"],
+                },
+                new LiveHudTitleBar
+                {
+                    FrameId = "F1", X = 0.55, Y = 0.0, W = 0.45, H = 0.03,
+                    TileX = 0.55, TileY = 0.0, TileW = 0.45, TileH = 1.0,
+                    Active = false, ActiveTab = 0, TabIndices = [0, 1], Tabs = ["docs", "chat"],
+                },
+            ],
+        };
+
+        // Clicking top vs bottom client title bar in F0 resolves tabIndex 0 vs 1
+        Assert.Equal(("F0", 0), DesktopBgForm.ResolveFrameHit(hlwmSnap, 2000, 1000, 144, new Point(200, 15)));
+        Assert.Equal(("F0", 1), DesktopBgForm.ResolveFrameHit(hlwmSnap, 2000, 1000, 144, new Point(200, 520)));
+        // Clicking left vs right tab in F1's tabbed_max title bar resolves tabIndex 0 vs 1
+        Assert.Equal(("F1", 0), DesktopBgForm.ResolveFrameHit(hlwmSnap, 2000, 1000, 144, new Point(1250, 15)));
+        Assert.Equal(("F1", 1), DesktopBgForm.ResolveFrameHit(hlwmSnap, 2000, 1000, 144, new Point(1800, 15)));
     }
 
     [Fact]

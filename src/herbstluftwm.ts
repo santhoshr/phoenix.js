@@ -46,7 +46,7 @@ import {
   getWindowShortName,
   registerWindow,
 } from './windows';
-import type { CardinalDirection, FrameLayoutAlgorithm, FrameNode, LayoutNode, SplitNode } from './types/wm';
+import type { CardinalDirection, FrameLayoutAlgorithm, FrameNode, LayoutNode, SplitNode, TitleWhen } from './types/wm';
 
 const HLWM_LAYOUT_CYCLE: FrameLayoutAlgorithm[] = ['vertical', 'horizontal', 'max', 'grid'];
 
@@ -2396,13 +2396,14 @@ export function hlwmCloseOrKill(): void {
 /**
  * Focus / Zen Mode toggle: hides HUD, tab bars, and sets gap=0; restores prior values on 2nd press.
  */
-let savedZenState: { hudVisible: boolean; showFrameTabBars: boolean; gap: number } | null = null;
+let savedZenState: { hudVisible: boolean; showFrameTabBars: boolean; titleWhen: TitleWhen; gap: number } | null = null;
 
 export function hlwmToggleZenMode(): void {
   const scr = currentScreen();
   if (savedZenState) {
     STATE.hudVisible = savedZenState.hudVisible;
     CONFIG.SHOW_FRAME_TAB_BARS = savedZenState.showFrameTabBars;
+    STATE.titleWhen = savedZenState.titleWhen;
     CONFIG.GAP = savedZenState.gap;
     savedZenState = null;
     if (scr) {
@@ -2415,10 +2416,12 @@ export function hlwmToggleZenMode(): void {
     savedZenState = {
       hudVisible: STATE.hudVisible,
       showFrameTabBars: CONFIG.SHOW_FRAME_TAB_BARS,
+      titleWhen: STATE.titleWhen,
       gap: CONFIG.GAP,
     };
     STATE.hudVisible = false;
     CONFIG.SHOW_FRAME_TAB_BARS = false;
+    STATE.titleWhen = 'never';
     CONFIG.GAP = 0;
     if (scr) {
       applyLayout(scr, { forceResize: true, raiseAll: false, raiseActive: true, focusActive: false });

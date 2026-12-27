@@ -207,3 +207,99 @@ fn modal_argb8888_render_expiry_and_shm() {
     assert_eq!(expired, vec![id]);
     assert!(ms.get(id).is_none());
 }
+
+#[test]
+fn hlwm_title_bars_render_and_hit_test() {
+    use phoenix_river::ui::desktop_bg::{HudHitSurface, HudHitTarget, LiveHudSnapshot, TopBarRenderer};
+
+    let json = r#"{
+        "screen": "DP-1",
+        "mode": "hlwm",
+        "tabBarHeight": 20,
+        "titleWhen": "always",
+        "gap": 8,
+        "frames": [
+            {
+                "id": "F0", "x": 0.0, "y": 0.0, "w": 0.5, "h": 1.0,
+                "active": true, "count": 2, "activeTab": 0, "tabs": ["top-term", "bot-term"]
+            },
+            {
+                "id": "F1", "x": 0.5, "y": 0.0, "w": 0.5, "h": 1.0,
+                "active": false, "count": 2, "activeTab": 0, "tabs": ["docs", "chat"]
+            }
+        ],
+        "titleBars": [
+            {
+                "frameId": "F0", "x": 0.0, "y": 0.0, "w": 0.5, "h": 0.05,
+                "tileX": 0.0, "tileY": 0.0, "tileW": 0.5, "tileH": 0.49,
+                "active": true, "activeTab": 0, "tabIndices": [0], "tabs": ["top-term"]
+            },
+            {
+                "frameId": "F0", "x": 0.0, "y": 0.51, "w": 0.5, "h": 0.05,
+                "tileX": 0.0, "tileY": 0.51, "tileW": 0.5, "tileH": 0.49,
+                "active": false, "activeTab": 0, "tabIndices": [1], "tabs": ["bot-term"]
+            },
+            {
+                "frameId": "F1", "x": 0.5, "y": 0.0, "w": 0.5, "h": 0.05,
+                "tileX": 0.5, "tileY": 0.0, "tileW": 0.5, "tileH": 1.0,
+                "active": false, "activeTab": 0, "tabIndices": [0, 1], "tabs": ["docs", "chat"]
+            }
+        ]
+    }"#;
+
+    let snap: LiveHudSnapshot = serde_json::from_str(json).expect("deserialize LiveHudSnapshot");
+    assert!(!snap.is_notion());
+    assert_eq!(snap.title_bars.len(), 3);
+    assert!(snap.frames_render_key().contains("tb:F0:"));
+
+    let mut renderer = TopBarRenderer::new();
+    let (w, h, bytes) = renderer
+        .render_bg_frames_argb8888(800, 400, 1.0, Some(&snap))
+        .expect("render hlwm bg with title bars");
+    assert_eq!((w, h), (800, 400));
+    assert_eq!(bytes.len(), (800 * 400 * 4) as usize);
+
+    // Hit-test top vs bottom stacked tile title bars in F0
+    let hit_top = renderer.hit_test(HudHitSurface::Bg, 100.0, 10.0).expect("hit F0 top");
+    assert_eq!(
+        hit_top.target,
+        HudHitTarget::Tab {
+            layer: "tile",
+            frame_id: Some("F0".to_string()),
+            window_hash: None,
+            tab_index: 0,
+        }
+    );
+    let hit_bot = renderer.hit_test(HudHitSurface::Bg, 100.0, 210.0).expect("hit F0 bot");
+    assert_eq!(
+        hit_bot.target,
+        HudHitTarget::Tab {
+            layer: "tile",
+            frame_id: Some("F0".to_string()),
+            window_hash: None,
+            tab_index: 1,
+        }
+    );
+
+    // Hit-test left vs right tab in F1 tabbed_max bar
+    let hit_tab0 = renderer.hit_test(HudHitSurface::Bg, 500.0, 10.0).expect("hit F1 tab 0");
+    assert_eq!(
+        hit_tab0.target,
+        HudHitTarget::Tab {
+            layer: "tile",
+            frame_id: Some("F1".to_string()),
+            window_hash: None,
+            tab_index: 0,
+        }
+    );
+    let hit_tab1 = renderer.hit_test(HudHitSurface::Bg, 700.0, 10.0).expect("hit F1 tab 1");
+    assert_eq!(
+        hit_tab1.target,
+        HudHitTarget::Tab {
+            layer: "tile",
+            frame_id: Some("F1".to_string()),
+            window_hash: None,
+            tab_index: 1,
+        }
+    );
+}

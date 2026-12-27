@@ -81,15 +81,42 @@ public sealed class LiveHudFloatingBar
     [JsonPropertyName("windowHash")] public long? WindowHash { get; set; }
 }
 
+public sealed class LiveHudTitleBar
+{
+    [JsonPropertyName("frameId")] public string FrameId { get; set; } = string.Empty;
+    [JsonPropertyName("x")] public double X { get; set; }
+    [JsonPropertyName("y")] public double Y { get; set; }
+    [JsonPropertyName("w")] public double W { get; set; }
+    [JsonPropertyName("h")] public double H { get; set; }
+    [JsonPropertyName("tileX")] public double? TileX { get; set; }
+    [JsonPropertyName("tileY")] public double? TileY { get; set; }
+    [JsonPropertyName("tileW")] public double? TileW { get; set; }
+    [JsonPropertyName("tileH")] public double? TileH { get; set; }
+    [JsonPropertyName("active")] public bool Active { get; set; }
+    [JsonPropertyName("activeTab")] public int ActiveTab { get; set; }
+    [JsonPropertyName("tabIndices")] public List<int>? TabIndices { get; set; }
+    [JsonPropertyName("tabs")] public List<string>? Tabs { get; set; }
+    [JsonPropertyName("taggedTabs")] public List<bool>? TaggedTabs { get; set; }
+    [JsonPropertyName("urgentTabs")] public List<bool>? UrgentTabs { get; set; }
+    [JsonPropertyName("pseudoTabs")] public List<bool>? PseudoTabs { get; set; }
+
+    [JsonIgnore] public double ResolvedTileX => TileX ?? X;
+    [JsonIgnore] public double ResolvedTileY => TileY ?? Y;
+    [JsonIgnore] public double ResolvedTileW => TileW ?? W;
+    [JsonIgnore] public double ResolvedTileH => TileH ?? H;
+}
+
 public sealed class LiveHudSnapshot
 {
     [JsonPropertyName("screen")] public string Screen { get; set; } = string.Empty;
     [JsonPropertyName("mode")] public string Mode { get; set; } = string.Empty;
     [JsonPropertyName("tabBarHeight")] public double TabBarHeight { get; set; }
+    [JsonPropertyName("titleWhen")] public string TitleWhen { get; set; } = string.Empty;
     [JsonPropertyName("headerType")] public string HeaderType { get; set; } = string.Empty;
     [JsonPropertyName("hideTilingHeaders")] public bool HideTilingHeaders { get; set; }
     [JsonPropertyName("headerTabs")] public LiveHudHeaderTabs? HeaderTabs { get; set; }
     [JsonPropertyName("floatingBars")] public List<LiveHudFloatingBar> FloatingBars { get; set; } = [];
+    [JsonPropertyName("titleBars")] public List<LiveHudTitleBar> TitleBars { get; set; } = [];
     [JsonPropertyName("floatCount")] public int FloatCount { get; set; }
     [JsonPropertyName("spCount")] public int SpCount { get; set; }
     [JsonPropertyName("spVisible")] public bool SpVisible { get; set; }
@@ -177,6 +204,38 @@ public sealed class LiveHudSnapshot
                         sb.Append(u ? '1' : '0');
                     }
                 }
+                sb.Append(';');
+            }
+        }
+        if (!notion && TitleBars.Count > 0)
+        {
+            foreach (var tb in TitleBars)
+            {
+                sb.Append(CultureInfo.InvariantCulture,
+                    $"tb:{tb.FrameId}:{tb.X:F4},{tb.Y:F4},{tb.W:F4},{tb.H:F4},{(tb.Active ? 1 : 0)},{tb.ActiveTab},[");
+                if (tb.TabIndices is not null)
+                {
+                    for (int i = 0; i < tb.TabIndices.Count; i++)
+                    {
+                        if (i > 0) sb.Append(',');
+                        sb.Append(tb.TabIndices[i].ToString(CultureInfo.InvariantCulture));
+                    }
+                }
+                sb.Append("],");
+                if (tb.Tabs is not null)
+                {
+                    for (int i = 0; i < tb.Tabs.Count; i++)
+                    {
+                        if (i > 0) sb.Append('\u001f');
+                        sb.Append(tb.Tabs[i]);
+                    }
+                }
+                sb.Append(',');
+                if (tb.TaggedTabs is not null) foreach (bool t in tb.TaggedTabs) sb.Append(t ? '1' : '0');
+                sb.Append(',');
+                if (tb.UrgentTabs is not null) foreach (bool u in tb.UrgentTabs) sb.Append(u ? '1' : '0');
+                sb.Append(',');
+                if (tb.PseudoTabs is not null) foreach (bool p in tb.PseudoTabs) sb.Append(p ? '1' : '0');
                 sb.Append(';');
             }
         }
