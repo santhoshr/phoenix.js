@@ -11,6 +11,7 @@ import {
   shouldShowHlwmTitleBar,
 } from './layout';
 import { isNonMac, runShell } from './platform';
+import { resolveActiveThemePalette } from './themes';
 import {
   STATE,
   baseHeaderType,
@@ -1036,9 +1037,13 @@ function publishLiveHudSnapshot(scr: Screen, ss: ReturnType<typeof getScreenStat
     const vmCount = ss.virtualMonitors.length;
     const vmActive = Boolean(focusedVm && !spFocused);
 
+    const activeTheme = resolveActiveThemePalette(isNotion, STATE.hlwmTheme, STATE.fnwmTheme);
     const payload = {
       screen: scr.identifier(),
       mode: isNotion ? 'notion' : 'hlwm',
+      bgWallpaper: Boolean(STATE.bgWallpaper),
+      themeName: activeTheme.name,
+      theme: activeTheme,
       tabBarHeight: isNotion ? NOTION_TAB_STRIP_HEIGHT : HLWM_TITLE_BAR_HEIGHT,
       titleWhen: STATE.titleWhen,
       headerType: STATE.headerType,

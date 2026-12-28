@@ -28,9 +28,9 @@ public sealed class DesktopBgForm : Form
     private const uint SwpNoActivate = 0x0010;
     private static readonly nint HwndBottom = 1;
 
-    // Pre-blended opaque rim colors over DesktopGreen (#5A8E3A) so PaintHerbstluftwm
-    // can paint with CompositingMode.SourceCopy without software per-pixel alpha blending.
-    private static readonly Color DesktopGreen = Color.FromArgb(0xFF, 0x5A, 0x8E, 0x3A);
+    private static readonly Color WallpaperKeyColor = Color.FromArgb(0xFF, 0xFF, 0x00, 0xFF);
+
+    private static Color DesktopGreen = Color.FromArgb(0xFF, 0x5A, 0x8E, 0x3A);
     private static readonly SolidBrush ActiveInnerBrush = new(Color.FromArgb(0xFF, 0x41, 0x6F, 0x1B));
     private static readonly SolidBrush ActiveOuterBrush = new(Color.FromArgb(0xFF, 0x2D, 0x38, 0x27));
     private static readonly SolidBrush NormalInnerBrush = new(Color.FromArgb(0xFF, 0x57, 0x69, 0x4D));
@@ -49,8 +49,8 @@ public sealed class DesktopBgForm : Form
     private static readonly SolidBrush HlwmDecUrgentBgBrush = new(Color.FromArgb(0xFF, 0x78, 0x11, 0xA1));
     private static readonly SolidBrush HlwmDecUrgentOuterBrush = new(Color.FromArgb(0xFF, 0x9A, 0x65, 0xB0));
     private static readonly SolidBrush HlwmDecMarkDimBrush = new(Color.FromArgb(0xFF, 0x9C, 0xA6, 0x68));
-    private static readonly Color HlwmDecActTabFg = Color.FromArgb(0xFF, 0xAB, 0xAB, 0xAB);
-    private static readonly Color HlwmDecNormalFg = Color.FromArgb(0xFF, 0x89, 0x89, 0x89);
+    private static Color HlwmDecActTabFg = Color.FromArgb(0xFF, 0xAB, 0xAB, 0xAB);
+    private static Color HlwmDecNormalFg = Color.FromArgb(0xFF, 0x89, 0x89, 0x89);
 
     private const TextFormatFlags HlwmTabTextFlags =
         TextFormatFlags.NoPrefix
@@ -59,8 +59,8 @@ public sealed class DesktopBgForm : Form
         | TextFormatFlags.Left
         | TextFormatFlags.EndEllipsis;
 
-    // NotionWM look_newviolet HiDPI palette (used ONLY when mode == "notion")
-    private static readonly Color NotionDesktopBg = Color.FromArgb(0xFF, 0x1C, 0x1C, 0x22);
+    // NotionWM look_* HiDPI palette (used ONLY when mode == "notion")
+    private static Color NotionDesktopBg = Color.FromArgb(0xFF, 0x1C, 0x1C, 0x22);
     private static readonly SolidBrush NotionBarBgBrush = new(Color.FromArgb(0xFF, 0x1C, 0x1C, 0x22));
     private static readonly SolidBrush NotionFrameBgBrush = new(Color.FromArgb(0xFF, 0x14, 0x14, 0x1A));
     private static readonly SolidBrush NotionActiveHiBrush = new(Color.FromArgb(0xFF, 0x99, 0x99, 0xCC));
@@ -87,9 +87,70 @@ public sealed class DesktopBgForm : Form
 
     private static readonly Color NotionEmptyActiveFg = Color.FromArgb(0xFF, 0xD8, 0xD8, 0xF0);
     private static readonly Color NotionEmptyNormalFg = Color.FromArgb(0xFF, 0x78, 0x78, 0x8C);
-    private static readonly Color NotionTabActInactFg = Color.FromArgb(0xFF, 0xC8, 0xC8, 0xDC);
-    private static readonly Color NotionTabUnfActFg = Color.FromArgb(0xFF, 0xE0, 0xE0, 0xF0);
-    private static readonly Color NotionTabUnfInactFg = Color.FromArgb(0xFF, 0x8A, 0x8A, 0x9E);
+    private static Color NotionActiveFg = Color.White;
+    private static Color NotionTabActInactFg = Color.FromArgb(0xFF, 0xC8, 0xC8, 0xDC);
+    private static Color NotionTabUnfActFg = Color.FromArgb(0xFF, 0xE0, 0xE0, 0xF0);
+    private static Color NotionTabUnfInactFg = Color.FromArgb(0xFF, 0x8A, 0x8A, 0x9E);
+
+    private static string _lastAppliedThemeKey = string.Empty;
+
+    public static void ApplyTheme(LiveHudSnapshot snap)
+    {
+        string key = $"{(snap.IsNotionMode ? "n" : "h")}:{snap.Theme?.Name ?? snap.ThemeName}";
+        if (string.Equals(key, _lastAppliedThemeKey, StringComparison.Ordinal)) return;
+        _lastAppliedThemeKey = key;
+        var t = snap.Theme;
+        if (snap.IsNotionMode)
+        {
+            NotionDesktopBg = LiveHudTheme.ParseHex(t?.DesktopBg, Color.FromArgb(0xFF, 0x1C, 0x1C, 0x22));
+            NotionBarBgBrush.Color = LiveHudTheme.ParseHex(t?.BarBg, Color.FromArgb(0xFF, 0x1C, 0x1C, 0x22));
+            NotionFrameBgBrush.Color = LiveHudTheme.ParseHex(t?.FrameBg, Color.FromArgb(0xFF, 0x14, 0x14, 0x1A));
+            NotionActiveHiBrush.Color = LiveHudTheme.ParseHex(t?.ActiveHi, Color.FromArgb(0xFF, 0x99, 0x99, 0xCC));
+            NotionActiveMidBrush.Color = LiveHudTheme.ParseHex(t?.ActiveMid, Color.FromArgb(0xFF, 0x66, 0x66, 0x99));
+            NotionActiveLoBrush.Color = LiveHudTheme.ParseHex(t?.ActiveLo, Color.FromArgb(0xFF, 0x33, 0x33, 0x66));
+            NotionActiveFg = LiveHudTheme.ParseHex(t?.ActiveFg, Color.White);
+            NotionNormalHiBrush.Color = LiveHudTheme.ParseHex(t?.NormalHi, Color.FromArgb(0xFF, 0x55, 0x55, 0x66));
+            NotionNormalLoBrush.Color = LiveHudTheme.ParseHex(t?.NormalLo, Color.FromArgb(0xFF, 0x1E, 0x1E, 0x26));
+            NotionTabActInactBgBrush.Color = LiveHudTheme.ParseHex(t?.TabActInactBg, Color.FromArgb(0xFF, 0x3F, 0x3F, 0x52));
+            NotionTabActInactHiBrush.Color = LiveHudTheme.ParseHex(t?.TabActInactHi, Color.FromArgb(0xFF, 0x5C, 0x5C, 0x78));
+            NotionTabActInactLoBrush.Color = LiveHudTheme.ParseHex(t?.TabActInactLo, Color.FromArgb(0xFF, 0x26, 0x26, 0x33));
+            NotionTabActInactFg = LiveHudTheme.ParseHex(t?.TabActInactFg, Color.FromArgb(0xFF, 0xC8, 0xC8, 0xDC));
+            NotionTabUnfActBgBrush.Color = LiveHudTheme.ParseHex(t?.TabUnfActBg, Color.FromArgb(0xFF, 0x46, 0x46, 0x5C));
+            NotionTabUnfActHiBrush.Color = LiveHudTheme.ParseHex(t?.TabUnfActHi, Color.FromArgb(0xFF, 0x66, 0x66, 0x80));
+            NotionTabUnfActLoBrush.Color = LiveHudTheme.ParseHex(t?.TabUnfActLo, Color.FromArgb(0xFF, 0x2A, 0x2A, 0x38));
+            NotionTabUnfActFg = LiveHudTheme.ParseHex(t?.TabUnfActFg, Color.FromArgb(0xFF, 0xE0, 0xE0, 0xF0));
+            NotionTabUnfInactBgBrush.Color = LiveHudTheme.ParseHex(t?.TabUnfInactBg, Color.FromArgb(0xFF, 0x28, 0x28, 0x32));
+            NotionTabUnfInactHiBrush.Color = LiveHudTheme.ParseHex(t?.TabUnfInactHi, Color.FromArgb(0xFF, 0x3E, 0x3E, 0x4E));
+            NotionTabUnfInactLoBrush.Color = LiveHudTheme.ParseHex(t?.TabUnfInactLo, Color.FromArgb(0xFF, 0x18, 0x18, 0x20));
+            NotionTabUnfInactFg = LiveHudTheme.ParseHex(t?.TabUnfInactFg, Color.FromArgb(0xFF, 0x8A, 0x8A, 0x9E));
+            NotionTabEmptyActBgBrush.Color = LiveHudTheme.ParseHex(t?.TabEmptyActBg, Color.FromArgb(0xFF, 0x48, 0x48, 0x6C));
+            NotionUrgentTabSelBgBrush.Color = LiveHudTheme.ParseHex(t?.UrgentTabSelBg, Color.FromArgb(0xFF, 0xB0, 0x30, 0x30));
+            NotionUrgentTabUnselBgBrush.Color = LiveHudTheme.ParseHex(t?.UrgentTabUnselBg, Color.FromArgb(0xFF, 0x90, 0x10, 0x10));
+            NotionUrgentTabBorderBrush.Color = LiveHudTheme.ParseHex(t?.UrgentTabBorder, Color.FromArgb(0xFF, 0xC0, 0x40, 0x40));
+        }
+        else
+        {
+            DesktopGreen = LiveHudTheme.ParseHex(t?.DesktopBg, Color.FromArgb(0xFF, 0x5A, 0x8E, 0x3A));
+            ActiveInnerBrush.Color = LiveHudTheme.ParseHex(t?.InnerActive, Color.FromArgb(0xFF, 0x41, 0x6F, 0x1B));
+            ActiveOuterBrush.Color = LiveHudTheme.ParseHex(t?.OuterActive, Color.FromArgb(0xFF, 0x2D, 0x38, 0x27));
+            NormalInnerBrush.Color = LiveHudTheme.ParseHex(t?.InnerNormal, Color.FromArgb(0xFF, 0x57, 0x69, 0x4D));
+            NormalOuterBrush.Color = LiveHudTheme.ParseHex(t?.OuterNormal, Color.FromArgb(0xFF, 0x1F, 0x29, 0x18));
+            UrgentInnerBrush.Color = LiveHudTheme.ParseHex(t?.InnerUrgent, Color.FromArgb(0xFF, 0x74, 0x22, 0x93));
+            UrgentOuterBrush.Color = LiveHudTheme.ParseHex(t?.OuterUrgent, Color.FromArgb(0xFF, 0x96, 0x68, 0xA8));
+            HlwmDecActiveBgBrush.Color = LiveHudTheme.ParseHex(t?.DecActiveBg, Color.FromArgb(0xFF, 0x34, 0x5F, 0x0C));
+            HlwmDecActiveOuterBrush.Color = LiveHudTheme.ParseHex(t?.DecActiveOuter, Color.FromArgb(0xFF, 0x78, 0x91, 0x61));
+            HlwmDecActTabBgBrush.Color = LiveHudTheme.ParseHex(t?.DecActTabBg, Color.FromArgb(0xFF, 0x2B, 0x4F, 0x0A));
+            HlwmDecActTabOuterBrush.Color = LiveHudTheme.ParseHex(t?.DecActTabOuter, Color.FromArgb(0xFF, 0x6C, 0x82, 0x57));
+            HlwmDecNormalBgBrush.Color = LiveHudTheme.ParseHex(t?.DecNormalBg, Color.FromArgb(0xFF, 0x32, 0x32, 0x32));
+            HlwmDecNormalOuterBrush.Color = LiveHudTheme.ParseHex(t?.DecNormalOuter, Color.FromArgb(0xFF, 0x60, 0x60, 0x60));
+            HlwmDecNormTabBgBrush.Color = LiveHudTheme.ParseHex(t?.DecNormTabBg, Color.FromArgb(0xFF, 0x1F, 0x1F, 0x1F));
+            HlwmDecUrgentBgBrush.Color = LiveHudTheme.ParseHex(t?.DecUrgentBg, Color.FromArgb(0xFF, 0x78, 0x11, 0xA1));
+            HlwmDecUrgentOuterBrush.Color = LiveHudTheme.ParseHex(t?.DecUrgentOuter, Color.FromArgb(0xFF, 0x9A, 0x65, 0xB0));
+            HlwmDecMarkDimBrush.Color = LiveHudTheme.ParseHex(t?.DecMarkDim, Color.FromArgb(0xFF, 0x9C, 0xA6, 0x68));
+            HlwmDecActTabFg = LiveHudTheme.ParseHex(t?.DecActTabFg, Color.FromArgb(0xFF, 0xAB, 0xAB, 0xAB));
+            HlwmDecNormalFg = LiveHudTheme.ParseHex(t?.DecNormalFg, Color.FromArgb(0xFF, 0x89, 0x89, 0x89));
+        }
+    }
 
     private const TextFormatFlags NotionTabTextFlags =
         TextFormatFlags.NoPrefix
@@ -472,6 +533,11 @@ public sealed class DesktopBgForm : Form
         _targetBounds = monitorWorkArea;
         _bufferDirty = true;
 
+        var wantKey = snapshot.BgWallpaper ? WallpaperKeyColor : Color.Empty;
+        var wantBg = snapshot.BgWallpaper ? WallpaperKeyColor : (snapshot.IsNotionMode ? NotionDesktopBg : DesktopGreen);
+        if (TransparencyKey != wantKey) TransparencyKey = wantKey;
+        if (BackColor != wantBg) BackColor = wantBg;
+
         if (!IsHandleCreated)
         {
             Bounds = monitorWorkArea;
@@ -557,7 +623,7 @@ public sealed class DesktopBgForm : Form
 
     private void PaintHerbstluftwm(Graphics g, int w, int h, int dpi, LiveHudSnapshot? snap)
     {
-        g.Clear(DesktopGreen);
+        g.Clear(snap is not null && snap.BgWallpaper ? WallpaperKeyColor : DesktopGreen);
 
         if (snap is null || snap.Frames.Count == 0) return;
 
@@ -786,7 +852,7 @@ public sealed class DesktopBgForm : Form
 
     private void PaintNotionLookNewviolet(Graphics g, int width, int height, int dpi, LiveHudSnapshot snap)
     {
-        g.Clear(NotionDesktopBg);
+        g.Clear(snap.BgWallpaper ? WallpaperKeyColor : NotionDesktopBg);
         if (snap.Frames.Count == 0) return;
 
         float scale = Math.Max(1.0f, dpi / 96.0f);
@@ -814,8 +880,11 @@ public sealed class DesktopBgForm : Form
                 int h = y1 - y0;
                 if (w < 4 || h < 4) continue;
 
-                // Client well background (visible when frame is empty)
-                g.FillRectangle(NotionFrameBgBrush, x0, y0, w, h);
+                // Client well background (skip when wallpaper transparency is enabled)
+                if (!snap.BgWallpaper)
+                {
+                    g.FillRectangle(NotionFrameBgBrush, x0, y0, w, h);
+                }
 
                 // Outer beveled border around frame
                 DrawBeveledBox(
@@ -867,7 +936,7 @@ public sealed class DesktopBgForm : Form
                             bgBrush = NotionActiveMidBrush;
                             hiBrush = NotionActiveHiBrush;
                             loBrush = NotionActiveLoBrush;
-                            fg = Color.White;
+                            fg = NotionActiveFg;
                             font = _tabBoldFont!;
                         }
                         else if (f.Active)
@@ -953,7 +1022,7 @@ public sealed class DesktopBgForm : Form
                             bgBrush = NotionActiveMidBrush;
                             hiBrush = NotionActiveHiBrush;
                             loBrush = NotionActiveLoBrush;
-                            fg = Color.White;
+                            fg = NotionActiveFg;
                             font = _tabBoldFont!;
                         }
                         else if (f.Active)

@@ -106,10 +106,90 @@ public sealed class LiveHudTitleBar
     [JsonIgnore] public double ResolvedTileH => TileH ?? H;
 }
 
+public sealed class LiveHudTheme
+{
+    [JsonPropertyName("name")] public string? Name { get; set; }
+    [JsonPropertyName("desktopBg")] public string? DesktopBg { get; set; }
+    [JsonPropertyName("barBg")] public string? BarBg { get; set; }
+    [JsonPropertyName("tagActiveBg")] public string? TagActiveBg { get; set; }
+    [JsonPropertyName("tagActiveFg")] public string? TagActiveFg { get; set; }
+    [JsonPropertyName("tagUrgentBg")] public string? TagUrgentBg { get; set; }
+    [JsonPropertyName("tagVisibleBg")] public string? TagVisibleBg { get; set; }
+    [JsonPropertyName("tagVisibleFg")] public string? TagVisibleFg { get; set; }
+    [JsonPropertyName("tagOccupiedFg")] public string? TagOccupiedFg { get; set; }
+    [JsonPropertyName("tagEmptyFg")] public string? TagEmptyFg { get; set; }
+    [JsonPropertyName("sepFg")] public string? SepFg { get; set; }
+    [JsonPropertyName("titleFg")] public string? TitleFg { get; set; }
+    [JsonPropertyName("dateMidFg")] public string? DateMidFg { get; set; }
+    [JsonPropertyName("outerActive")] public string? OuterActive { get; set; }
+    [JsonPropertyName("innerActive")] public string? InnerActive { get; set; }
+    [JsonPropertyName("outerNormal")] public string? OuterNormal { get; set; }
+    [JsonPropertyName("innerNormal")] public string? InnerNormal { get; set; }
+    [JsonPropertyName("outerUrgent")] public string? OuterUrgent { get; set; }
+    [JsonPropertyName("innerUrgent")] public string? InnerUrgent { get; set; }
+    [JsonPropertyName("decActiveBg")] public string? DecActiveBg { get; set; }
+    [JsonPropertyName("decActiveOuter")] public string? DecActiveOuter { get; set; }
+    [JsonPropertyName("decActiveFg")] public string? DecActiveFg { get; set; }
+    [JsonPropertyName("decActTabBg")] public string? DecActTabBg { get; set; }
+    [JsonPropertyName("decActTabOuter")] public string? DecActTabOuter { get; set; }
+    [JsonPropertyName("decActTabFg")] public string? DecActTabFg { get; set; }
+    [JsonPropertyName("decNormalBg")] public string? DecNormalBg { get; set; }
+    [JsonPropertyName("decNormalOuter")] public string? DecNormalOuter { get; set; }
+    [JsonPropertyName("decNormalFg")] public string? DecNormalFg { get; set; }
+    [JsonPropertyName("decNormTabBg")] public string? DecNormTabBg { get; set; }
+    [JsonPropertyName("decUrgentBg")] public string? DecUrgentBg { get; set; }
+    [JsonPropertyName("decUrgentOuter")] public string? DecUrgentOuter { get; set; }
+    [JsonPropertyName("decMarkDim")] public string? DecMarkDim { get; set; }
+    [JsonPropertyName("frameBg")] public string? FrameBg { get; set; }
+    [JsonPropertyName("activeHi")] public string? ActiveHi { get; set; }
+    [JsonPropertyName("activeMid")] public string? ActiveMid { get; set; }
+    [JsonPropertyName("activeLo")] public string? ActiveLo { get; set; }
+    [JsonPropertyName("activeFg")] public string? ActiveFg { get; set; }
+    [JsonPropertyName("normalHi")] public string? NormalHi { get; set; }
+    [JsonPropertyName("normalMid")] public string? NormalMid { get; set; }
+    [JsonPropertyName("normalLo")] public string? NormalLo { get; set; }
+    [JsonPropertyName("tabActInactBg")] public string? TabActInactBg { get; set; }
+    [JsonPropertyName("tabActInactHi")] public string? TabActInactHi { get; set; }
+    [JsonPropertyName("tabActInactLo")] public string? TabActInactLo { get; set; }
+    [JsonPropertyName("tabActInactFg")] public string? TabActInactFg { get; set; }
+    [JsonPropertyName("tabUnfActBg")] public string? TabUnfActBg { get; set; }
+    [JsonPropertyName("tabUnfActHi")] public string? TabUnfActHi { get; set; }
+    [JsonPropertyName("tabUnfActLo")] public string? TabUnfActLo { get; set; }
+    [JsonPropertyName("tabUnfActFg")] public string? TabUnfActFg { get; set; }
+    [JsonPropertyName("tabUnfInactBg")] public string? TabUnfInactBg { get; set; }
+    [JsonPropertyName("tabUnfInactHi")] public string? TabUnfInactHi { get; set; }
+    [JsonPropertyName("tabUnfInactLo")] public string? TabUnfInactLo { get; set; }
+    [JsonPropertyName("tabUnfInactFg")] public string? TabUnfInactFg { get; set; }
+    [JsonPropertyName("tabEmptyActBg")] public string? TabEmptyActBg { get; set; }
+    [JsonPropertyName("urgentTabSelBg")] public string? UrgentTabSelBg { get; set; }
+    [JsonPropertyName("urgentTabUnselBg")] public string? UrgentTabUnselBg { get; set; }
+    [JsonPropertyName("urgentTabBorder")] public string? UrgentTabBorder { get; set; }
+
+    public static Color ParseHex(string? raw, Color fallback, bool opaque = true)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return fallback;
+        var s = raw.Trim();
+        if (s.StartsWith('#')) s = s[1..];
+        if ((s.Length != 6 && s.Length != 8) || !ulong.TryParse(s, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ulong v))
+        {
+            return fallback;
+        }
+        if (s.Length == 6)
+        {
+            return Color.FromArgb(0xFF, (int)((v >> 16) & 0xFF), (int)((v >> 8) & 0xFF), (int)(v & 0xFF));
+        }
+        int a = opaque ? 0xFF : (int)(v & 0xFF);
+        return Color.FromArgb(a, (int)((v >> 24) & 0xFF), (int)((v >> 16) & 0xFF), (int)((v >> 8) & 0xFF));
+    }
+}
+
 public sealed class LiveHudSnapshot
 {
     [JsonPropertyName("screen")] public string Screen { get; set; } = string.Empty;
     [JsonPropertyName("mode")] public string Mode { get; set; } = string.Empty;
+    [JsonPropertyName("bgWallpaper")] public bool BgWallpaper { get; set; }
+    [JsonPropertyName("themeName")] public string ThemeName { get; set; } = string.Empty;
+    [JsonPropertyName("theme")] public LiveHudTheme? Theme { get; set; }
     [JsonPropertyName("tabBarHeight")] public double TabBarHeight { get; set; }
     [JsonPropertyName("titleWhen")] public string TitleWhen { get; set; } = string.Empty;
     [JsonPropertyName("headerType")] public string HeaderType { get; set; } = string.Empty;
@@ -152,6 +232,8 @@ public sealed class LiveHudSnapshot
     public string EffectiveTitle =>
         !string.IsNullOrEmpty(ActiveTitle) ? ActiveTitle : ActiveTitleSnake;
 
+    public string ThemeRenderKey => $"{ThemeName}:{(BgWallpaper ? 1 : 0)}";
+
     /// <summary>
     /// Key capturing ONLY frame layout + gap + active frame + counts (plus tabs in Notion mode).
     /// Drives full-screen DesktopBgForm invalidation.
@@ -167,11 +249,11 @@ public sealed class LiveHudSnapshot
         var sb = new StringBuilder(160);
         if (notion)
         {
-            sb.Append(CultureInfo.InvariantCulture, $"m:notion|tbh:{EffectiveTabBarHeight:F0}|ht:{hideHdr}|ms:{ms}|bt:{BaseHeaderType}|hp:{hpTop}:{hpBot}|fa:{fa}|g:{Gap:F1}|");
+            sb.Append(CultureInfo.InvariantCulture, $"m:notion|th:{ThemeRenderKey}|tbh:{EffectiveTabBarHeight:F0}|ht:{hideHdr}|ms:{ms}|bt:{BaseHeaderType}|hp:{hpTop}:{hpBot}|fa:{fa}|g:{Gap:F1}|");
         }
         else
         {
-            sb.Append(CultureInfo.InvariantCulture, $"ht:{hideHdr}|g:{Gap:F1}|");
+            sb.Append(CultureInfo.InvariantCulture, $"th:{ThemeRenderKey}|ht:{hideHdr}|g:{Gap:F1}|");
         }
         foreach (var f in Frames)
         {
@@ -281,7 +363,7 @@ public sealed class LiveHudSnapshot
         int bt = Pad is not null && Pad.BarTop > 0 ? (int)Math.Round(Pad.BarTop) : 0;
         int bb = Pad is not null && Pad.BarBottom > 0 ? (int)Math.Round(Pad.BarBottom) : 0;
         sb.Append(CultureInfo.InvariantCulture,
-            $"htype:{hType}|bt:{bt}|bb:{bb}|m:{minuteBucket}|t:{EffectiveTitle}|f:{(Floating ? 1 : 0)}|p:{(Paused ? 1 : 0)}|hud:{(HudVisible ? 1 : 0)}|");
+            $"th:{ThemeRenderKey}|htype:{hType}|bt:{bt}|bb:{bb}|m:{minuteBucket}|t:{EffectiveTitle}|f:{(Floating ? 1 : 0)}|p:{(Paused ? 1 : 0)}|hud:{(HudVisible ? 1 : 0)}|");
         if (!IsNotionMode)
         {
             AppendHeaderTabsKey(sb);
@@ -376,7 +458,7 @@ public sealed class LiveHudSnapshot
             var fsb = new StringBuilder(256);
             AppendPositionedFramesKey(fsb);
             if (fsb.Length == 0) return string.Empty;
-            return $"ht:{htPad}|hb:{hbPad}|{fsb}";
+            return $"th:{ThemeRenderKey}|ht:{htPad}|hb:{hbPad}|{fsb}";
         }
         var sb = new StringBuilder(256);
         AppendHeaderTabsKey(sb);
@@ -389,7 +471,7 @@ public sealed class LiveHudSnapshot
             AppendPositionedFramesKey(sb);
         }
         if (sb.Length == 0) return string.Empty;
-        return $"ht:{htPad}|hb:{hbPad}|{sb}";
+        return $"th:{ThemeRenderKey}|ht:{htPad}|hb:{hbPad}|{sb}";
     }
 
     /// <summary>
@@ -406,7 +488,7 @@ public sealed class LiveHudSnapshot
         if (sb.Length == 0) return string.Empty;
         int htPad = Pad is not null && Pad.HeaderTop > 0 ? (int)Math.Round(Pad.HeaderTop) : 0;
         int hbPad = Pad is not null && Pad.HeaderBottom > 0 ? (int)Math.Round(Pad.HeaderBottom) : 0;
-        return $"ht:{htPad}|hb:{hbPad}|{sb}";
+        return $"th:{ThemeRenderKey}|ht:{htPad}|hb:{hbPad}|{sb}";
     }
 }
 
@@ -500,6 +582,9 @@ public sealed class DesktopBgService : IDisposable
         }
 
         if (snap is null) return;
+
+        DesktopBgForm.ApplyTheme(snap);
+        TopBarForm.ApplyTheme(snap);
 
         var allDisplays = _displays.All();
         if (allDisplays.Count == 0) return;

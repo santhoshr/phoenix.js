@@ -108,6 +108,7 @@ final class ScreenSurfacePair {
     }
 
     func apply(snapshot: LiveHudSnapshot?, screen: NSScreen, minuteBucket: UInt64) {
+        NSColor.applyTheme(from: snapshot)
         bgWindow.apply(snapshot: snapshot, screen: screen)
         let isFs = snapshot != nil && TopBarWindow.isScreenCoveredByFullscreenApp(screen)
         barWindow?.apply(snapshot: snapshot, screen: screen, minuteBucket: minuteBucket, hiddenByFullscreen: isFs)

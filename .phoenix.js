@@ -546,6 +546,9 @@ tell application "System Events" to tell appearance preferences to get dark mode
     masterKeys: [],
     hudVisible: true,
     desktopBg: isLinux(),
+    bgWallpaper: false,
+    hlwmTheme: "default",
+    fnwmTheme: "newviolet",
     headerType: isLinux() ? "top_bar_active" : "hud_bar",
     headerTypeExplicit: false,
     titleWhen: "always",
@@ -1065,6 +1068,783 @@ tell application "System Events" to tell appearance preferences to get dark mode
     };
   }
 
+  // src/themes.ts
+  var HLWM_THEMES = {
+    default: {
+      name: "default",
+      origin: "official",
+      desc: "Official herbstluftwm autostart green (#5A8E3A / #345F0C)",
+      palette: {
+        name: "default",
+        desktopBg: "#5a8e3aff",
+        barBg: "#101010ff",
+        tagActiveBg: "#345f0cff",
+        tagActiveFg: "#ffffffff",
+        tagUrgentBg: "#d6156cff",
+        tagVisibleBg: "#9ca668ff",
+        tagVisibleFg: "#141414ff",
+        tagOccupiedFg: "#ffffffff",
+        tagEmptyFg: "#abababff",
+        sepFg: "#345f0cff",
+        titleFg: "#efefefff",
+        dateMidFg: "#909090ff",
+        outerActive: "#222222cc",
+        innerActive: "#345f0caa",
+        outerNormal: "#101010cc",
+        innerNormal: "#565656aa",
+        outerUrgent: "#9a65b0ee",
+        innerUrgent: "#7811a1dd",
+        decActiveBg: "#345f0cff",
+        decActiveOuter: "#789161ff",
+        decActiveFg: "#ffffffff",
+        decActTabBg: "#2b4f0aff",
+        decActTabOuter: "#6c8257ff",
+        decActTabFg: "#abababff",
+        decNormalBg: "#323232ff",
+        decNormalOuter: "#606060ff",
+        decNormalFg: "#898989ff",
+        decNormTabBg: "#1f1f1fff",
+        decUrgentBg: "#7811a1ff",
+        decUrgentOuter: "#9a65b0ff",
+        decMarkDim: "#9ca668ff"
+      }
+    },
+    nord: {
+      name: "nord",
+      origin: "synthesized",
+      desc: "Synthesized Nord polar night & frost blue (#2E3440 / #5E81AC)",
+      palette: {
+        name: "nord",
+        desktopBg: "#2e3440ff",
+        barBg: "#242933ff",
+        tagActiveBg: "#5e81acff",
+        tagActiveFg: "#eceff4ff",
+        tagUrgentBg: "#bf616aff",
+        tagVisibleBg: "#81a1c1ff",
+        tagVisibleFg: "#2e3440ff",
+        tagOccupiedFg: "#e5e9f0ff",
+        tagEmptyFg: "#7b88a1ff",
+        sepFg: "#5e81acff",
+        titleFg: "#eceff4ff",
+        dateMidFg: "#81a1c1ff",
+        outerActive: "#88c0d0cc",
+        innerActive: "#5e81acaa",
+        outerNormal: "#1d222bcc",
+        innerNormal: "#434c5eaa",
+        outerUrgent: "#d08770ee",
+        innerUrgent: "#bf616add",
+        decActiveBg: "#5e81acff",
+        decActiveOuter: "#88c0d0ff",
+        decActiveFg: "#eceff4ff",
+        decActTabBg: "#4c6a92ff",
+        decActTabOuter: "#7ba3bdff",
+        decActTabFg: "#d8dee9ff",
+        decNormalBg: "#3b4252ff",
+        decNormalOuter: "#4c566aff",
+        decNormalFg: "#9aa5baff",
+        decNormTabBg: "#2e3440ff",
+        decUrgentBg: "#bf616aff",
+        decUrgentOuter: "#d08770ff",
+        decMarkDim: "#88c0d0ff"
+      }
+    },
+    gruvbox: {
+      name: "gruvbox",
+      origin: "synthesized",
+      desc: "Synthesized Gruvbox dark olive & warm charcoal (#282828 / #98971A)",
+      palette: {
+        name: "gruvbox",
+        desktopBg: "#282828ff",
+        barBg: "#1d2021ff",
+        tagActiveBg: "#79740eff",
+        tagActiveFg: "#fbf1c7ff",
+        tagUrgentBg: "#cc241dff",
+        tagVisibleBg: "#b8bb26ff",
+        tagVisibleFg: "#1d2021ff",
+        tagOccupiedFg: "#ebdbb2ff",
+        tagEmptyFg: "#928374ff",
+        sepFg: "#98971aff",
+        titleFg: "#ebdbb2ff",
+        dateMidFg: "#a89984ff",
+        outerActive: "#b8bb26cc",
+        innerActive: "#79740eaa",
+        outerNormal: "#1d2021cc",
+        innerNormal: "#504945aa",
+        outerUrgent: "#fb4934ee",
+        innerUrgent: "#cc241ddd",
+        decActiveBg: "#79740eff",
+        decActiveOuter: "#b8bb26ff",
+        decActiveFg: "#fbf1c7ff",
+        decActTabBg: "#5e5a0bff",
+        decActTabOuter: "#98971aff",
+        decActTabFg: "#d5c4a1ff",
+        decNormalBg: "#3c3836ff",
+        decNormalOuter: "#665c54ff",
+        decNormalFg: "#a89984ff",
+        decNormTabBg: "#282828ff",
+        decUrgentBg: "#cc241dff",
+        decUrgentOuter: "#fb4934ff",
+        decMarkDim: "#fabd2fff"
+      }
+    },
+    dracula: {
+      name: "dracula",
+      origin: "synthesized",
+      desc: "Synthesized Dracula dark purple (#282A36 / #6272A4)",
+      palette: {
+        name: "dracula",
+        desktopBg: "#282a36ff",
+        barBg: "#1e1f29ff",
+        tagActiveBg: "#6272a4ff",
+        tagActiveFg: "#f8f8f2ff",
+        tagUrgentBg: "#ff5555ff",
+        tagVisibleBg: "#bd93f9ff",
+        tagVisibleFg: "#1e1f29ff",
+        tagOccupiedFg: "#f8f8f2ff",
+        tagEmptyFg: "#6272a4ff",
+        sepFg: "#bd93f9ff",
+        titleFg: "#f8f8f2ff",
+        dateMidFg: "#8be9fdff",
+        outerActive: "#bd93f9cc",
+        innerActive: "#6272a4aa",
+        outerNormal: "#191a21cc",
+        innerNormal: "#44475aaa",
+        outerUrgent: "#ff79c6ee",
+        innerUrgent: "#ff5555dd",
+        decActiveBg: "#6272a4ff",
+        decActiveOuter: "#bd93f9ff",
+        decActiveFg: "#f8f8f2ff",
+        decActTabBg: "#4d5b86ff",
+        decActTabOuter: "#9580d8ff",
+        decActTabFg: "#d4d4e0ff",
+        decNormalBg: "#383a4cff",
+        decNormalOuter: "#565a72ff",
+        decNormalFg: "#a6adc8ff",
+        decNormTabBg: "#282a36ff",
+        decUrgentBg: "#cc3344ff",
+        decUrgentOuter: "#ff79c6ff",
+        decMarkDim: "#50fa7bff"
+      }
+    },
+    solarized: {
+      name: "solarized",
+      origin: "synthesized",
+      desc: "Synthesized Solarized Dark teal & blue (#002B36 / #268BD2)",
+      palette: {
+        name: "solarized",
+        desktopBg: "#002b36ff",
+        barBg: "#00212bff",
+        tagActiveBg: "#1c6ea4ff",
+        tagActiveFg: "#fdf6e3ff",
+        tagUrgentBg: "#dc322fff",
+        tagVisibleBg: "#2aa198ff",
+        tagVisibleFg: "#002b36ff",
+        tagOccupiedFg: "#eee8d5ff",
+        tagEmptyFg: "#586e75ff",
+        sepFg: "#2aa198ff",
+        titleFg: "#eee8d5ff",
+        dateMidFg: "#839496ff",
+        outerActive: "#2aa198cc",
+        innerActive: "#1c6ea4aa",
+        outerNormal: "#001c24cc",
+        innerNormal: "#073642aa",
+        outerUrgent: "#d33682ee",
+        innerUrgent: "#dc322fdd",
+        decActiveBg: "#1c6ea4ff",
+        decActiveOuter: "#2aa198ff",
+        decActiveFg: "#fdf6e3ff",
+        decActTabBg: "#14527aff",
+        decActTabOuter: "#268bd2ff",
+        decActTabFg: "#93a1a1ff",
+        decNormalBg: "#073642ff",
+        decNormalOuter: "#586e75ff",
+        decNormalFg: "#839496ff",
+        decNormTabBg: "#002b36ff",
+        decUrgentBg: "#cb4b16ff",
+        decUrgentOuter: "#dc322fff",
+        decMarkDim: "#b58900ff"
+      }
+    },
+    amber: {
+      name: "amber",
+      origin: "synthesized",
+      desc: "Synthesized warm dark amber (#1C1917 / #B45309)",
+      palette: {
+        name: "amber",
+        desktopBg: "#1c1917ff",
+        barBg: "#141210ff",
+        tagActiveBg: "#b45309ff",
+        tagActiveFg: "#fffbebff",
+        tagUrgentBg: "#dc2626ff",
+        tagVisibleBg: "#d97706ff",
+        tagVisibleFg: "#1c1917ff",
+        tagOccupiedFg: "#f5f5f4ff",
+        tagEmptyFg: "#78716cff",
+        sepFg: "#d97706ff",
+        titleFg: "#f5f5f4ff",
+        dateMidFg: "#a8a29eff",
+        outerActive: "#f59e0bcc",
+        innerActive: "#b45309aa",
+        outerNormal: "#141210cc",
+        innerNormal: "#44403caa",
+        outerUrgent: "#f87171ee",
+        innerUrgent: "#dc2626dd",
+        decActiveBg: "#b45309ff",
+        decActiveOuter: "#f59e0bff",
+        decActiveFg: "#fffbebff",
+        decActTabBg: "#8c3f08ff",
+        decActTabOuter: "#d97706ff",
+        decActTabFg: "#e7e5e4ff",
+        decNormalBg: "#292524ff",
+        decNormalOuter: "#57534eff",
+        decNormalFg: "#a8a29eff",
+        decNormTabBg: "#1c1917ff",
+        decUrgentBg: "#b91c1cff",
+        decUrgentOuter: "#f87171ff",
+        decMarkDim: "#fbbf24ff"
+      }
+    },
+    monochrome: {
+      name: "monochrome",
+      origin: "synthesized",
+      desc: "Synthesized neutral monochrome (#181818 / #525252)",
+      palette: {
+        name: "monochrome",
+        desktopBg: "#181818ff",
+        barBg: "#0f0f0fff",
+        tagActiveBg: "#525252ff",
+        tagActiveFg: "#ffffffff",
+        tagUrgentBg: "#b91c1cff",
+        tagVisibleBg: "#a3a3a3ff",
+        tagVisibleFg: "#121212ff",
+        tagOccupiedFg: "#e5e5e5ff",
+        tagEmptyFg: "#737373ff",
+        sepFg: "#737373ff",
+        titleFg: "#f5f5f5ff",
+        dateMidFg: "#8a8a8aff",
+        outerActive: "#a3a3a3cc",
+        innerActive: "#525252aa",
+        outerNormal: "#0a0a0acc",
+        innerNormal: "#333333aa",
+        outerUrgent: "#ef4444ee",
+        innerUrgent: "#b91c1cdd",
+        decActiveBg: "#525252ff",
+        decActiveOuter: "#a3a3a3ff",
+        decActiveFg: "#ffffffff",
+        decActTabBg: "#3d3d3dff",
+        decActTabOuter: "#737373ff",
+        decActTabFg: "#d4d4d4ff",
+        decNormalBg: "#262626ff",
+        decNormalOuter: "#4a4a4aff",
+        decNormalFg: "#8a8a8aff",
+        decNormTabBg: "#171717ff",
+        decUrgentBg: "#991b1bff",
+        decUrgentOuter: "#ef4444ff",
+        decMarkDim: "#d4d4d4ff"
+      }
+    }
+  };
+  var FNWM_THEMES = {
+    newviolet: {
+      name: "newviolet",
+      origin: "official",
+      desc: "Official NotionWM look_newviolet (#666699 violet / #1C1C22 dark)",
+      palette: {
+        name: "newviolet",
+        desktopBg: "#1c1c22ff",
+        frameBg: "#14141aff",
+        barBg: "#1c1c22ff",
+        tagActiveBg: "#666699ff",
+        tagActiveFg: "#ffffffff",
+        tagUrgentBg: "#901010ff",
+        tagVisibleBg: "#484868ff",
+        tagVisibleFg: "#e0e0f0ff",
+        tagOccupiedFg: "#ffffffff",
+        tagEmptyFg: "#7a7a8cff",
+        sepFg: "#666699ff",
+        titleFg: "#e8e8f4ff",
+        dateMidFg: "#8888a0ff",
+        activeHi: "#9999ccff",
+        activeMid: "#666699ff",
+        activeLo: "#333366ff",
+        activeFg: "#ffffffff",
+        normalHi: "#555566ff",
+        normalMid: "#363644ff",
+        normalLo: "#1e1e26ff",
+        tabActInactBg: "#3f3f52ff",
+        tabActInactHi: "#5c5c78ff",
+        tabActInactLo: "#262633ff",
+        tabActInactFg: "#d6d6e6ff",
+        tabUnfActBg: "#46465cff",
+        tabUnfActHi: "#666680ff",
+        tabUnfActLo: "#2a2a38ff",
+        tabUnfActFg: "#c2c2d4ff",
+        tabUnfInactBg: "#282832ff",
+        tabUnfInactHi: "#3e3e4eff",
+        tabUnfInactLo: "#181820ff",
+        tabUnfInactFg: "#8e8ea4ff",
+        tabEmptyActBg: "#48486cff",
+        urgentTabSelBg: "#b03030ff",
+        urgentTabUnselBg: "#901010ff",
+        urgentTabBorder: "#c04040ff"
+      }
+    },
+    brownsteel: {
+      name: "brownsteel",
+      origin: "official",
+      desc: "Official NotionWM look_brownsteel (#506070 steel blue / #505050 charcoal)",
+      palette: {
+        name: "brownsteel",
+        desktopBg: "#262626ff",
+        frameBg: "#101010ff",
+        barBg: "#2a2a2aff",
+        tagActiveBg: "#506070ff",
+        tagActiveFg: "#ffffffff",
+        tagUrgentBg: "#901010ff",
+        tagVisibleBg: "#405060ff",
+        tagVisibleFg: "#e0e6ecff",
+        tagOccupiedFg: "#e0e0e0ff",
+        tagEmptyFg: "#808080ff",
+        sepFg: "#708090ff",
+        titleFg: "#ffffffff",
+        dateMidFg: "#a0a0a0ff",
+        activeHi: "#708090ff",
+        activeMid: "#506070ff",
+        activeLo: "#304050ff",
+        activeFg: "#ffffffff",
+        normalHi: "#707070ff",
+        normalMid: "#505050ff",
+        normalLo: "#404040ff",
+        tabActInactBg: "#405060ff",
+        tabActInactHi: "#607080ff",
+        tabActInactLo: "#203040ff",
+        tabActInactFg: "#c8d0d8ff",
+        tabUnfActBg: "#606060ff",
+        tabUnfActHi: "#909090ff",
+        tabUnfActLo: "#404040ff",
+        tabUnfActFg: "#d0d0d0ff",
+        tabUnfInactBg: "#505050ff",
+        tabUnfInactHi: "#707070ff",
+        tabUnfInactLo: "#404040ff",
+        tabUnfInactFg: "#a0a0a0ff",
+        tabEmptyActBg: "#405060ff",
+        urgentTabSelBg: "#b03030ff",
+        urgentTabUnselBg: "#901010ff",
+        urgentTabBorder: "#c04040ff"
+      }
+    },
+    clean: {
+      name: "clean",
+      origin: "official",
+      desc: "Official NotionWM look_clean (#8A999E slate / #545D75)",
+      palette: {
+        name: "clean",
+        desktopBg: "#363d4fff",
+        frameBg: "#252a36ff",
+        barBg: "#3e465aff",
+        tagActiveBg: "#8a999eff",
+        tagActiveFg: "#ffffffff",
+        tagUrgentBg: "#a02020ff",
+        tagVisibleBg: "#68768eff",
+        tagVisibleFg: "#ffffffff",
+        tagOccupiedFg: "#e6ebf0ff",
+        tagEmptyFg: "#9aa4b4ff",
+        sepFg: "#8a999eff",
+        titleFg: "#ffffffff",
+        dateMidFg: "#c0c8d2ff",
+        activeHi: "#ffffffff",
+        activeMid: "#8a999eff",
+        activeLo: "#5f6d72ff",
+        activeFg: "#ffffffff",
+        normalHi: "#8a92a4ff",
+        normalMid: "#545d75ff",
+        normalLo: "#3a4154ff",
+        tabActInactBg: "#545d75ff",
+        tabActInactHi: "#80889aff",
+        tabActInactLo: "#3a4154ff",
+        tabActInactFg: "#d0d6e0ff",
+        tabUnfActBg: "#66718cff",
+        tabUnfActHi: "#9098aaff",
+        tabUnfActLo: "#434b5eff",
+        tabUnfActFg: "#dfe4ecff",
+        tabUnfInactBg: "#485066ff",
+        tabUnfInactHi: "#6b7388ff",
+        tabUnfInactLo: "#323848ff",
+        tabUnfInactFg: "#b0b8c6ff",
+        tabEmptyActBg: "#6c7a84ff",
+        urgentTabSelBg: "#b03030ff",
+        urgentTabUnselBg: "#901010ff",
+        urgentTabBorder: "#d04040ff"
+      }
+    },
+    cleanios: {
+      name: "cleanios",
+      origin: "official",
+      desc: "Official NotionWM look_cleanios (#F0C000 gold / #D8D8D8 light)",
+      palette: {
+        name: "cleanios",
+        desktopBg: "#c8c8c8ff",
+        frameBg: "#202020ff",
+        barBg: "#d8d8d8ff",
+        tagActiveBg: "#f0c000ff",
+        tagActiveFg: "#000000ff",
+        tagUrgentBg: "#c02020ff",
+        tagVisibleBg: "#a8a8a8ff",
+        tagVisibleFg: "#000000ff",
+        tagOccupiedFg: "#141414ff",
+        tagEmptyFg: "#686868ff",
+        sepFg: "#808080ff",
+        titleFg: "#000000ff",
+        dateMidFg: "#505050ff",
+        activeHi: "#ffffffff",
+        activeMid: "#f0c000ff",
+        activeLo: "#c09800ff",
+        activeFg: "#000000ff",
+        normalHi: "#ffffffff",
+        normalMid: "#d8d8d8ff",
+        normalLo: "#909090ff",
+        tabActInactBg: "#d8d8d8ff",
+        tabActInactHi: "#ffffffff",
+        tabActInactLo: "#a0a0a0ff",
+        tabActInactFg: "#181818ff",
+        tabUnfActBg: "#a8a8a8ff",
+        tabUnfActHi: "#e0e0e0ff",
+        tabUnfActLo: "#787878ff",
+        tabUnfActFg: "#000000ff",
+        tabUnfInactBg: "#ccccccff",
+        tabUnfInactHi: "#f0f0f0ff",
+        tabUnfInactLo: "#989898ff",
+        tabUnfInactFg: "#404040ff",
+        tabEmptyActBg: "#e0b820ff",
+        urgentTabSelBg: "#d03030ff",
+        urgentTabUnselBg: "#a01818ff",
+        urgentTabBorder: "#e04040ff"
+      }
+    },
+    cleanviolet: {
+      name: "cleanviolet",
+      origin: "official",
+      desc: "Official NotionWM look_cleanviolet (#666699 violet / #AAAAAA light grey)",
+      palette: {
+        name: "cleanviolet",
+        desktopBg: "#8e8e96ff",
+        frameBg: "#1c1c20ff",
+        barBg: "#9999aaff",
+        tagActiveBg: "#666699ff",
+        tagActiveFg: "#eeeeeeff",
+        tagUrgentBg: "#a02020ff",
+        tagVisibleBg: "#777799ff",
+        tagVisibleFg: "#ffffffff",
+        tagOccupiedFg: "#141414ff",
+        tagEmptyFg: "#484854ff",
+        sepFg: "#666699ff",
+        titleFg: "#000000ff",
+        dateMidFg: "#3a3a48ff",
+        activeHi: "#aaaaccff",
+        activeMid: "#666699ff",
+        activeLo: "#444477ff",
+        activeFg: "#eeeeeeff",
+        normalHi: "#eeeeeeff",
+        normalMid: "#aaaaaaff",
+        normalLo: "#777777ff",
+        tabActInactBg: "#9999aaff",
+        tabActInactHi: "#eeeeffff",
+        tabActInactLo: "#6e6e82ff",
+        tabActInactFg: "#101018ff",
+        tabUnfActBg: "#9999aaff",
+        tabUnfActHi: "#eeeeffff",
+        tabUnfActLo: "#6e6e82ff",
+        tabUnfActFg: "#000000ff",
+        tabUnfInactBg: "#aaaaaaff",
+        tabUnfInactHi: "#eeeeeeff",
+        tabUnfInactLo: "#777777ff",
+        tabUnfInactFg: "#333333ff",
+        tabEmptyActBg: "#7777a8ff",
+        urgentTabSelBg: "#b03030ff",
+        urgentTabUnselBg: "#901010ff",
+        urgentTabBorder: "#c04040ff"
+      }
+    },
+    dusky: {
+      name: "dusky",
+      origin: "official",
+      desc: "Official NotionWM look_dusky (#664848 maroon / #505050 charcoal)",
+      palette: {
+        name: "dusky",
+        desktopBg: "#262222ff",
+        frameBg: "#121010ff",
+        barBg: "#2a2626ff",
+        tagActiveBg: "#664848ff",
+        tagActiveFg: "#ffffffff",
+        tagUrgentBg: "#a02020ff",
+        tagVisibleBg: "#563838ff",
+        tagVisibleFg: "#e8dcdcff",
+        tagOccupiedFg: "#e8e0e0ff",
+        tagEmptyFg: "#887c7cff",
+        sepFg: "#866868ff",
+        titleFg: "#ffffffff",
+        dateMidFg: "#a89a9aff",
+        activeHi: "#866868ff",
+        activeMid: "#664848ff",
+        activeLo: "#452727ff",
+        activeFg: "#ffffffff",
+        normalHi: "#707070ff",
+        normalMid: "#505050ff",
+        normalLo: "#404040ff",
+        tabActInactBg: "#563838ff",
+        tabActInactHi: "#765858ff",
+        tabActInactLo: "#351818ff",
+        tabActInactFg: "#d0c0c0ff",
+        tabUnfActBg: "#606060ff",
+        tabUnfActHi: "#909090ff",
+        tabUnfActLo: "#404040ff",
+        tabUnfActFg: "#d0d0d0ff",
+        tabUnfInactBg: "#505050ff",
+        tabUnfInactHi: "#707070ff",
+        tabUnfInactLo: "#404040ff",
+        tabUnfInactFg: "#a0a0a0ff",
+        tabEmptyActBg: "#563838ff",
+        urgentTabSelBg: "#b83030ff",
+        urgentTabUnselBg: "#901010ff",
+        urgentTabBorder: "#d04848ff"
+      }
+    },
+    greenlight: {
+      name: "greenlight",
+      origin: "official",
+      desc: "Official NotionWM look_greenlight (#354743 forest / #8AC267 green)",
+      palette: {
+        name: "greenlight",
+        desktopBg: "#222624ff",
+        frameBg: "#101210ff",
+        barBg: "#262928ff",
+        tagActiveBg: "#354743ff",
+        tagActiveFg: "#e8f5e2ff",
+        tagUrgentBg: "#a02020ff",
+        tagVisibleBg: "#6aa247ff",
+        tagVisibleFg: "#141a14ff",
+        tagOccupiedFg: "#d4dcd4ff",
+        tagEmptyFg: "#7c8880ff",
+        sepFg: "#8ac267ff",
+        titleFg: "#e0e8e0ff",
+        dateMidFg: "#96a89cff",
+        activeHi: "#8ac267ff",
+        activeMid: "#354743ff",
+        activeLo: "#22302cff",
+        activeFg: "#e8f5e2ff",
+        normalHi: "#666666ff",
+        normalMid: "#333333ff",
+        normalLo: "#1c1c1cff",
+        tabActInactBg: "#2c3a36ff",
+        tabActInactHi: "#6aa247ff",
+        tabActInactLo: "#1c2623ff",
+        tabActInactFg: "#b8ccb8ff",
+        tabUnfActBg: "#3f4744ff",
+        tabUnfActHi: "#6aa247ff",
+        tabUnfActLo: "#252a28ff",
+        tabUnfActFg: "#ccccccff",
+        tabUnfInactBg: "#333333ff",
+        tabUnfInactHi: "#555555ff",
+        tabUnfInactLo: "#1c1c1cff",
+        tabUnfInactFg: "#999999ff",
+        tabEmptyActBg: "#2f403cff",
+        urgentTabSelBg: "#b03030ff",
+        urgentTabUnselBg: "#901010ff",
+        urgentTabBorder: "#c04040ff"
+      }
+    },
+    greyviolet: {
+      name: "greyviolet",
+      origin: "official",
+      desc: "Official NotionWM look_greyviolet (#666699 violet / #AAAAAA embossed grey)",
+      palette: {
+        name: "greyviolet",
+        desktopBg: "#7c7c84ff",
+        frameBg: "#18181cff",
+        barBg: "#aaaaaaff",
+        tagActiveBg: "#666699ff",
+        tagActiveFg: "#eeeeeeff",
+        tagUrgentBg: "#a02020ff",
+        tagVisibleBg: "#9999aaff",
+        tagVisibleFg: "#000000ff",
+        tagOccupiedFg: "#000000ff",
+        tagEmptyFg: "#4c4c56ff",
+        sepFg: "#666699ff",
+        titleFg: "#000000ff",
+        dateMidFg: "#3e3e48ff",
+        activeHi: "#aaaaccff",
+        activeMid: "#666699ff",
+        activeLo: "#333366ff",
+        activeFg: "#eeeeeeff",
+        normalHi: "#eeeeeeff",
+        normalMid: "#aaaaaaff",
+        normalLo: "#777777ff",
+        tabActInactBg: "#9999aaff",
+        tabActInactHi: "#eeeeffff",
+        tabActInactLo: "#777788ff",
+        tabActInactFg: "#000000ff",
+        tabUnfActBg: "#9999aaff",
+        tabUnfActHi: "#eeeeffff",
+        tabUnfActLo: "#777788ff",
+        tabUnfActFg: "#000000ff",
+        tabUnfInactBg: "#aaaaaaff",
+        tabUnfInactHi: "#eeeeeeff",
+        tabUnfInactLo: "#777777ff",
+        tabUnfInactFg: "#333333ff",
+        tabEmptyActBg: "#7474a4ff",
+        urgentTabSelBg: "#b03030ff",
+        urgentTabUnselBg: "#901010ff",
+        urgentTabBorder: "#c04040ff"
+      }
+    },
+    ios: {
+      name: "ios",
+      origin: "official",
+      desc: "Official NotionWM look_ios (#F0C000 embossed gold / #D8D8D8 grey)",
+      palette: {
+        name: "ios",
+        desktopBg: "#c0c0c0ff",
+        frameBg: "#181818ff",
+        barBg: "#d8d8d8ff",
+        tagActiveBg: "#f0c000ff",
+        tagActiveFg: "#000000ff",
+        tagUrgentBg: "#c02020ff",
+        tagVisibleBg: "#a8a8a8ff",
+        tagVisibleFg: "#000000ff",
+        tagOccupiedFg: "#000000ff",
+        tagEmptyFg: "#606060ff",
+        sepFg: "#606060ff",
+        titleFg: "#000000ff",
+        dateMidFg: "#4c4c4cff",
+        activeHi: "#f0f066ff",
+        activeMid: "#f0c000ff",
+        activeLo: "#f09000ff",
+        activeFg: "#000000ff",
+        normalHi: "#ffffffff",
+        normalMid: "#d8d8d8ff",
+        normalLo: "#606060ff",
+        tabActInactBg: "#d8d8d8ff",
+        tabActInactHi: "#ffffffff",
+        tabActInactLo: "#606060ff",
+        tabActInactFg: "#000000ff",
+        tabUnfActBg: "#a8a8a8ff",
+        tabUnfActHi: "#efefefff",
+        tabUnfActLo: "#606060ff",
+        tabUnfActFg: "#000000ff",
+        tabUnfInactBg: "#d8d8d8ff",
+        tabUnfInactHi: "#ffffffff",
+        tabUnfInactLo: "#606060ff",
+        tabUnfInactFg: "#383838ff",
+        tabEmptyActBg: "#e0b400ff",
+        urgentTabSelBg: "#d03030ff",
+        urgentTabUnselBg: "#a01818ff",
+        urgentTabBorder: "#e04040ff"
+      }
+    },
+    paper: {
+      name: "paper",
+      origin: "official",
+      desc: "Official NotionWM look_paper (#5D4D7A plum / #212026 dark flat)",
+      palette: {
+        name: "paper",
+        desktopBg: "#212026ff",
+        frameBg: "#19181dff",
+        barBg: "#212026ff",
+        tagActiveBg: "#5d4d7aff",
+        tagActiveFg: "#ffffffff",
+        tagUrgentBg: "#b03030ff",
+        tagVisibleBg: "#4e4b59ff",
+        tagVisibleFg: "#ffffffff",
+        tagOccupiedFg: "#eeeeeeff",
+        tagEmptyFg: "#6c7260ff",
+        sepFg: "#5d4d7aff",
+        titleFg: "#eeeeeeff",
+        dateMidFg: "#9aa28bff",
+        activeHi: "#7b689eff",
+        activeMid: "#5d4d7aff",
+        activeLo: "#3e3354ff",
+        activeFg: "#ffffffff",
+        normalHi: "#3d3c47ff",
+        normalMid: "#212026ff",
+        normalLo: "#16151aff",
+        tabActInactBg: "#4e4b59ff",
+        tabActInactHi: "#6b677aff",
+        tabActInactLo: "#35323dff",
+        tabActInactFg: "#d0d0d8ff",
+        tabUnfActBg: "#36343fff",
+        tabUnfActHi: "#4e4b59ff",
+        tabUnfActLo: "#212026ff",
+        tabUnfActFg: "#eeeeeeff",
+        tabUnfInactBg: "#212026ff",
+        tabUnfInactHi: "#36343fff",
+        tabUnfInactLo: "#16151aff",
+        tabUnfInactFg: "#9aa28bff",
+        tabEmptyActBg: "#4e4b59ff",
+        urgentTabSelBg: "#fe0f0fff",
+        urgentTabUnselBg: "#b03030ff",
+        urgentTabBorder: "#fe0f0fff"
+      }
+    },
+    simpleblue: {
+      name: "simpleblue",
+      origin: "official",
+      desc: "Official NotionWM look_simpleblue (#3F3F3F active / #0F1F4F navy)",
+      palette: {
+        name: "simpleblue",
+        desktopBg: "#0a1433ff",
+        frameBg: "#060c20ff",
+        barBg: "#0f1f4fff",
+        tagActiveBg: "#3f3f3fff",
+        tagActiveFg: "#e0e0e0ff",
+        tagUrgentBg: "#901818ff",
+        tagVisibleBg: "#1f2f4fff",
+        tagVisibleFg: "#bfbfbfff",
+        tagOccupiedFg: "#d0d8e8ff",
+        tagEmptyFg: "#6c7c9cff",
+        sepFg: "#4c5c8cff",
+        titleFg: "#d8e0f0ff",
+        dateMidFg: "#9f9f9fff",
+        activeHi: "#666666ff",
+        activeMid: "#3f3f3fff",
+        activeLo: "#1a1a1aff",
+        activeFg: "#e0e0e0ff",
+        normalHi: "#2a3c6eff",
+        normalMid: "#0f1f4fff",
+        normalLo: "#08102aff",
+        tabActInactBg: "#1f2f4fff",
+        tabActInactHi: "#344874ff",
+        tabActInactLo: "#0c1632ff",
+        tabActInactFg: "#bfbfbfff",
+        tabUnfActBg: "#1f2f4fff",
+        tabUnfActHi: "#344874ff",
+        tabUnfActLo: "#0c1632ff",
+        tabUnfActFg: "#bfbfbfff",
+        tabUnfInactBg: "#0f1f4fff",
+        tabUnfInactHi: "#203468ff",
+        tabUnfInactLo: "#08102aff",
+        tabUnfInactFg: "#9f9f9fff",
+        tabEmptyActBg: "#2c3c5cff",
+        urgentTabSelBg: "#b03030ff",
+        urgentTabUnselBg: "#901010ff",
+        urgentTabBorder: "#c04040ff"
+      }
+    }
+  };
+  var HLWM_THEME_NAMES = Object.keys(HLWM_THEMES);
+  var FNWM_THEME_NAMES = Object.keys(FNWM_THEMES);
+  function isValidHlwmTheme(v) {
+    return typeof v === "string" && Object.prototype.hasOwnProperty.call(HLWM_THEMES, v);
+  }
+  function isValidFnwmTheme(v) {
+    return typeof v === "string" && Object.prototype.hasOwnProperty.call(FNWM_THEMES, v);
+  }
+  function resolveActiveThemePalette(isNotion, hlwmName, fnwmName) {
+    if (isNotion) {
+      return (FNWM_THEMES[fnwmName] || FNWM_THEMES.newviolet).palette;
+    }
+    return (HLWM_THEMES[hlwmName] || HLWM_THEMES.default).palette;
+  }
+
   // src/userPrefs.ts
   var VALID_MODS = /* @__PURE__ */ new Set(["ctrl", "control", "alt", "option", "cmd", "command", "shift"]);
   function sanitizeModList(raw) {
@@ -1233,6 +2013,9 @@ tell application "System Events" to tell appearance preferences to get dark mode
       })),
       hudVisible: STATE.hudVisible,
       desktopBg: STATE.desktopBg,
+      bgWallpaper: STATE.bgWallpaper,
+      hlwmTheme: STATE.hlwmTheme,
+      fnwmTheme: STATE.fnwmTheme,
       headerType: STATE.headerType,
       headerTypeExplicit: STATE.headerTypeExplicit,
       titleWhen: STATE.titleWhen,
@@ -1273,6 +2056,15 @@ tell application "System Events" to tell appearance preferences to get dark mode
       }
       if (typeof stored.desktopBg === "boolean") {
         STATE.desktopBg = stored.desktopBg;
+      }
+      if (typeof stored.bgWallpaper === "boolean") {
+        STATE.bgWallpaper = stored.bgWallpaper;
+      }
+      if (isValidHlwmTheme(stored.hlwmTheme)) {
+        STATE.hlwmTheme = stored.hlwmTheme;
+      }
+      if (isValidFnwmTheme(stored.fnwmTheme)) {
+        STATE.fnwmTheme = stored.fnwmTheme;
       }
       if (typeof stored.headerTypeExplicit === "boolean") {
         STATE.headerTypeExplicit = stored.headerTypeExplicit;
@@ -2924,7 +3716,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
       sessionHeaderQueued = true;
       const mode = STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm";
       chunk = `
-===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-28 13:26"} =====
+===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-28 17:45"} =====
 ` + chunk;
     }
     const script = [
@@ -9813,9 +10605,13 @@ tell application "System Events" to tell appearance preferences to get dark mode
       }
       const vmCount = ss.virtualMonitors.length;
       const vmActive = Boolean(focusedVm && !spFocused);
+      const activeTheme = resolveActiveThemePalette(isNotion, STATE.hlwmTheme, STATE.fnwmTheme);
       const payload = {
         screen: scr.identifier(),
         mode: isNotion ? "notion" : "hlwm",
+        bgWallpaper: Boolean(STATE.bgWallpaper),
+        themeName: activeTheme.name,
+        theme: activeTheme,
         tabBarHeight: isNotion ? NOTION_TAB_STRIP_HEIGHT : HLWM_TITLE_BAR_HEIGHT,
         titleWhen: STATE.titleWhen,
         headerType: STATE.headerType,
@@ -17574,6 +18370,84 @@ tell application "System Events" to tell appearance preferences to get dark mode
       }
     },
     {
+      name: "wallpaper",
+      options: "<on|off|toggle>",
+      defaultKeys: "none",
+      desc: "Show OS desktop wallpaper behind desktop_bg frames/bars (transparent backdrop; bars/headers unchanged)",
+      resolve: (arg) => {
+        const raw = (arg || "").trim().toLowerCase();
+        if (raw !== "" && raw !== "toggle" && raw !== "on" && raw !== "off" && raw !== "true" && raw !== "false") {
+          return null;
+        }
+        return () => {
+          if (raw === "" || raw === "toggle") {
+            STATE.bgWallpaper = !STATE.bgWallpaper;
+          } else {
+            STATE.bgWallpaper = raw === "on" || raw === "true";
+          }
+          saveUserPrefs();
+          renderPersistentHUD();
+          notifyToast(`Desktop wallpaper: ${STATE.bgWallpaper ? "ON (transparent backdrop)" : "OFF (solid theme backdrop)"}`, 1.2);
+        };
+      }
+    },
+    {
+      name: "theme",
+      options: "<name|next|prev|default>",
+      defaultKeys: "none",
+      desc: "Switch desktop_bg color theme for active mode (hlwm: default/nord/gruvbox/dracula/solarized/amber/monochrome; fnwm: official look_* themes)",
+      resolve: (arg) => {
+        const raw = (arg || "").trim().toLowerCase();
+        const cleaned = raw.startsWith("look_") ? raw.slice(5) : raw;
+        return () => {
+          const isNotion = STATE.fakeNotionWM;
+          if (isNotion) {
+            const list = FNWM_THEME_NAMES;
+            let target = STATE.fnwmTheme;
+            if (cleaned === "" || cleaned === "next" || cleaned === "cycle") {
+              const idx = list.indexOf(STATE.fnwmTheme);
+              target = list[(idx + 1) % list.length];
+            } else if (cleaned === "prev") {
+              const idx = list.indexOf(STATE.fnwmTheme);
+              target = list[(idx - 1 + list.length) % list.length];
+            } else if (cleaned === "default" || cleaned === "reset" || cleaned === "official") {
+              target = "newviolet";
+            } else if (isValidFnwmTheme(cleaned)) {
+              target = cleaned;
+            } else {
+              notifyToast(`Unknown fnwm theme "${raw}" (${list.join(", ")})`, 2);
+              return;
+            }
+            STATE.fnwmTheme = target;
+            saveUserPrefs();
+            renderPersistentHUD();
+            notifyToast(`fnwm theme: look_${target} (${FNWM_THEMES[target].origin})`, 1.3);
+          } else {
+            const list = HLWM_THEME_NAMES;
+            let target = STATE.hlwmTheme;
+            if (cleaned === "" || cleaned === "next" || cleaned === "cycle") {
+              const idx = list.indexOf(STATE.hlwmTheme);
+              target = list[(idx + 1) % list.length];
+            } else if (cleaned === "prev") {
+              const idx = list.indexOf(STATE.hlwmTheme);
+              target = list[(idx - 1 + list.length) % list.length];
+            } else if (cleaned === "default" || cleaned === "reset" || cleaned === "official" || cleaned === "autostart" || cleaned === "green") {
+              target = "default";
+            } else if (isValidHlwmTheme(cleaned)) {
+              target = cleaned;
+            } else {
+              notifyToast(`Unknown hlwm theme "${raw}" (${list.join(", ")})`, 2);
+              return;
+            }
+            STATE.hlwmTheme = target;
+            saveUserPrefs();
+            renderPersistentHUD();
+            notifyToast(`hlwm theme: ${target} (${HLWM_THEMES[target].origin})`, 1.3);
+          }
+        };
+      }
+    },
+    {
       name: "tab_bars",
       defaultKeys: "META+B",
       desc: "Toggle per-frame / per-window top Tab Bar overlays (or herbstluftwm title bars on desktop_bg)",
@@ -20043,8 +20917,8 @@ tell application "System Events" to tell appearance preferences to get dark mode
       }
     },
     {
-      name: "theme",
-      desc: "Switch system dark/light mode: theme [dark|light|toggle] (default: toggle)",
+      name: "system_theme",
+      desc: "Switch system dark/light mode: system_theme [dark|light|toggle] (also: theme dark|light|toggle)",
       run: () => {
         setSystemTheme("toggle", (res) => {
           notifyToast(res.message, 1.8);
@@ -21002,6 +21876,33 @@ tell application "System Events" to tell appearance preferences to get dark mode
       cascade: "Cascade newly floated windows with default 62-72% geometry and +28px offset",
       toggle: "Toggle floating placement between client and cascade"
     },
+    wallpaper: {
+      on: "Show OS desktop wallpaper behind desktop_bg (transparent backdrop; bars/headers unchanged)",
+      off: "Use solid theme desktop backdrop color (default)",
+      toggle: "Toggle desktop wallpaper visibility on/off"
+    },
+    theme: {
+      next: "Cycle to next theme for the active WM mode",
+      prev: "Cycle to previous theme for the active WM mode",
+      default: "Reset to official default theme (hlwm: default, fnwm: newviolet)",
+      nord: "[hlwm synthesized] Polar Night & Frost blue",
+      gruvbox: "[hlwm synthesized] Gruvbox dark olive & warm charcoal",
+      dracula: "[hlwm synthesized] Dracula dark purple",
+      solarized: "[hlwm synthesized] Solarized Dark teal & blue",
+      amber: "[hlwm synthesized] Warm dark amber",
+      monochrome: "[hlwm synthesized] Neutral monochrome",
+      newviolet: "[fnwm official] look_newviolet (violet / dark)",
+      brownsteel: "[fnwm official] look_brownsteel (steel blue / charcoal)",
+      clean: "[fnwm official] look_clean (slate / muted teal)",
+      cleanios: "[fnwm official] look_cleanios (gold / light grey)",
+      cleanviolet: "[fnwm official] look_cleanviolet (violet / light grey)",
+      dusky: "[fnwm official] look_dusky (dusky maroon / charcoal)",
+      greenlight: "[fnwm official] look_greenlight (dark forest / green)",
+      greyviolet: "[fnwm official] look_greyviolet (violet / embossed grey)",
+      ios: "[fnwm official] look_ios (embossed gold / light grey)",
+      paper: "[fnwm official] look_paper (flat dark plum)",
+      simpleblue: "[fnwm official] look_simpleblue (navy / charcoal)"
+    },
     desktop_bg: {
       on: "Show solid desktop backdrop behind tiled windows",
       off: "Hide desktop backdrop (normal wallpaper)",
@@ -21066,6 +21967,10 @@ tell application "System Events" to tell appearance preferences to get dark mode
         return STATE.titleWhen;
       case "float_placement":
         return STATE.floatPlacement;
+      case "wallpaper":
+        return STATE.bgWallpaper ? "on" : "off";
+      case "theme":
+        return STATE.fakeNotionWM ? `look_${STATE.fnwmTheme}` : STATE.hlwmTheme;
       case "header_pad": {
         const ss = getScreenState(currentScreen());
         const ht = ss?.physicalPad?.headerTop || 0;
@@ -21665,22 +22570,18 @@ tell application "System Events" to tell appearance preferences to get dark mode
           notifyToast(res.ok ? `[debug] ${res.message}` : `⚠ ${res.message}`, 2.2);
           return;
         }
-        if (/^theme\s+/i.test(cmdQuery)) {
-          const rawArg = cmdQuery.replace(/^theme\s+/i, "").trim().toLowerCase();
+        if (/^(?:system_theme|theme)\s+(?:dark|light|toggle)$/i.test(cmdQuery)) {
+          const rawArg = cmdQuery.replace(/^(?:system_theme|theme)\s+/i, "").trim().toLowerCase();
           recordCommandHistory(cmdQuery);
           closeHelpOverlay();
-          if (rawArg === "dark" || rawArg === "light" || rawArg === "toggle") {
-            const mode = rawArg;
-            const runner = () => {
-              setSystemTheme(mode, (res) => {
-                notifyToast(res.message, 1.8);
-              });
-            };
-            recordLastExecutedAction(`theme ${mode}`, runner);
-            runner();
-          } else {
-            notifyToast("Usage: theme [dark|light|toggle]", 1.8);
-          }
+          const mode = rawArg;
+          const runner = () => {
+            setSystemTheme(mode, (res) => {
+              notifyToast(res.message, 1.8);
+            });
+          };
+          recordLastExecutedAction(`system_theme ${mode}`, runner);
+          runner();
           return;
         }
         const canonicalPaletteName = (name) => {
@@ -24693,7 +25594,7 @@ ${pct}${padLine}`;
     const tSyncMs = Date.now() - tSync0;
     const tPostSyncScheduled = Date.now();
     STATE.startupDebugLog = [
-      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-28 13:26"}`,
+      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-28 17:45"}`,
       `scriptLoad=${tScriptMs}ms (registerEvents=${tEvMs}ms, registerKeys=${tKeyMs}ms)`,
       `firstTimerDelay=${tFirstTimerDelayMs}ms (expected ~50ms) | syncExistingWindows=${tSyncMs}ms`,
       syncReport

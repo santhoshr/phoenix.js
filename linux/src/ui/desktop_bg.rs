@@ -182,12 +182,179 @@ pub struct LiveHudPad {
     pub header_bottom: f64,
 }
 
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct LiveHudTheme {
+    #[serde(default)]
+    pub name: String,
+    #[serde(rename = "desktopBg", default)]
+    pub desktop_bg: Option<String>,
+    #[serde(rename = "barBg", default)]
+    pub bar_bg: Option<String>,
+    #[serde(rename = "tagActiveBg", default)]
+    pub tag_active_bg: Option<String>,
+    #[serde(rename = "tagActiveFg", default)]
+    pub tag_active_fg: Option<String>,
+    #[serde(rename = "tagUrgentBg", default)]
+    pub tag_urgent_bg: Option<String>,
+    #[serde(rename = "tagVisibleBg", default)]
+    pub tag_visible_bg: Option<String>,
+    #[serde(rename = "tagVisibleFg", default)]
+    pub tag_visible_fg: Option<String>,
+    #[serde(rename = "tagOccupiedFg", default)]
+    pub tag_occupied_fg: Option<String>,
+    #[serde(rename = "tagEmptyFg", default)]
+    pub tag_empty_fg: Option<String>,
+    #[serde(rename = "sepFg", default)]
+    pub sep_fg: Option<String>,
+    #[serde(rename = "titleFg", default)]
+    pub title_fg: Option<String>,
+    #[serde(rename = "dateMidFg", default)]
+    pub date_mid_fg: Option<String>,
+    // hlwm
+    #[serde(rename = "innerActive", default)]
+    pub inner_active: Option<String>,
+    #[serde(rename = "outerActive", default)]
+    pub outer_active: Option<String>,
+    #[serde(rename = "innerNormal", default)]
+    pub inner_normal: Option<String>,
+    #[serde(rename = "outerNormal", default)]
+    pub outer_normal: Option<String>,
+    #[serde(rename = "innerUrgent", default)]
+    pub inner_urgent: Option<String>,
+    #[serde(rename = "outerUrgent", default)]
+    pub outer_urgent: Option<String>,
+    #[serde(rename = "decActiveBg", default)]
+    pub dec_active_bg: Option<String>,
+    #[serde(rename = "decActiveOuter", default)]
+    pub dec_active_outer: Option<String>,
+    #[serde(rename = "decActiveFg", default)]
+    pub dec_active_fg: Option<String>,
+    #[serde(rename = "decActTabBg", default)]
+    pub dec_active_inact_bg: Option<String>,
+    #[serde(rename = "decActTabOuter", default)]
+    pub dec_active_inact_outer: Option<String>,
+    #[serde(rename = "decActTabFg", default)]
+    pub dec_active_inact_fg: Option<String>,
+    #[serde(rename = "decNormalBg", default)]
+    pub dec_normal_bg: Option<String>,
+    #[serde(rename = "decNormalOuter", default)]
+    pub dec_normal_outer: Option<String>,
+    #[serde(rename = "decNormalFg", default)]
+    pub dec_normal_fg: Option<String>,
+    #[serde(rename = "decNormTabBg", default)]
+    pub dec_normal_inact_bg: Option<String>,
+    #[serde(rename = "decUrgentBg", default)]
+    pub dec_urgent_bg: Option<String>,
+    #[serde(rename = "decUrgentOuter", default)]
+    pub dec_urgent_outer: Option<String>,
+    #[serde(rename = "decUrgentFg", default)]
+    pub dec_urgent_fg: Option<String>,
+    // fnwm
+    #[serde(rename = "frameBg", default)]
+    pub frame_bg: Option<String>,
+    #[serde(rename = "activeHi", default)]
+    pub active_hi: Option<String>,
+    #[serde(rename = "activeMid", default)]
+    pub active_mid: Option<String>,
+    #[serde(rename = "activeLo", default)]
+    pub active_lo: Option<String>,
+    #[serde(rename = "activeFg", default)]
+    pub active_fg: Option<String>,
+    #[serde(rename = "normalHi", default)]
+    pub normal_hi: Option<String>,
+    #[serde(rename = "normalMid", default)]
+    pub normal_mid: Option<String>,
+    #[serde(rename = "normalLo", default)]
+    pub normal_lo: Option<String>,
+    #[serde(rename = "tabActInactBg", default)]
+    pub tab_act_inact_bg: Option<String>,
+    #[serde(rename = "tabActInactHi", default)]
+    pub tab_act_inact_hi: Option<String>,
+    #[serde(rename = "tabActInactLo", default)]
+    pub tab_act_inact_lo: Option<String>,
+    #[serde(rename = "tabActInactFg", default)]
+    pub tab_act_inact_fg: Option<String>,
+    #[serde(rename = "tabUnfActBg", default)]
+    pub tab_unf_act_bg: Option<String>,
+    #[serde(rename = "tabUnfActHi", default)]
+    pub tab_unf_act_hi: Option<String>,
+    #[serde(rename = "tabUnfActLo", default)]
+    pub tab_unf_act_lo: Option<String>,
+    #[serde(rename = "tabUnfActFg", default)]
+    pub tab_unf_act_fg: Option<String>,
+    #[serde(rename = "tabUnfInactBg", default)]
+    pub tab_unf_inact_bg: Option<String>,
+    #[serde(rename = "tabUnfInactHi", default)]
+    pub tab_unf_inact_hi: Option<String>,
+    #[serde(rename = "tabUnfInactLo", default)]
+    pub tab_unf_inact_lo: Option<String>,
+    #[serde(rename = "tabUnfInactFg", default)]
+    pub tab_unf_inact_fg: Option<String>,
+    #[serde(rename = "tabEmptyActBg", default)]
+    pub tab_empty_act_bg: Option<String>,
+    #[serde(rename = "urgentTabSelBg", default)]
+    pub urgent_tab_sel_bg: Option<String>,
+    #[serde(rename = "urgentTabUnselBg", default)]
+    pub urgent_tab_unsel_bg: Option<String>,
+    #[serde(rename = "urgentTabBorder", default)]
+    pub urgent_tab_border: Option<String>,
+}
+
+fn parse_hex_rgb(raw: Option<&str>) -> Option<(u8, u8, u8)> {
+    let s = raw?.trim().trim_start_matches('#');
+    let rgb = match s.len() {
+        6 => s,
+        8 => &s[..6],
+        _ => return None,
+    };
+    let v = u32::from_str_radix(rgb, 16).ok()?;
+    Some((((v >> 16) & 0xff) as u8, ((v >> 8) & 0xff) as u8, (v & 0xff) as u8))
+}
+
+fn theme_rgba_u32(raw: Option<&str>, alpha: u32, fallback: (u32, u32, u32, u32)) -> (u32, u32, u32, u32) {
+    if let Some((r, g, b)) = parse_hex_rgb(raw) {
+        (r as u32, g as u32, b as u32, alpha)
+    } else {
+        fallback
+    }
+}
+
+fn theme_skia(raw: Option<&str>, fallback: (u8, u8, u8, u8)) -> Color {
+    if let Some((r, g, b)) = parse_hex_rgb(raw) {
+        Color::from_rgba8(r, g, b, fallback.3)
+    } else {
+        Color::from_rgba8(fallback.0, fallback.1, fallback.2, fallback.3)
+    }
+}
+
+fn theme_text(raw: Option<&str>, fallback: (u8, u8, u8)) -> TextColor {
+    if let Some((r, g, b)) = parse_hex_rgb(raw) {
+        TextColor::rgb(r, g, b)
+    } else {
+        TextColor::rgb(fallback.0, fallback.1, fallback.2)
+    }
+}
+
+pub fn parse_hex_river_border(raw: Option<&str>, alpha_u8: u8, fallback: (u32, u32, u32, u32)) -> (u32, u32, u32, u32) {
+    if let Some((r, g, b)) = parse_hex_rgb(raw) {
+        ((r as u32) << 24, (g as u32) << 24, (b as u32) << 24, (alpha_u8 as u32) << 24)
+    } else {
+        fallback
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct LiveHudSnapshot {
     #[serde(default)]
     pub screen: String,
     #[serde(default)]
     pub mode: String,
+    #[serde(rename = "bgWallpaper", default)]
+    pub bg_wallpaper: bool,
+    #[serde(rename = "themeName", default)]
+    pub theme_name: String,
+    #[serde(default)]
+    pub theme: Option<LiveHudTheme>,
     #[serde(rename = "tabBarHeight", default)]
     pub tab_bar_height: f64,
     #[serde(rename = "titleWhen", default)]
@@ -310,9 +477,18 @@ impl LiveHudSnapshot {
                 && !self.base_header_type().eq_ignore_ascii_case("top_bar_active")
                 && self.floating_bars.iter().any(|b| b.active),
         );
+        let theme_key = self
+            .theme
+            .as_ref()
+            .map(|t| t.name.as_str())
+            .filter(|n| !n.is_empty())
+            .unwrap_or(self.theme_name.as_str());
+        let wp = u8::from(self.bg_wallpaper);
         let mut s = if notion {
             format!(
-                "m:notion|tbh:{:.0}|ht:{}|ms:{}|bt:{}|hp:{}:{}|fa:{}|g:{:.1}|",
+                "th:{}:{}|m:notion|tbh:{:.0}|ht:{}|ms:{}|bt:{}|hp:{}:{}|fa:{}|g:{:.1}|",
+                theme_key,
+                wp,
                 self.effective_tab_bar_height(),
                 hide_hdr,
                 ms,
@@ -323,7 +499,7 @@ impl LiveHudSnapshot {
                 self.gap
             )
         } else {
-            format!("ht:{}|g:{:.1}|", hide_hdr, self.gap)
+            format!("th:{}:{}|ht:{}|g:{:.1}|", theme_key, wp, hide_hdr, self.gap)
         };
         for f in &self.frames {
             s.push_str(&format!(
@@ -424,8 +600,15 @@ impl LiveHudSnapshot {
         } else {
             self.header_type.as_str()
         };
+        let theme_key = self
+            .theme
+            .as_ref()
+            .map(|t| t.name.as_str())
+            .filter(|n| !n.is_empty())
+            .unwrap_or(self.theme_name.as_str());
         let mut s = format!(
-            "{}htype:{}|bt:{}|bb:{}|t:{}|f:{}|p:{}|hv:{}|",
+            "th:{}|{}htype:{}|bt:{}|bb:{}|t:{}|f:{}|p:{}|hv:{}|",
+            theme_key,
             prefix,
             htype,
             self.bar_pad_top(),
@@ -553,13 +736,19 @@ impl LiveHudSnapshot {
         } else {
             self.header_pad_bottom()
         };
+        let theme_key = self
+            .theme
+            .as_ref()
+            .map(|t| t.name.as_str())
+            .filter(|n| !n.is_empty())
+            .unwrap_or(self.theme_name.as_str());
         // Below mode shows tiling rows only (floating rows live in the separate band).
         if base.eq_ignore_ascii_case("top_bar_floating_below") {
             let s = self.positioned_frames_key();
             return if s.is_empty() {
                 s
             } else {
-                format!("ht:{}|hb:{}|{}", ht_pad, hb_pad, s)
+                format!("th:{}|ht:{}|hb:{}|{}", theme_key, ht_pad, hb_pad, s)
             };
         }
         let mut s = self.header_tabs_key();
@@ -574,7 +763,7 @@ impl LiveHudSnapshot {
         if s.is_empty() {
             s
         } else {
-            format!("ht:{}|hb:{}|{}", ht_pad, hb_pad, s)
+            format!("th:{}|ht:{}|hb:{}|{}", theme_key, ht_pad, hb_pad, s)
         }
     }
 
@@ -584,11 +773,23 @@ impl LiveHudSnapshot {
         {
             return String::new();
         }
+        let theme_key = self
+            .theme
+            .as_ref()
+            .map(|t| t.name.as_str())
+            .filter(|n| !n.is_empty())
+            .unwrap_or(self.theme_name.as_str());
         let s = self.floating_bars_key();
         if s.is_empty() {
             s
         } else {
-            format!("ht:{}|hb:{}|{}", self.header_pad_top(), self.header_pad_bottom(), s)
+            format!(
+                "th:{}|ht:{}|hb:{}|{}",
+                theme_key,
+                self.header_pad_top(),
+                self.header_pad_bottom(),
+                s
+            )
         }
     }
 }
@@ -606,14 +807,26 @@ pub fn render_bg_frames_argb8888(
     let px_h = ((logical_h as f32) * scale).ceil().max(1.0) as u32;
     let total_pixels = (px_w as usize).checked_mul(px_h as usize)?;
 
-    // Fill #5A8E3A directly as little-endian ARGB8888 [B=0x3a, G=0x8e, R=0x5a, A=0xff]
-    let bg_px: [u8; 4] = [0x3a, 0x8e, 0x5a, 0xff];
+    let bg_wallpaper = snap.is_some_and(|s| s.bg_wallpaper);
     let mut buf = vec![0u8; total_pixels * 4];
-    for chunk in buf.chunks_exact_mut(4) {
-        chunk.copy_from_slice(&bg_px);
+    if !bg_wallpaper {
+        let th = snap.and_then(|s| s.theme.as_ref());
+        let (r, g, b) = parse_hex_rgb(th.and_then(|t| t.desktop_bg.as_deref())).unwrap_or((0x5a, 0x8e, 0x3a));
+        // Little-endian ARGB8888 [B, G, R, A]
+        let bg_px: [u8; 4] = [b, g, r, 0xff];
+        for chunk in buf.chunks_exact_mut(4) {
+            chunk.copy_from_slice(&bg_px);
+        }
     }
 
     if let Some(s) = snap {
+        let th = s.theme.as_ref();
+        let c_inner_act = theme_rgba_u32(th.and_then(|t| t.inner_active.as_deref()), 0xaa, (0x34, 0x5f, 0x0c, 0xaa));
+        let c_outer_act = theme_rgba_u32(th.and_then(|t| t.outer_active.as_deref()), 0xcc, (0x22, 0x22, 0x22, 0xcc));
+        let c_inner_urg = theme_rgba_u32(th.and_then(|t| t.inner_urgent.as_deref()), 0xdd, (0x78, 0x11, 0xa1, 0xdd));
+        let c_outer_urg = theme_rgba_u32(th.and_then(|t| t.outer_urgent.as_deref()), 0xee, (0x9a, 0x65, 0xb0, 0xee));
+        let c_inner_nrm = theme_rgba_u32(th.and_then(|t| t.inner_normal.as_deref()), 0xaa, (0x56, 0x56, 0x56, 0xaa));
+        let c_outer_nrm = theme_rgba_u32(th.and_then(|t| t.outer_normal.as_deref()), 0xcc, (0x10, 0x10, 0x10, 0xcc));
         let multiple = s.frames.len() > 1;
         let gap = s.gap.max(0.0) as f32;
         let frame_pad = if gap > 0.0 {
@@ -661,7 +874,6 @@ pub fn render_bg_frames_argb8888(
             let y1 = ((fy + fh) * scale).round() as i32;
 
             if f.active {
-                // Inner 5px #345F0Caa (frame_bg_active_color) + outer 1px #222222cc (frame_border_active_color)
                 blend_hollow_rect(
                     &mut buf,
                     px_w as i32,
@@ -671,7 +883,7 @@ pub fn render_bg_frames_argb8888(
                     x1 - outer_t,
                     y1 - outer_t,
                     inner_t,
-                    (0x34, 0x5f, 0x0c, 0xaa),
+                    c_inner_act,
                 );
                 blend_hollow_rect(
                     &mut buf,
@@ -682,7 +894,7 @@ pub fn render_bg_frames_argb8888(
                     x1,
                     y1,
                     outer_t,
-                    (0x22, 0x22, 0x22, 0xcc),
+                    c_outer_act,
                 );
             } else if f.urgent {
                 blend_hollow_rect(
@@ -694,7 +906,7 @@ pub fn render_bg_frames_argb8888(
                     x1 - outer_t,
                     y1 - outer_t,
                     inner_t,
-                    (0x78, 0x11, 0xa1, 0xdd),
+                    c_inner_urg,
                 );
                 blend_hollow_rect(
                     &mut buf,
@@ -705,10 +917,9 @@ pub fn render_bg_frames_argb8888(
                     x1,
                     y1,
                     outer_t,
-                    (0x9a, 0x65, 0xb0, 0xee),
+                    c_outer_urg,
                 );
             } else {
-                // Inner 5px #565656aa (frame_bg_normal_color) + outer 1px #101010cc (frame_border_normal_color)
                 blend_hollow_rect(
                     &mut buf,
                     px_w as i32,
@@ -718,7 +929,7 @@ pub fn render_bg_frames_argb8888(
                     x1 - outer_t,
                     y1 - outer_t,
                     inner_t,
-                    (0x56, 0x56, 0x56, 0xaa),
+                    c_inner_nrm,
                 );
                 blend_hollow_rect(
                     &mut buf,
@@ -729,7 +940,7 @@ pub fn render_bg_frames_argb8888(
                     x1,
                     y1,
                     outer_t,
-                    (0x10, 0x10, 0x10, 0xcc),
+                    c_outer_nrm,
                 );
             }
         }
@@ -1151,12 +1362,40 @@ impl TopBarRenderer {
         let px_h = ((logical_h as f32) * scale).ceil().max(1.0) as u32;
         let total_pixels = (px_w as usize).checked_mul(px_h as usize)?;
 
-        // #1C1C22 backdrop in little-endian ARGB8888 [B=0x22, G=0x1c, R=0x1c, A=0xff]
-        let bg_px: [u8; 4] = [0x22, 0x1c, 0x1c, 0xff];
+        let th = s.theme.as_ref();
         let mut buf = vec![0u8; total_pixels * 4];
-        for chunk in buf.chunks_exact_mut(4) {
-            chunk.copy_from_slice(&bg_px);
+        if !s.bg_wallpaper {
+            let (r, g, b) = parse_hex_rgb(th.and_then(|t| t.desktop_bg.as_deref())).unwrap_or((0x1c, 0x1c, 0x22));
+            let bg_px: [u8; 4] = [b, g, r, 0xff];
+            for chunk in buf.chunks_exact_mut(4) {
+                chunk.copy_from_slice(&bg_px);
+            }
         }
+
+        let c_frame_bg = theme_rgba_u32(th.and_then(|t| t.frame_bg.as_deref()), 0xff, (0x14, 0x14, 0x1a, 0xff));
+        let c_bar_bg = theme_rgba_u32(th.and_then(|t| t.bar_bg.as_deref()), 0xff, (0x1c, 0x1c, 0x22, 0xff));
+        let c_act_hi = theme_rgba_u32(th.and_then(|t| t.active_hi.as_deref()), 0xff, (0x99, 0x99, 0xcc, 0xff));
+        let c_act_mid = theme_rgba_u32(th.and_then(|t| t.active_mid.as_deref()), 0xff, (0x66, 0x66, 0x99, 0xff));
+        let c_act_lo = theme_rgba_u32(th.and_then(|t| t.active_lo.as_deref()), 0xff, (0x33, 0x33, 0x66, 0xff));
+        let c_act_fg = theme_text(th.and_then(|t| t.active_fg.as_deref()), (0xff, 0xff, 0xff));
+        let c_nrm_hi = theme_rgba_u32(th.and_then(|t| t.normal_hi.as_deref()), 0xff, (0x55, 0x55, 0x66, 0xff));
+        let c_nrm_lo = theme_rgba_u32(th.and_then(|t| t.normal_lo.as_deref()), 0xff, (0x1e, 0x1e, 0x26, 0xff));
+        let c_ai_bg = theme_rgba_u32(th.and_then(|t| t.tab_act_inact_bg.as_deref()), 0xff, (0x3f, 0x3f, 0x52, 0xff));
+        let c_ai_hi = theme_rgba_u32(th.and_then(|t| t.tab_act_inact_hi.as_deref()), 0xff, (0x5c, 0x5c, 0x78, 0xff));
+        let c_ai_lo = theme_rgba_u32(th.and_then(|t| t.tab_act_inact_lo.as_deref()), 0xff, (0x26, 0x26, 0x33, 0xff));
+        let c_ai_fg = theme_text(th.and_then(|t| t.tab_act_inact_fg.as_deref()), (0xc8, 0xc8, 0xdc));
+        let c_ua_bg = theme_rgba_u32(th.and_then(|t| t.tab_unf_act_bg.as_deref()), 0xff, (0x46, 0x46, 0x5c, 0xff));
+        let c_ua_hi = theme_rgba_u32(th.and_then(|t| t.tab_unf_act_hi.as_deref()), 0xff, (0x66, 0x66, 0x80, 0xff));
+        let c_ua_lo = theme_rgba_u32(th.and_then(|t| t.tab_unf_act_lo.as_deref()), 0xff, (0x2a, 0x2a, 0x38, 0xff));
+        let c_ua_fg = theme_text(th.and_then(|t| t.tab_unf_act_fg.as_deref()), (0xe0, 0xe0, 0xf0));
+        let c_ui_bg = theme_rgba_u32(th.and_then(|t| t.tab_unf_inact_bg.as_deref()), 0xff, (0x28, 0x28, 0x32, 0xff));
+        let c_ui_hi = theme_rgba_u32(th.and_then(|t| t.tab_unf_inact_hi.as_deref()), 0xff, (0x3e, 0x3e, 0x4e, 0xff));
+        let c_ui_lo = theme_rgba_u32(th.and_then(|t| t.tab_unf_inact_lo.as_deref()), 0xff, (0x18, 0x18, 0x20, 0xff));
+        let c_ui_fg = theme_text(th.and_then(|t| t.tab_unf_inact_fg.as_deref()), (0x8a, 0x8a, 0x9e));
+        let c_emp_bg = theme_rgba_u32(th.and_then(|t| t.tab_empty_act_bg.as_deref()), 0xff, (0x48, 0x48, 0x6c, 0xff));
+        let c_urg_sel = theme_rgba_u32(th.and_then(|t| t.urgent_tab_sel_bg.as_deref()), 0xff, (0xb0, 0x30, 0x30, 0xff));
+        let c_urg_uns = theme_rgba_u32(th.and_then(|t| t.urgent_tab_unsel_bg.as_deref()), 0xff, (0x90, 0x10, 0x10, 0xff));
+        let c_urg_bdr = theme_rgba_u32(th.and_then(|t| t.urgent_tab_border.as_deref()), 0xff, (0xc0, 0x40, 0x40, 0xff));
 
         let bw = px_w as i32;
         let bh = px_h as i32;
@@ -1195,14 +1434,16 @@ impl TopBarRenderer {
                 row_key: String::new(),
             });
 
-            // Client well background (#14141A)
-            blend_solid_rect(&mut buf, bw, bh, x0, y0, x1, y1, (0x14, 0x14, 0x1a, 0xff));
+            // Client well background (skip when wallpaper transparency is enabled)
+            if !s.bg_wallpaper {
+                blend_solid_rect(&mut buf, bw, bh, x0, y0, x1, y1, c_frame_bg);
+            }
 
             // Outer beveled border around frame
             let (f_hi, f_lo) = if f.active {
-                ((0x99, 0x99, 0xcc, 0xff), (0x33, 0x33, 0x66, 0xff))
+                (c_act_hi, c_act_lo)
             } else {
-                ((0x55, 0x55, 0x66, 0xff), (0x1e, 0x1e, 0x26, 0xff))
+                (c_nrm_hi, c_nrm_lo)
             };
             draw_beveled_box_argb(&mut buf, bw, bh, x0, y0, x1, y1, None, f_hi, f_lo, bevel);
 
@@ -1215,7 +1456,7 @@ impl TopBarRenderer {
                 let hdr_bottom = ((s.header_pad_bottom() as f32) * scale).round() as i32;
                 let row_h = ((TOP_BAR_LOGICAL_HEIGHT as f32) * scale).ceil().max(16.0) as i32;
                 let band_h = (row_h + hdr_top + hdr_bottom).min(fh);
-                blend_solid_rect(&mut buf, bw, bh, x0, y0, x1, y0 + band_h, (0x1c, 0x1c, 0x22, 0xff));
+                blend_solid_rect(&mut buf, bw, bh, x0, y0, x1, y0 + band_h, c_bar_bg);
                 let cy0 = y0 + hdr_top.min(band_h);
                 let cy1 = (cy0 + row_h).min(y0 + band_h);
                 let muted = !s.base_header_type().eq_ignore_ascii_case("top_bar_active")
@@ -1260,46 +1501,26 @@ impl TopBarRenderer {
                     let is_urgent = !f.tabs.is_empty() && f.urgent_tabs.get(i).copied().unwrap_or(false);
                     let (bg, hi, lo, fg) = if is_urgent {
                         (
-                            if is_sel { (0x90, 0x10, 0x10, 0xff) } else { (0x5c, 0x10, 0x10, 0xff) },
-                            (0xe0, 0x40, 0x40, 0xff),
-                            (0xe0, 0x40, 0x40, 0xff),
+                            if is_sel { c_urg_sel } else { c_urg_uns },
+                            c_urg_bdr,
+                            c_urg_bdr,
                             if is_sel { TextColor::rgb(0xff, 0xff, 0xff) } else { TextColor::rgb(0xee, 0xee, 0xee) },
                         )
                     } else if muted {
                         (
-                            if is_sel { (0x46, 0x46, 0x5c, 0xff) } else { (0x28, 0x28, 0x32, 0xff) },
-                            if is_sel { (0x66, 0x66, 0x80, 0xff) } else { (0x3e, 0x3e, 0x4e, 0xff) },
-                            if is_sel { (0x2a, 0x2a, 0x38, 0xff) } else { (0x18, 0x18, 0x20, 0xff) },
-                            TextColor::rgb(0x8a, 0x8a, 0x9e),
+                            if is_sel { c_ua_bg } else { c_ui_bg },
+                            if is_sel { c_ua_hi } else { c_ui_hi },
+                            if is_sel { c_ua_lo } else { c_ui_lo },
+                            c_ui_fg,
                         )
                     } else if f.active && is_sel {
-                        (
-                            (0x66, 0x66, 0x99, 0xff),
-                            (0x99, 0x99, 0xcc, 0xff),
-                            (0x33, 0x33, 0x66, 0xff),
-                            TextColor::rgb(0xff, 0xff, 0xff),
-                        )
+                        (c_act_mid, c_act_hi, c_act_lo, c_act_fg)
                     } else if f.active {
-                        (
-                            (0x3f, 0x3f, 0x52, 0xff),
-                            (0x5f, 0x5f, 0x74, 0xff),
-                            (0x23, 0x23, 0x2e, 0xff),
-                            TextColor::rgb(0xc8, 0xc8, 0xdc),
-                        )
+                        (c_ai_bg, c_ai_hi, c_ai_lo, c_ai_fg)
                     } else if is_sel {
-                        (
-                            (0x46, 0x46, 0x5c, 0xff),
-                            (0x66, 0x66, 0x80, 0xff),
-                            (0x2a, 0x2a, 0x38, 0xff),
-                            TextColor::rgb(0xe0, 0xe0, 0xf0),
-                        )
+                        (c_ua_bg, c_ua_hi, c_ua_lo, c_ua_fg)
                     } else {
-                        (
-                            (0x28, 0x28, 0x32, 0xff),
-                            (0x3e, 0x3e, 0x4e, 0xff),
-                            (0x18, 0x18, 0x20, 0xff),
-                            TextColor::rgb(0x8a, 0x8a, 0x9e),
-                        )
+                        (c_ui_bg, c_ui_hi, c_ui_lo, c_ui_fg)
                     };
                     if !f.tabs.is_empty() {
                         self.bg_hits.push(HudHitRegion {
@@ -1330,19 +1551,9 @@ impl TopBarRenderer {
 
             if f.tabs.is_empty() {
                 let (bg, hi, lo, fg) = if f.active {
-                    (
-                        (0x48, 0x48, 0x6c, 0xff),
-                        (0x99, 0x99, 0xcc, 0xff),
-                        (0x33, 0x33, 0x66, 0xff),
-                        TextColor::rgb(0xd8, 0xd8, 0xf0),
-                    )
+                    (c_emp_bg, c_act_hi, c_act_lo, c_ua_fg)
                 } else {
-                    (
-                        (0x28, 0x28, 0x32, 0xff),
-                        (0x3e, 0x3e, 0x4e, 0xff),
-                        (0x18, 0x18, 0x20, 0xff),
-                        TextColor::rgb(0x78, 0x78, 0x8c),
-                    )
+                    (c_ui_bg, c_ui_hi, c_ui_lo, c_ui_fg)
                 };
                 draw_beveled_box_argb(&mut buf, bw, bh, x0, y0, x1, sy1, Some(bg), hi, lo, bevel);
                 self.draw_centered_tab_text_argb(
@@ -1382,13 +1593,9 @@ impl TopBarRenderer {
                     let is_urgent = f.urgent_tabs.get(i).copied().unwrap_or(false);
                     let (bg, hi, lo, fg) = if is_urgent {
                         (
-                            if is_sel {
-                                (0xb0, 0x30, 0x30, 0xff)
-                            } else {
-                                (0x90, 0x10, 0x10, 0xff)
-                            },
-                            (0xc0, 0x40, 0x40, 0xff),
-                            (0xc0, 0x40, 0x40, 0xff),
+                            if is_sel { c_urg_sel } else { c_urg_uns },
+                            c_urg_bdr,
+                            c_urg_bdr,
                             if is_sel {
                                 TextColor::rgb(0xff, 0xff, 0xff)
                             } else {
@@ -1396,33 +1603,13 @@ impl TopBarRenderer {
                             },
                         )
                     } else if f.active && is_sel {
-                        (
-                            (0x66, 0x66, 0x99, 0xff),
-                            (0x99, 0x99, 0xcc, 0xff),
-                            (0x33, 0x33, 0x66, 0xff),
-                            TextColor::rgb(0xff, 0xff, 0xff),
-                        )
+                        (c_act_mid, c_act_hi, c_act_lo, c_act_fg)
                     } else if f.active {
-                        (
-                            (0x3f, 0x3f, 0x52, 0xff),
-                            (0x5c, 0x5c, 0x78, 0xff),
-                            (0x26, 0x26, 0x33, 0xff),
-                            TextColor::rgb(0xc8, 0xc8, 0xdc),
-                        )
+                        (c_ai_bg, c_ai_hi, c_ai_lo, c_ai_fg)
                     } else if is_sel {
-                        (
-                            (0x46, 0x46, 0x5c, 0xff),
-                            (0x66, 0x66, 0x80, 0xff),
-                            (0x2a, 0x2a, 0x38, 0xff),
-                            TextColor::rgb(0xe0, 0xe0, 0xf0),
-                        )
+                        (c_ua_bg, c_ua_hi, c_ua_lo, c_ua_fg)
                     } else {
-                        (
-                            (0x28, 0x28, 0x32, 0xff),
-                            (0x3e, 0x3e, 0x4e, 0xff),
-                            (0x18, 0x18, 0x20, 0xff),
-                            TextColor::rgb(0x8a, 0x8a, 0x9e),
-                        )
+                        (c_ui_bg, c_ui_hi, c_ui_lo, c_ui_fg)
                     };
                     draw_beveled_box_argb(&mut buf, bw, bh, sx0, y0, sx1, sy1, Some(bg), hi, lo, bevel);
                     if f.tagged_tabs.get(i).copied().unwrap_or(false) {
@@ -1511,6 +1698,23 @@ impl TopBarRenderer {
             });
         }
 
+        let th = s.theme.as_ref();
+        let d_act_bg = theme_rgba_u32(th.and_then(|t| t.dec_active_bg.as_deref()), 0xff, (0x34, 0x5f, 0x0c, 0xff));
+        let d_act_out = theme_rgba_u32(th.and_then(|t| t.dec_active_outer.as_deref()), 0xff, (0x78, 0x91, 0x61, 0xff));
+        let d_act_fg = theme_text(th.and_then(|t| t.dec_active_fg.as_deref()), (0xff, 0xff, 0xff));
+        let d_ai_bg = theme_rgba_u32(th.and_then(|t| t.dec_active_inact_bg.as_deref()), 0xff, (0x2b, 0x4f, 0x0a, 0xff));
+        let d_ai_out = theme_rgba_u32(th.and_then(|t| t.dec_active_inact_outer.as_deref()), 0xff, (0x6c, 0x82, 0x57, 0xff));
+        let d_ai_fg = theme_text(th.and_then(|t| t.dec_active_inact_fg.as_deref()), (0xab, 0xab, 0xab));
+        let d_nrm_bg = theme_rgba_u32(th.and_then(|t| t.dec_normal_bg.as_deref()), 0xff, (0x32, 0x32, 0x32, 0xff));
+        let d_nrm_out = theme_rgba_u32(th.and_then(|t| t.dec_normal_outer.as_deref()), 0xff, (0x60, 0x60, 0x60, 0xff));
+        let d_nrm_fg = theme_text(th.and_then(|t| t.dec_normal_fg.as_deref()), (0x89, 0x89, 0x89));
+        let d_ni_bg = theme_rgba_u32(th.and_then(|t| t.dec_normal_inact_bg.as_deref()), 0xff, (0x1f, 0x1f, 0x1f, 0xff));
+        let d_ni_out = d_nrm_out;
+        let d_ni_fg = d_nrm_fg;
+        let d_urg_bg = theme_rgba_u32(th.and_then(|t| t.dec_urgent_bg.as_deref()), 0xff, (0x78, 0x11, 0xa1, 0xff));
+        let d_urg_out = theme_rgba_u32(th.and_then(|t| t.dec_urgent_outer.as_deref()), 0xff, (0x9a, 0x65, 0xb0, 0xff));
+        let d_urg_fg = theme_text(th.and_then(|t| t.dec_urgent_fg.as_deref()), (0xff, 0xff, 0xff));
+
         let mut ordered: Vec<&LiveHudTitleBar> = s.title_bars.iter().collect();
         ordered.sort_by_key(|tb| tb.active);
 
@@ -1531,11 +1735,7 @@ impl TopBarRenderer {
             let count = tb.tabs.len();
             let active_idx = tb.active_tab.min(count - 1);
             let seg_w = (fw as f32) / (count as f32);
-            let bottom_scheme_outer = if tb.active {
-                (0x78, 0x91, 0x61, 0xff)
-            } else {
-                (0x60, 0x60, 0x60, 0xff)
-            };
+            let bottom_scheme_outer = if tb.active { d_act_out } else { d_nrm_out };
 
             for (i, raw_label) in tb.tabs.iter().enumerate() {
                 let sx0 = x0 + ((i as f32) * seg_w).round() as i32;
@@ -1568,35 +1768,15 @@ impl TopBarRenderer {
                 let is_pseudo = tb.pseudo_tabs.get(i).copied().unwrap_or(false);
 
                 let (bg, outer, fg) = if is_urgent {
-                    (
-                        (0x78, 0x11, 0xa1, 0xff),
-                        (0x9a, 0x65, 0xb0, 0xff),
-                        TextColor::rgb(0xff, 0xff, 0xff),
-                    )
+                    (d_urg_bg, d_urg_out, d_urg_fg)
                 } else if tb.active && is_sel {
-                    (
-                        (0x34, 0x5f, 0x0c, 0xff),
-                        (0x78, 0x91, 0x61, 0xff),
-                        TextColor::rgb(0xff, 0xff, 0xff),
-                    )
+                    (d_act_bg, d_act_out, d_act_fg)
                 } else if tb.active {
-                    (
-                        (0x2b, 0x4f, 0x0a, 0xff),
-                        (0x6c, 0x82, 0x57, 0xff),
-                        TextColor::rgb(0xab, 0xab, 0xab),
-                    )
+                    (d_ai_bg, d_ai_out, d_ai_fg)
                 } else if is_sel {
-                    (
-                        (0x32, 0x32, 0x32, 0xff),
-                        (0x60, 0x60, 0x60, 0xff),
-                        TextColor::rgb(0x89, 0x89, 0x89),
-                    )
+                    (d_nrm_bg, d_nrm_out, d_nrm_fg)
                 } else {
-                    (
-                        (0x1f, 0x1f, 0x1f, 0xff),
-                        (0x60, 0x60, 0x60, 0xff),
-                        TextColor::rgb(0x89, 0x89, 0x89),
-                    )
+                    (d_ni_bg, d_ni_out, d_ni_fg)
                 };
 
                 // Fill tab background
@@ -1607,11 +1787,7 @@ impl TopBarRenderer {
                 blend_solid_rect(buf, bw, bh, (sx1 - border_t).max(sx0), y0, sx1, y1, outer);
                 // Unselected tabs in tabbed_max draw scheme.outer_color along bottom
                 if !is_sel {
-                    let bot_c = if is_urgent {
-                        (0x9a, 0x65, 0xb0, 0xff)
-                    } else {
-                        bottom_scheme_outer
-                    };
+                    let bot_c = if is_urgent { d_urg_out } else { bottom_scheme_outer };
                     blend_solid_rect(buf, bw, bh, sx0, (y1 - border_t).max(y0), sx1, y1, bot_c);
                 }
 
@@ -1797,51 +1973,51 @@ impl TopBarRenderer {
         let px_h = ((logical_h as f32) * scale).ceil().max(16.0) as u32;
 
         let is_notion = snap.is_some_and(|s| s.is_notion());
-        let bar_bg = if is_notion {
-            Color::from_rgba8(0x1c, 0x1c, 0x22, 0xff)
-        } else {
-            Color::from_rgba8(0x10, 0x10, 0x10, 0xff)
-        };
-        let active_tag_bg = if is_notion {
-            Color::from_rgba8(0x66, 0x66, 0x99, 0xff)
-        } else {
-            Color::from_rgba8(0x34, 0x5f, 0x0c, 0xff)
-        };
-        let urgent_tag_bg = if is_notion {
-            Color::from_rgba8(0x90, 0x10, 0x10, 0xff)
-        } else {
-            Color::from_rgba8(0xd6, 0x15, 0x6c, 0xff)
-        };
-        let visible_tag_bg = if is_notion {
-            Color::from_rgba8(0x48, 0x48, 0x68, 0xff)
-        } else {
-            Color::from_rgba8(0x9c, 0xa6, 0x68, 0xff)
-        };
-        let visible_tag_fg = if is_notion {
-            TextColor::rgb(0xe0, 0xe0, 0xf0)
-        } else {
-            TextColor::rgb(0x14, 0x14, 0x14)
-        };
-        let empty_tag_fg = if is_notion {
-            TextColor::rgb(0x7a, 0x7a, 0x8c)
-        } else {
-            TextColor::rgb(0xab, 0xab, 0xab)
-        };
-        let sep_color = if is_notion {
-            TextColor::rgb(0x66, 0x66, 0x99)
-        } else {
-            TextColor::rgb(0x34, 0x5f, 0x0c)
-        };
-        let title_fg = if is_notion {
-            TextColor::rgb(0xe8, 0xe8, 0xf4)
-        } else {
-            TextColor::rgb(0xef, 0xef, 0xef)
-        };
-        let date_mid_fg = if is_notion {
-            TextColor::rgb(0x88, 0x88, 0xa0)
-        } else {
-            TextColor::rgb(0x90, 0x90, 0x90)
-        };
+        let th = snap.and_then(|s| s.theme.as_ref());
+        let bar_bg = theme_skia(
+            th.and_then(|t| t.bar_bg.as_deref()),
+            if is_notion { (0x1c, 0x1c, 0x22, 0xff) } else { (0x10, 0x10, 0x10, 0xff) },
+        );
+        let active_tag_bg = theme_skia(
+            th.and_then(|t| t.tag_active_bg.as_deref()),
+            if is_notion { (0x66, 0x66, 0x99, 0xff) } else { (0x34, 0x5f, 0x0c, 0xff) },
+        );
+        let active_tag_fg = theme_text(
+            th.and_then(|t| t.tag_active_fg.as_deref()),
+            (0xff, 0xff, 0xff),
+        );
+        let urgent_tag_bg = theme_skia(
+            th.and_then(|t| t.tag_urgent_bg.as_deref()),
+            if is_notion { (0x90, 0x10, 0x10, 0xff) } else { (0xd6, 0x15, 0x6c, 0xff) },
+        );
+        let visible_tag_bg = theme_skia(
+            th.and_then(|t| t.tag_visible_bg.as_deref()),
+            if is_notion { (0x48, 0x48, 0x68, 0xff) } else { (0x9c, 0xa6, 0x68, 0xff) },
+        );
+        let visible_tag_fg = theme_text(
+            th.and_then(|t| t.tag_visible_fg.as_deref()),
+            if is_notion { (0xe0, 0xe0, 0xf0) } else { (0x14, 0x14, 0x14) },
+        );
+        let occupied_tag_fg = theme_text(
+            th.and_then(|t| t.tag_occupied_fg.as_deref()),
+            (0xff, 0xff, 0xff),
+        );
+        let empty_tag_fg = theme_text(
+            th.and_then(|t| t.tag_empty_fg.as_deref()),
+            if is_notion { (0x7a, 0x7a, 0x8c) } else { (0xab, 0xab, 0xab) },
+        );
+        let sep_color = theme_text(
+            th.and_then(|t| t.sep_fg.as_deref()),
+            if is_notion { (0x66, 0x66, 0x99) } else { (0x34, 0x5f, 0x0c) },
+        );
+        let title_fg = theme_text(
+            th.and_then(|t| t.title_fg.as_deref()),
+            if is_notion { (0xe8, 0xe8, 0xf4) } else { (0xef, 0xef, 0xef) },
+        );
+        let date_mid_fg = theme_text(
+            th.and_then(|t| t.date_mid_fg.as_deref()),
+            if is_notion { (0x88, 0x88, 0xa0) } else { (0x90, 0x90, 0x90) },
+        );
 
         let mut pixmap = Pixmap::new(px_w, px_h)?;
         pixmap.fill(bar_bg);
@@ -1874,7 +2050,7 @@ impl TopBarRenderer {
                         text_y,
                         font_size,
                         line_h,
-                        TextColor::rgb(0xff, 0xff, 0xff),
+                        active_tag_fg,
                     );
                 } else if w.urgent {
                     fill_rect(&mut pixmap, cursor_x, content_y, pill_w, content_h, urgent_tag_bg);
@@ -1900,7 +2076,7 @@ impl TopBarRenderer {
                     );
                 } else {
                     let fg = if w.count > 0 {
-                        TextColor::rgb(0xff, 0xff, 0xff)
+                        occupied_tag_fg
                     } else {
                         empty_tag_fg
                     };
@@ -2185,6 +2361,7 @@ impl TopBarRenderer {
                         &mut pixmap,
                         ht,
                         false,
+                        s.theme.as_ref(),
                         scale,
                         px_w as f32,
                         content_y,
@@ -2256,7 +2433,10 @@ impl TopBarRenderer {
         let px_w = ((logical_w as f32) * scale).ceil().max(1.0) as u32;
         let px_h = ((logical_h as f32) * scale).ceil().max(16.0) as u32;
         let mut pixmap = Pixmap::new(px_w, px_h)?;
-        pixmap.fill(Color::from_rgba8(0x1c, 0x1c, 0x22, 0xff));
+        pixmap.fill(theme_skia(
+            snap.theme.as_ref().and_then(|t| t.bar_bg.as_deref()),
+            (0x1c, 0x1c, 0x22, 0xff),
+        ));
 
         let bar_h = px_h as f32;
         let base_ht = snap.base_header_type();
@@ -2293,6 +2473,7 @@ impl TopBarRenderer {
                 &mut pixmap,
                 ht,
                 true,
+                snap.theme.as_ref(),
                 scale,
                 px_w as f32,
                 hdr_y,
@@ -2333,7 +2514,10 @@ impl TopBarRenderer {
         let px_w = ((logical_w as f32) * scale).ceil().max(1.0) as u32;
         let px_h = ((logical_h as f32) * scale).ceil().max(16.0) as u32;
         let mut pixmap = Pixmap::new(px_w, px_h)?;
-        pixmap.fill(Color::from_rgba8(0x1c, 0x1c, 0x22, 0xff));
+        pixmap.fill(theme_skia(
+            snap.theme.as_ref().and_then(|t| t.bar_bg.as_deref()),
+            (0x1c, 0x1c, 0x22, 0xff),
+        ));
 
         let hdr_bottom_px = (snap.header_pad_bottom() as f32) * scale;
         let bar_h = ((px_h as f32) - hdr_bottom_px).max(1.0);
@@ -2420,6 +2604,7 @@ impl TopBarRenderer {
             let row_key = format!("tile:{}", f.id);
             self.draw_positioned_row(
                 pixmap,
+                snap.theme.as_ref(),
                 &f.tabs,
                 f.active_tab,
                 f.active,
@@ -2485,6 +2670,7 @@ impl TopBarRenderer {
                 };
                 self.draw_positioned_row(
                     pixmap,
+                    snap.theme.as_ref(),
                     &b.tabs,
                     b.active_tab,
                     b.active,
@@ -2512,6 +2698,7 @@ impl TopBarRenderer {
     fn draw_positioned_row(
         &mut self,
         pixmap: &mut Pixmap,
+        th: Option<&LiveHudTheme>,
         tabs: &[String],
         active_idx: usize,
         group_active: bool,
@@ -2645,9 +2832,9 @@ impl TopBarRenderer {
             let is_tag = tagged.get(i).copied().unwrap_or(false);
             let is_urg = urgent.get(i).copied().unwrap_or(false);
             let (bg, hi, lo, fg) = if is_urg {
-                let sel_bg = Color::from_rgba8(0xb0, 0x30, 0x30, 0xff);
-                let unsel_bg = Color::from_rgba8(0x90, 0x10, 0x10, 0xff);
-                let border = Color::from_rgba8(0xc0, 0x40, 0x40, 0xff);
+                let sel_bg = theme_skia(th.and_then(|t| t.urgent_tab_sel_bg.as_deref()), (0xb0, 0x30, 0x30, 0xff));
+                let unsel_bg = theme_skia(th.and_then(|t| t.urgent_tab_unsel_bg.as_deref()), (0x90, 0x10, 0x10, 0xff));
+                let border = theme_skia(th.and_then(|t| t.urgent_tab_border.as_deref()), (0xc0, 0x40, 0x40, 0xff));
                 (
                     if is_sel { sel_bg } else { unsel_bg },
                     border,
@@ -2656,38 +2843,38 @@ impl TopBarRenderer {
                 )
             } else if muted || empty {
                 (
-                    Color::from_rgba8(0x28, 0x28, 0x32, 0xff),
-                    Color::from_rgba8(0x3e, 0x3e, 0x4e, 0xff),
-                    Color::from_rgba8(0x18, 0x18, 0x20, 0xff),
-                    TextColor::rgb(0x8a, 0x8a, 0x9e),
+                    theme_skia(th.and_then(|t| t.tab_unf_inact_bg.as_deref()), (0x28, 0x28, 0x32, 0xff)),
+                    theme_skia(th.and_then(|t| t.tab_unf_inact_hi.as_deref()), (0x3e, 0x3e, 0x4e, 0xff)),
+                    theme_skia(th.and_then(|t| t.tab_unf_inact_lo.as_deref()), (0x18, 0x18, 0x20, 0xff)),
+                    theme_text(th.and_then(|t| t.tab_unf_inact_fg.as_deref()), (0x8a, 0x8a, 0x9e)),
                 )
             } else if group_active && is_sel {
                 (
-                    Color::from_rgba8(0x66, 0x66, 0x99, 0xff),
-                    Color::from_rgba8(0x99, 0x99, 0xcc, 0xff),
-                    Color::from_rgba8(0x33, 0x33, 0x66, 0xff),
-                    TextColor::rgb(0xff, 0xff, 0xff),
+                    theme_skia(th.and_then(|t| t.active_mid.as_deref()), (0x66, 0x66, 0x99, 0xff)),
+                    theme_skia(th.and_then(|t| t.active_hi.as_deref()), (0x99, 0x99, 0xcc, 0xff)),
+                    theme_skia(th.and_then(|t| t.active_lo.as_deref()), (0x33, 0x33, 0x66, 0xff)),
+                    theme_text(th.and_then(|t| t.active_fg.as_deref()), (0xff, 0xff, 0xff)),
                 )
             } else if group_active {
                 (
-                    Color::from_rgba8(0x3f, 0x3f, 0x52, 0xff),
-                    Color::from_rgba8(0x5c, 0x5c, 0x78, 0xff),
-                    Color::from_rgba8(0x26, 0x26, 0x33, 0xff),
-                    TextColor::rgb(0xc8, 0xc8, 0xdc),
+                    theme_skia(th.and_then(|t| t.tab_act_inact_bg.as_deref()), (0x3f, 0x3f, 0x52, 0xff)),
+                    theme_skia(th.and_then(|t| t.tab_act_inact_hi.as_deref()), (0x5c, 0x5c, 0x78, 0xff)),
+                    theme_skia(th.and_then(|t| t.tab_act_inact_lo.as_deref()), (0x26, 0x26, 0x33, 0xff)),
+                    theme_text(th.and_then(|t| t.tab_act_inact_fg.as_deref()), (0xc8, 0xc8, 0xdc)),
                 )
             } else if is_sel {
                 (
-                    Color::from_rgba8(0x46, 0x46, 0x5c, 0xff),
-                    Color::from_rgba8(0x66, 0x66, 0x80, 0xff),
-                    Color::from_rgba8(0x2a, 0x2a, 0x38, 0xff),
-                    TextColor::rgb(0xe0, 0xe0, 0xf0),
+                    theme_skia(th.and_then(|t| t.tab_unf_act_bg.as_deref()), (0x46, 0x46, 0x5c, 0xff)),
+                    theme_skia(th.and_then(|t| t.tab_unf_act_hi.as_deref()), (0x66, 0x66, 0x80, 0xff)),
+                    theme_skia(th.and_then(|t| t.tab_unf_act_lo.as_deref()), (0x2a, 0x2a, 0x38, 0xff)),
+                    theme_text(th.and_then(|t| t.tab_unf_act_fg.as_deref()), (0xe0, 0xe0, 0xf0)),
                 )
             } else {
                 (
-                    Color::from_rgba8(0x28, 0x28, 0x32, 0xff),
-                    Color::from_rgba8(0x3e, 0x3e, 0x4e, 0xff),
-                    Color::from_rgba8(0x18, 0x18, 0x20, 0xff),
-                    TextColor::rgb(0x8a, 0x8a, 0x9e),
+                    theme_skia(th.and_then(|t| t.tab_unf_inact_bg.as_deref()), (0x28, 0x28, 0x32, 0xff)),
+                    theme_skia(th.and_then(|t| t.tab_unf_inact_hi.as_deref()), (0x3e, 0x3e, 0x4e, 0xff)),
+                    theme_skia(th.and_then(|t| t.tab_unf_inact_lo.as_deref()), (0x18, 0x18, 0x20, 0xff)),
+                    theme_text(th.and_then(|t| t.tab_unf_inact_fg.as_deref()), (0x8a, 0x8a, 0x9e)),
                 )
             };
             fill_rect(pixmap, gx, y, seg_w, h, bg);
@@ -2748,6 +2935,7 @@ impl TopBarRenderer {
         pixmap: &mut Pixmap,
         ht: &LiveHudHeaderTabs,
         is_notion: bool,
+        th: Option<&LiveHudTheme>,
         scale: f32,
         px_w: f32,
         bar_y: f32,
@@ -2835,74 +3023,78 @@ impl TopBarRenderer {
                 let (bg, hi, lo, fg) = if is_notion {
                     if is_urg {
                         (
-                            Color::from_rgba8(if is_sel { 0xb0 } else { 0x90 }, if is_sel { 0x30 } else { 0x10 }, if is_sel { 0x30 } else { 0x10 }, 0xff),
-                            Color::from_rgba8(0xc0, 0x40, 0x40, 0xff),
-                            Color::from_rgba8(0xc0, 0x40, 0x40, 0xff),
+                            if is_sel {
+                                theme_skia(th.and_then(|t| t.urgent_tab_sel_bg.as_deref()), (0xb0, 0x30, 0x30, 0xff))
+                            } else {
+                                theme_skia(th.and_then(|t| t.urgent_tab_unsel_bg.as_deref()), (0x90, 0x10, 0x10, 0xff))
+                            },
+                            theme_skia(th.and_then(|t| t.urgent_tab_border.as_deref()), (0xc0, 0x40, 0x40, 0xff)),
+                            theme_skia(th.and_then(|t| t.urgent_tab_border.as_deref()), (0xc0, 0x40, 0x40, 0xff)),
                             TextColor::rgb(0xff, 0xff, 0xff),
                         )
                     } else if ht.active && is_sel {
                         (
-                            Color::from_rgba8(0x66, 0x66, 0x99, 0xff),
-                            Color::from_rgba8(0x99, 0x99, 0xcc, 0xff),
-                            Color::from_rgba8(0x33, 0x33, 0x66, 0xff),
-                            TextColor::rgb(0xff, 0xff, 0xff),
+                            theme_skia(th.and_then(|t| t.active_mid.as_deref()), (0x66, 0x66, 0x99, 0xff)),
+                            theme_skia(th.and_then(|t| t.active_hi.as_deref()), (0x99, 0x99, 0xcc, 0xff)),
+                            theme_skia(th.and_then(|t| t.active_lo.as_deref()), (0x33, 0x33, 0x66, 0xff)),
+                            theme_text(th.and_then(|t| t.active_fg.as_deref()), (0xff, 0xff, 0xff)),
                         )
                     } else if ht.active {
                         (
-                            Color::from_rgba8(0x3f, 0x3f, 0x52, 0xff),
-                            Color::from_rgba8(0x5c, 0x5c, 0x78, 0xff),
-                            Color::from_rgba8(0x26, 0x26, 0x33, 0xff),
-                            TextColor::rgb(0xc8, 0xc8, 0xdc),
+                            theme_skia(th.and_then(|t| t.tab_act_inact_bg.as_deref()), (0x3f, 0x3f, 0x52, 0xff)),
+                            theme_skia(th.and_then(|t| t.tab_act_inact_hi.as_deref()), (0x5c, 0x5c, 0x78, 0xff)),
+                            theme_skia(th.and_then(|t| t.tab_act_inact_lo.as_deref()), (0x26, 0x26, 0x33, 0xff)),
+                            theme_text(th.and_then(|t| t.tab_act_inact_fg.as_deref()), (0xc8, 0xc8, 0xdc)),
                         )
                     } else if is_sel {
                         (
-                            Color::from_rgba8(0x46, 0x46, 0x5c, 0xff),
-                            Color::from_rgba8(0x66, 0x66, 0x80, 0xff),
-                            Color::from_rgba8(0x2a, 0x2a, 0x38, 0xff),
-                            TextColor::rgb(0xe0, 0xe0, 0xf0),
+                            theme_skia(th.and_then(|t| t.tab_unf_act_bg.as_deref()), (0x46, 0x46, 0x5c, 0xff)),
+                            theme_skia(th.and_then(|t| t.tab_unf_act_hi.as_deref()), (0x66, 0x66, 0x80, 0xff)),
+                            theme_skia(th.and_then(|t| t.tab_unf_act_lo.as_deref()), (0x2a, 0x2a, 0x38, 0xff)),
+                            theme_text(th.and_then(|t| t.tab_unf_act_fg.as_deref()), (0xe0, 0xe0, 0xf0)),
                         )
                     } else {
                         (
-                            Color::from_rgba8(0x28, 0x28, 0x32, 0xff),
-                            Color::from_rgba8(0x3e, 0x3e, 0x4e, 0xff),
-                            Color::from_rgba8(0x18, 0x18, 0x20, 0xff),
-                            TextColor::rgb(0x8a, 0x8a, 0x9e),
+                            theme_skia(th.and_then(|t| t.tab_unf_inact_bg.as_deref()), (0x28, 0x28, 0x32, 0xff)),
+                            theme_skia(th.and_then(|t| t.tab_unf_inact_hi.as_deref()), (0x3e, 0x3e, 0x4e, 0xff)),
+                            theme_skia(th.and_then(|t| t.tab_unf_inact_lo.as_deref()), (0x18, 0x18, 0x20, 0xff)),
+                            theme_text(th.and_then(|t| t.tab_unf_inact_fg.as_deref()), (0x8a, 0x8a, 0x9e)),
                         )
                     }
                 } else if is_urg {
                     (
-                        Color::from_rgba8(0xd6, 0x15, 0x6c, 0xff),
-                        Color::from_rgba8(0xf0, 0x55, 0x96, 0xff),
-                        Color::from_rgba8(0x70, 0x0a, 0x36, 0xff),
+                        theme_skia(th.and_then(|t| t.tag_urgent_bg.as_deref()), (0xd6, 0x15, 0x6c, 0xff)),
+                        theme_skia(th.and_then(|t| t.dec_urgent_outer.as_deref()), (0xf0, 0x55, 0x96, 0xff)),
+                        theme_skia(th.and_then(|t| t.dec_urgent_bg.as_deref()), (0x70, 0x0a, 0x36, 0xff)),
                         TextColor::rgb(0xff, 0xff, 0xff),
                     )
                 } else if ht.active && is_sel {
                     (
-                        Color::from_rgba8(0x34, 0x5f, 0x0c, 0xff),
-                        Color::from_rgba8(0x5d, 0x9e, 0x1c, 0xff),
-                        Color::from_rgba8(0x1a, 0x32, 0x05, 0xff),
-                        TextColor::rgb(0xff, 0xff, 0xff),
+                        theme_skia(th.and_then(|t| t.tag_active_bg.as_deref()), (0x34, 0x5f, 0x0c, 0xff)),
+                        theme_skia(th.and_then(|t| t.dec_active_outer.as_deref()), (0x5d, 0x9e, 0x1c, 0xff)),
+                        theme_skia(th.and_then(|t| t.dec_active_inact_bg.as_deref()), (0x1a, 0x32, 0x05, 0xff)),
+                        theme_text(th.and_then(|t| t.tag_active_fg.as_deref()), (0xff, 0xff, 0xff)),
                     )
                 } else if ht.active {
                     (
-                        Color::from_rgba8(0x26, 0x26, 0x26, 0xff),
-                        Color::from_rgba8(0x42, 0x42, 0x42, 0xff),
-                        Color::from_rgba8(0x12, 0x12, 0x12, 0xff),
-                        TextColor::rgb(0xd8, 0xd8, 0xd8),
+                        theme_skia(th.and_then(|t| t.dec_normal_bg.as_deref()), (0x26, 0x26, 0x26, 0xff)),
+                        theme_skia(th.and_then(|t| t.dec_normal_outer.as_deref()), (0x42, 0x42, 0x42, 0xff)),
+                        theme_skia(th.and_then(|t| t.bar_bg.as_deref()), (0x12, 0x12, 0x12, 0xff)),
+                        theme_text(th.and_then(|t| t.title_fg.as_deref()), (0xd8, 0xd8, 0xd8)),
                     )
                 } else if is_sel {
                     (
-                        Color::from_rgba8(0x9c, 0xa6, 0x68, 0xff),
-                        Color::from_rgba8(0xc0, 0xca, 0x90, 0xff),
-                        Color::from_rgba8(0x52, 0x59, 0x30, 0xff),
-                        TextColor::rgb(0x14, 0x14, 0x14),
+                        theme_skia(th.and_then(|t| t.tag_visible_bg.as_deref()), (0x9c, 0xa6, 0x68, 0xff)),
+                        theme_skia(th.and_then(|t| t.dec_active_outer.as_deref()), (0xc0, 0xca, 0x90, 0xff)),
+                        theme_skia(th.and_then(|t| t.dec_normal_bg.as_deref()), (0x52, 0x59, 0x30, 0xff)),
+                        theme_text(th.and_then(|t| t.tag_visible_fg.as_deref()), (0x14, 0x14, 0x14)),
                     )
                 } else {
                     (
-                        Color::from_rgba8(0x1c, 0x1c, 0x1c, 0xff),
-                        Color::from_rgba8(0x32, 0x32, 0x32, 0xff),
-                        Color::from_rgba8(0x0d, 0x0d, 0x0d, 0xff),
-                        TextColor::rgb(0xab, 0xab, 0xab),
+                        theme_skia(th.and_then(|t| t.dec_normal_inact_bg.as_deref()), (0x1c, 0x1c, 0x1c, 0xff)),
+                        theme_skia(th.and_then(|t| t.dec_normal_outer.as_deref()), (0x32, 0x32, 0x32, 0xff)),
+                        theme_skia(th.and_then(|t| t.bar_bg.as_deref()), (0x0d, 0x0d, 0x0d, 0xff)),
+                        theme_text(th.and_then(|t| t.tag_empty_fg.as_deref()), (0xab, 0xab, 0xab)),
                     )
                 };
                 items.push(TabSeg {

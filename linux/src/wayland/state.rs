@@ -2232,9 +2232,52 @@ impl RiverAppState {
             .unwrap_or(false)
     }
 
+    fn active_border_colors(&self) -> ((u32, u32, u32, u32), (u32, u32, u32, u32)) {
+        let hs = self.host_state.borrow();
+        if let Ok(snap) = serde_json::from_str::<LiveHudSnapshot>(&hs.live_hud_json) {
+            let th = snap.theme.as_ref();
+            if snap.is_notion() {
+                let act = crate::ui::desktop_bg::parse_hex_river_border(
+                    th.and_then(|t| t.active_mid.as_deref()),
+                    0xff,
+                    (0x6600_0000, 0x6600_0000, 0x9900_0000, 0xff00_0000),
+                );
+                let nrm = crate::ui::desktop_bg::parse_hex_river_border(
+                    th.and_then(|t| t.normal_mid.as_deref()),
+                    0xdd,
+                    (0x3f00_0000, 0x3f00_0000, 0x5200_0000, 0xdd00_0000),
+                );
+                return (act, nrm);
+            }
+            let act = crate::ui::desktop_bg::parse_hex_river_border(
+                th.and_then(|t| t.dec_active_bg.as_deref()),
+                0xef,
+                (0x3400_0000, 0x5f00_0000, 0x0c00_0000, 0xef00_0000),
+            );
+            let nrm = crate::ui::desktop_bg::parse_hex_river_border(
+                th.and_then(|t| t.dec_normal_bg.as_deref()),
+                0xdd,
+                (0x3200_0000, 0x3200_0000, 0x3200_0000, 0xdd00_0000),
+            );
+            return (act, nrm);
+        }
+        drop(hs);
+        if self.is_notion_mode() {
+            (
+                (0x6600_0000, 0x6600_0000, 0x9900_0000, 0xff00_0000),
+                (0x3f00_0000, 0x3f00_0000, 0x5200_0000, 0xdd00_0000),
+            )
+        } else {
+            (
+                (0x3400_0000, 0x5f00_0000, 0x0c00_0000, 0xef00_0000),
+                (0x3200_0000, 0x3200_0000, 0x3200_0000, 0xdd00_0000),
+            )
+        }
+    }
+
     fn on_render_start(&mut self) {
         let ctx = RenderCtx;
-        let is_notion = self.is_notion_mode();
+        let (active_border_color, normal_border_color) = self.active_border_colors();
         let (border_w, focused_win, z_order, snaps) = {
             let st = self.host_state.borrow();
             (
@@ -2261,19 +2304,10 @@ impl RiverAppState {
                 let y = snap.frame.y.round() as i32 + bw;
                 ctx.set_node_position(&h.node, x, y);
 
-                // Match active WM theme:
-                // - fakeNotionWM (look_newviolet): #666699ff active, #3f3f52dd normal
-                // - herbstluftwm:                  #345F0Cef active, #323232dd normal
-                let color = if is_notion {
-                    if focused_win == Some(*id) {
-                        (0x6600_0000, 0x6600_0000, 0x9900_0000, 0xff00_0000)
-                    } else {
-                        (0x3f00_0000, 0x3f00_0000, 0x5200_0000, 0xdd00_0000)
-                    }
-                } else if focused_win == Some(*id) {
-                    (0x3400_0000, 0x5f00_0000, 0x0c00_0000, 0xef00_0000)
+                let color = if focused_win == Some(*id) {
+                    active_border_color
                 } else {
-                    (0x3200_0000, 0x3200_0000, 0x3200_0000, 0xdd00_0000)
+                    normal_border_color
                 };
                 ctx.set_window_borders(&h.win, bw, color);
 

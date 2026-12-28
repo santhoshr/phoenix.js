@@ -16,6 +16,78 @@ export type HeaderType =
   | 'hud_bar';
 export type TitleWhen = 'always' | 'multiple_tabs' | 'one_tab' | 'never';
 export type FloatPlacementMode = 'client' | 'cascade';
+export type HlwmThemeName = 'default' | 'nord' | 'gruvbox' | 'dracula' | 'solarized' | 'amber' | 'monochrome';
+export type FnwmThemeName =
+  | 'newviolet'
+  | 'brownsteel'
+  | 'clean'
+  | 'cleanios'
+  | 'cleanviolet'
+  | 'dusky'
+  | 'greenlight'
+  | 'greyviolet'
+  | 'ios'
+  | 'paper'
+  | 'simpleblue';
+
+export interface LiveHudThemePayload {
+  name: string;
+  desktopBg: string;
+  barBg: string;
+  tagActiveBg: string;
+  tagActiveFg: string;
+  tagUrgentBg: string;
+  tagVisibleBg: string;
+  tagVisibleFg: string;
+  tagOccupiedFg: string;
+  tagEmptyFg: string;
+  sepFg: string;
+  titleFg: string;
+  dateMidFg: string;
+  outerActive?: string;
+  innerActive?: string;
+  outerNormal?: string;
+  innerNormal?: string;
+  outerUrgent?: string;
+  innerUrgent?: string;
+  decActiveBg?: string;
+  decActiveOuter?: string;
+  decActiveFg?: string;
+  decActTabBg?: string;
+  decActTabOuter?: string;
+  decActTabFg?: string;
+  decNormalBg?: string;
+  decNormalOuter?: string;
+  decNormalFg?: string;
+  decNormTabBg?: string;
+  decUrgentBg?: string;
+  decUrgentOuter?: string;
+  decMarkDim?: string;
+  frameBg?: string;
+  activeHi?: string;
+  activeMid?: string;
+  activeLo?: string;
+  activeFg?: string;
+  normalHi?: string;
+  normalMid?: string;
+  normalLo?: string;
+  tabActInactBg?: string;
+  tabActInactHi?: string;
+  tabActInactLo?: string;
+  tabActInactFg?: string;
+  tabUnfActBg?: string;
+  tabUnfActHi?: string;
+  tabUnfActLo?: string;
+  tabUnfActFg?: string;
+  tabUnfInactBg?: string;
+  tabUnfInactHi?: string;
+  tabUnfInactLo?: string;
+  tabUnfInactFg?: string;
+  tabEmptyActBg?: string;
+  urgentTabSelBg?: string;
+  urgentTabUnselBg?: string;
+  urgentTabBorder?: string;
+}
 
 export interface FrameNode {
   id: string;
@@ -557,6 +629,9 @@ export interface WMState {
   masterKeys: Key[];
   hudVisible: boolean;
   desktopBg: boolean;
+  bgWallpaper: boolean;
+  hlwmTheme: HlwmThemeName;
+  fnwmTheme: FnwmThemeName;
   headerType: HeaderType;
   headerTypeExplicit: boolean;
   titleWhen: TitleWhen;

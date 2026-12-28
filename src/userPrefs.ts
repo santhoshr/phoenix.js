@@ -8,9 +8,12 @@ import {
 } from './config';
 import { isLinux } from './platform';
 import { STATE } from './state';
+import { isValidFnwmTheme, isValidHlwmTheme } from './themes';
 import type {
   FloatPlacementMode,
+  FnwmThemeName,
   HeaderType,
+  HlwmThemeName,
   KeyOverrideEntry,
   MonitorPadding,
   TitleWhen,
@@ -31,6 +34,9 @@ interface StoredUserPrefs {
   keyOverrides?: KeyOverrideEntry[];
   hudVisible?: boolean;
   desktopBg?: boolean;
+  bgWallpaper?: boolean;
+  hlwmTheme?: HlwmThemeName;
+  fnwmTheme?: FnwmThemeName;
   headerType?: HeaderType;
   headerTypeExplicit?: boolean;
   titleWhen?: TitleWhen;
@@ -239,6 +245,9 @@ export function saveUserPrefs(): void {
     })),
     hudVisible: STATE.hudVisible,
     desktopBg: STATE.desktopBg,
+    bgWallpaper: STATE.bgWallpaper,
+    hlwmTheme: STATE.hlwmTheme,
+    fnwmTheme: STATE.fnwmTheme,
     headerType: STATE.headerType,
     headerTypeExplicit: STATE.headerTypeExplicit,
     titleWhen: STATE.titleWhen,
@@ -284,6 +293,15 @@ export function loadUserPrefs(): void {
     }
     if (typeof stored.desktopBg === 'boolean') {
       STATE.desktopBg = stored.desktopBg;
+    }
+    if (typeof stored.bgWallpaper === 'boolean') {
+      STATE.bgWallpaper = stored.bgWallpaper;
+    }
+    if (isValidHlwmTheme(stored.hlwmTheme)) {
+      STATE.hlwmTheme = stored.hlwmTheme;
+    }
+    if (isValidFnwmTheme(stored.fnwmTheme)) {
+      STATE.fnwmTheme = stored.fnwmTheme;
     }
     if (typeof stored.headerTypeExplicit === 'boolean') {
       STATE.headerTypeExplicit = stored.headerTypeExplicit;

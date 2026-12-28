@@ -39,27 +39,27 @@ public sealed class TopBarForm : Form
 
     public event Action<string>? HudClicked;
 
-    private static readonly Color BarBg = Color.FromArgb(0xFF, 0x10, 0x10, 0x10);
+    private static Color BarBg = Color.FromArgb(0xFF, 0x10, 0x10, 0x10);
     private static readonly SolidBrush HlwmActiveTagBrush = new(Color.FromArgb(0xFF, 0x34, 0x5F, 0x0C));
     private static readonly SolidBrush HlwmUrgentTagBrush = new(Color.FromArgb(0xFF, 0xD6, 0x15, 0x6C));
     private static readonly SolidBrush HlwmVisibleTagBrush = new(Color.FromArgb(0xFF, 0x9C, 0xA6, 0x68));
-    private static readonly Color VisibleTagFg = Color.FromArgb(0xFF, 0x14, 0x14, 0x14);
-    private static readonly Color OccupiedTagFg = Color.FromArgb(0xFF, 0xFF, 0xFF, 0xFF);
-    private static readonly Color EmptyTagFg = Color.FromArgb(0xFF, 0xAB, 0xAB, 0xAB);
-    private static readonly Color SepGreen = Color.FromArgb(0xFF, 0x34, 0x5F, 0x0C);
-    private static readonly Color TitleFg = Color.FromArgb(0xFF, 0xEF, 0xEF, 0xEF);
-    private static readonly Color DateMidFg = Color.FromArgb(0xFF, 0x90, 0x90, 0x90);
+    private static Color VisibleTagFg = Color.FromArgb(0xFF, 0x14, 0x14, 0x14);
+    private static Color OccupiedTagFg = Color.FromArgb(0xFF, 0xFF, 0xFF, 0xFF);
+    private static Color EmptyTagFg = Color.FromArgb(0xFF, 0xAB, 0xAB, 0xAB);
+    private static Color SepGreen = Color.FromArgb(0xFF, 0x34, 0x5F, 0x0C);
+    private static Color TitleFg = Color.FromArgb(0xFF, 0xEF, 0xEF, 0xEF);
+    private static Color DateMidFg = Color.FromArgb(0xFF, 0x90, 0x90, 0x90);
 
-    // NotionWM look_newviolet top bar palette (used ONLY when mode == "notion")
-    private static readonly Color NotionBarBg = Color.FromArgb(0xFF, 0x1C, 0x1C, 0x22);
+    // NotionWM look_* top bar palette (used ONLY when mode == "notion")
+    private static Color NotionBarBg = Color.FromArgb(0xFF, 0x1C, 0x1C, 0x22);
     private static readonly SolidBrush NotionActiveTagBrush = new(Color.FromArgb(0xFF, 0x66, 0x66, 0x99));
     private static readonly SolidBrush NotionUrgentTagBrush = new(Color.FromArgb(0xFF, 0x90, 0x10, 0x10));
     private static readonly SolidBrush NotionVisibleTagBrush = new(Color.FromArgb(0xFF, 0x48, 0x48, 0x68));
-    private static readonly Color NotionVisibleTagFg = Color.FromArgb(0xFF, 0xE0, 0xE0, 0xF0);
-    private static readonly Color NotionEmptyTagFg = Color.FromArgb(0xFF, 0x7A, 0x7A, 0x8C);
-    private static readonly Color NotionSepFg = Color.FromArgb(0xFF, 0x66, 0x66, 0x99);
-    private static readonly Color NotionTitleFg = Color.FromArgb(0xFF, 0xE8, 0xE8, 0xF4);
-    private static readonly Color NotionDateMidFg = Color.FromArgb(0xFF, 0x88, 0x88, 0xA0);
+    private static Color NotionVisibleTagFg = Color.FromArgb(0xFF, 0xE0, 0xE0, 0xF0);
+    private static Color NotionEmptyTagFg = Color.FromArgb(0xFF, 0x7A, 0x7A, 0x8C);
+    private static Color NotionSepFg = Color.FromArgb(0xFF, 0x66, 0x66, 0x99);
+    private static Color NotionTitleFg = Color.FromArgb(0xFF, 0xE8, 0xE8, 0xF4);
+    private static Color NotionDateMidFg = Color.FromArgb(0xFF, 0x88, 0x88, 0xA0);
 
     private static readonly SolidBrush NotionTabActInactBrush = new(Color.FromArgb(0xFF, 0x3F, 0x3F, 0x52));
     private static readonly SolidBrush NotionTabActInactHiBrush = new(Color.FromArgb(0xFF, 0x5C, 0x5C, 0x78));
@@ -88,8 +88,61 @@ public sealed class TopBarForm : Form
     private static readonly SolidBrush HlwmTabUnfInactBrush = new(Color.FromArgb(0xFF, 0x1C, 0x1C, 0x1C));
     private static readonly SolidBrush HlwmTabUnfInactHiBrush = new(Color.FromArgb(0xFF, 0x32, 0x32, 0x32));
     private static readonly SolidBrush HlwmTabUnfInactLoBrush = new(Color.FromArgb(0xFF, 0x0D, 0x0D, 0x0D));
-    private static readonly Color NotionTabActInactFg = Color.FromArgb(0xFF, 0xC8, 0xC8, 0xDC);
-    private static readonly Color NotionTabUnfInactFg = Color.FromArgb(0xFF, 0x8A, 0x8A, 0x9E);
+    private static Color NotionTabActInactFg = Color.FromArgb(0xFF, 0xC8, 0xC8, 0xDC);
+    private static Color NotionTabUnfInactFg = Color.FromArgb(0xFF, 0x8A, 0x8A, 0x9E);
+
+    private static string _lastAppliedThemeKey = string.Empty;
+
+    public static void ApplyTheme(LiveHudSnapshot snap)
+    {
+        string key = $"{(snap.IsNotionMode ? "n" : "h")}:{snap.Theme?.Name ?? snap.ThemeName}";
+        if (string.Equals(key, _lastAppliedThemeKey, StringComparison.Ordinal)) return;
+        _lastAppliedThemeKey = key;
+        var t = snap.Theme;
+        if (snap.IsNotionMode)
+        {
+            NotionBarBg = LiveHudTheme.ParseHex(t?.BarBg, Color.FromArgb(0xFF, 0x1C, 0x1C, 0x22));
+            NotionActiveTagBrush.Color = LiveHudTheme.ParseHex(t?.TagActiveBg, Color.FromArgb(0xFF, 0x66, 0x66, 0x99));
+            NotionUrgentTagBrush.Color = LiveHudTheme.ParseHex(t?.TagUrgentBg, Color.FromArgb(0xFF, 0x90, 0x10, 0x10));
+            NotionVisibleTagBrush.Color = LiveHudTheme.ParseHex(t?.TagVisibleBg, Color.FromArgb(0xFF, 0x48, 0x48, 0x68));
+            NotionVisibleTagFg = LiveHudTheme.ParseHex(t?.TagVisibleFg, Color.FromArgb(0xFF, 0xE0, 0xE0, 0xF0));
+            NotionEmptyTagFg = LiveHudTheme.ParseHex(t?.TagEmptyFg, Color.FromArgb(0xFF, 0x7A, 0x7A, 0x8C));
+            NotionSepFg = LiveHudTheme.ParseHex(t?.SepFg, Color.FromArgb(0xFF, 0x66, 0x66, 0x99));
+            NotionTitleFg = LiveHudTheme.ParseHex(t?.TitleFg, Color.FromArgb(0xFF, 0xE8, 0xE8, 0xF4));
+            NotionDateMidFg = LiveHudTheme.ParseHex(t?.DateMidFg, Color.FromArgb(0xFF, 0x88, 0x88, 0xA0));
+            NotionActiveHiBrush.Color = LiveHudTheme.ParseHex(t?.ActiveHi, Color.FromArgb(0xFF, 0x99, 0x99, 0xCC));
+            NotionActiveLoBrush.Color = LiveHudTheme.ParseHex(t?.ActiveLo, Color.FromArgb(0xFF, 0x33, 0x33, 0x66));
+            NotionTabActInactBrush.Color = LiveHudTheme.ParseHex(t?.TabActInactBg, Color.FromArgb(0xFF, 0x3F, 0x3F, 0x52));
+            NotionTabActInactHiBrush.Color = LiveHudTheme.ParseHex(t?.TabActInactHi, Color.FromArgb(0xFF, 0x5C, 0x5C, 0x78));
+            NotionTabActInactLoBrush.Color = LiveHudTheme.ParseHex(t?.TabActInactLo, Color.FromArgb(0xFF, 0x26, 0x26, 0x33));
+            NotionTabActInactFg = LiveHudTheme.ParseHex(t?.TabActInactFg, Color.FromArgb(0xFF, 0xC8, 0xC8, 0xDC));
+            NotionTabUnfActBrush.Color = LiveHudTheme.ParseHex(t?.TabUnfActBg, Color.FromArgb(0xFF, 0x46, 0x46, 0x5C));
+            NotionTabUnfActHiBrush.Color = LiveHudTheme.ParseHex(t?.TabUnfActHi, Color.FromArgb(0xFF, 0x66, 0x66, 0x80));
+            NotionTabUnfActLoBrush.Color = LiveHudTheme.ParseHex(t?.TabUnfActLo, Color.FromArgb(0xFF, 0x2A, 0x2A, 0x38));
+            NotionTabUnfInactBrush.Color = LiveHudTheme.ParseHex(t?.TabUnfInactBg, Color.FromArgb(0xFF, 0x28, 0x28, 0x32));
+            NotionTabUnfInactHiBrush.Color = LiveHudTheme.ParseHex(t?.TabUnfInactHi, Color.FromArgb(0xFF, 0x3E, 0x3E, 0x4E));
+            NotionTabUnfInactLoBrush.Color = LiveHudTheme.ParseHex(t?.TabUnfInactLo, Color.FromArgb(0xFF, 0x18, 0x18, 0x20));
+            NotionTabUnfInactFg = LiveHudTheme.ParseHex(t?.TabUnfInactFg, Color.FromArgb(0xFF, 0x8A, 0x8A, 0x9E));
+            NotionTabEmptyActBrush.Color = LiveHudTheme.ParseHex(t?.TabEmptyActBg, Color.FromArgb(0xFF, 0x48, 0x48, 0x6C));
+            NotionUrgentSelBrush.Color = LiveHudTheme.ParseHex(t?.UrgentTabSelBg, Color.FromArgb(0xFF, 0xB0, 0x30, 0x30));
+            NotionUrgentBorderBrush.Color = LiveHudTheme.ParseHex(t?.UrgentTabBorder, Color.FromArgb(0xFF, 0xC0, 0x40, 0x40));
+        }
+        else
+        {
+            BarBg = LiveHudTheme.ParseHex(t?.BarBg, Color.FromArgb(0xFF, 0x10, 0x10, 0x10));
+            HlwmActiveTagBrush.Color = LiveHudTheme.ParseHex(t?.TagActiveBg, Color.FromArgb(0xFF, 0x34, 0x5F, 0x0C));
+            HlwmUrgentTagBrush.Color = LiveHudTheme.ParseHex(t?.TagUrgentBg, Color.FromArgb(0xFF, 0xD6, 0x15, 0x6C));
+            HlwmVisibleTagBrush.Color = LiveHudTheme.ParseHex(t?.TagVisibleBg, Color.FromArgb(0xFF, 0x9C, 0xA6, 0x68));
+            VisibleTagFg = LiveHudTheme.ParseHex(t?.TagVisibleFg, Color.FromArgb(0xFF, 0x14, 0x14, 0x14));
+            OccupiedTagFg = LiveHudTheme.ParseHex(t?.TagOccupiedFg, Color.FromArgb(0xFF, 0xFF, 0xFF, 0xFF));
+            EmptyTagFg = LiveHudTheme.ParseHex(t?.TagEmptyFg, Color.FromArgb(0xFF, 0xAB, 0xAB, 0xAB));
+            SepGreen = LiveHudTheme.ParseHex(t?.SepFg, Color.FromArgb(0xFF, 0x34, 0x5F, 0x0C));
+            TitleFg = LiveHudTheme.ParseHex(t?.TitleFg, Color.FromArgb(0xFF, 0xEF, 0xEF, 0xEF));
+            DateMidFg = LiveHudTheme.ParseHex(t?.DateMidFg, Color.FromArgb(0xFF, 0x90, 0x90, 0x90));
+            HlwmActiveHiBrush.Color = LiveHudTheme.ParseHex(t?.DecActiveOuter, Color.FromArgb(0xFF, 0x5D, 0x9E, 0x1C));
+            HlwmActiveLoBrush.Color = LiveHudTheme.ParseHex(t?.DecActTabBg, Color.FromArgb(0xFF, 0x1A, 0x32, 0x05));
+        }
+    }
 
     private const TextFormatFlags DrawFlags =
         TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter;

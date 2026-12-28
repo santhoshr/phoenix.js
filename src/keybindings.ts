@@ -133,6 +133,14 @@ import {
 } from './state';
 import { getLeafFrames, normalizeFrameTabsAndScroll } from './tree';
 import { saveUserPrefs } from './userPrefs';
+import {
+  FNWM_THEMES,
+  FNWM_THEME_NAMES,
+  HLWM_THEMES,
+  HLWM_THEME_NAMES,
+  isValidFnwmTheme,
+  isValidHlwmTheme,
+} from './themes';
 import { convertFloatingContainerTabsToFrames } from './windows';
 import type { UrgentReason } from './types/wm';
 import {
@@ -2066,6 +2074,84 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
           `Float placement: ${STATE.floatPlacement === 'client' ? 'client (keep size/pos)' : 'cascade'}`,
           1.2
         );
+      };
+    },
+  },
+  {
+    name: 'wallpaper',
+    options: '<on|off|toggle>',
+    defaultKeys: 'none',
+    desc: 'Show OS desktop wallpaper behind desktop_bg frames/bars (transparent backdrop; bars/headers unchanged)',
+    resolve: (arg) => {
+      const raw = (arg || '').trim().toLowerCase();
+      if (raw !== '' && raw !== 'toggle' && raw !== 'on' && raw !== 'off' && raw !== 'true' && raw !== 'false') {
+        return null;
+      }
+      return () => {
+        if (raw === '' || raw === 'toggle') {
+          STATE.bgWallpaper = !STATE.bgWallpaper;
+        } else {
+          STATE.bgWallpaper = raw === 'on' || raw === 'true';
+        }
+        saveUserPrefs();
+        renderPersistentHUD();
+        notifyToast(`Desktop wallpaper: ${STATE.bgWallpaper ? 'ON (transparent backdrop)' : 'OFF (solid theme backdrop)'}`, 1.2);
+      };
+    },
+  },
+  {
+    name: 'theme',
+    options: '<name|next|prev|default>',
+    defaultKeys: 'none',
+    desc: 'Switch desktop_bg color theme for active mode (hlwm: default/nord/gruvbox/dracula/solarized/amber/monochrome; fnwm: official look_* themes)',
+    resolve: (arg) => {
+      const raw = (arg || '').trim().toLowerCase();
+      const cleaned = raw.startsWith('look_') ? raw.slice(5) : raw;
+      return () => {
+        const isNotion = STATE.fakeNotionWM;
+        if (isNotion) {
+          const list = FNWM_THEME_NAMES;
+          let target = STATE.fnwmTheme;
+          if (cleaned === '' || cleaned === 'next' || cleaned === 'cycle') {
+            const idx = list.indexOf(STATE.fnwmTheme);
+            target = list[(idx + 1) % list.length];
+          } else if (cleaned === 'prev') {
+            const idx = list.indexOf(STATE.fnwmTheme);
+            target = list[(idx - 1 + list.length) % list.length];
+          } else if (cleaned === 'default' || cleaned === 'reset' || cleaned === 'official') {
+            target = 'newviolet';
+          } else if (isValidFnwmTheme(cleaned)) {
+            target = cleaned;
+          } else {
+            notifyToast(`Unknown fnwm theme "${raw}" (${list.join(', ')})`, 2.0);
+            return;
+          }
+          STATE.fnwmTheme = target;
+          saveUserPrefs();
+          renderPersistentHUD();
+          notifyToast(`fnwm theme: look_${target} (${FNWM_THEMES[target].origin})`, 1.3);
+        } else {
+          const list = HLWM_THEME_NAMES;
+          let target = STATE.hlwmTheme;
+          if (cleaned === '' || cleaned === 'next' || cleaned === 'cycle') {
+            const idx = list.indexOf(STATE.hlwmTheme);
+            target = list[(idx + 1) % list.length];
+          } else if (cleaned === 'prev') {
+            const idx = list.indexOf(STATE.hlwmTheme);
+            target = list[(idx - 1 + list.length) % list.length];
+          } else if (cleaned === 'default' || cleaned === 'reset' || cleaned === 'official' || cleaned === 'autostart' || cleaned === 'green') {
+            target = 'default';
+          } else if (isValidHlwmTheme(cleaned)) {
+            target = cleaned;
+          } else {
+            notifyToast(`Unknown hlwm theme "${raw}" (${list.join(', ')})`, 2.0);
+            return;
+          }
+          STATE.hlwmTheme = target;
+          saveUserPrefs();
+          renderPersistentHUD();
+          notifyToast(`hlwm theme: ${target} (${HLWM_THEMES[target].origin})`, 1.3);
+        }
       };
     },
   },

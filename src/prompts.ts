@@ -2433,8 +2433,8 @@ const HELP_PALETTE_COMMANDS: HelpPaletteCommand[] = [
     },
   },
   {
-    name: 'theme',
-    desc: 'Switch system dark/light mode: theme [dark|light|toggle] (default: toggle)',
+    name: 'system_theme',
+    desc: 'Switch system dark/light mode: system_theme [dark|light|toggle] (also: theme dark|light|toggle)',
     run: () => {
       setSystemTheme('toggle', (res) => {
         notifyToast(res.message, 1.8);
@@ -3506,6 +3506,33 @@ const ACTION_OPTION_HELP: Record<string, Record<string, string>> = {
     cascade: 'Cascade newly floated windows with default 62-72% geometry and +28px offset',
     toggle: 'Toggle floating placement between client and cascade',
   },
+  wallpaper: {
+    on: 'Show OS desktop wallpaper behind desktop_bg (transparent backdrop; bars/headers unchanged)',
+    off: 'Use solid theme desktop backdrop color (default)',
+    toggle: 'Toggle desktop wallpaper visibility on/off',
+  },
+  theme: {
+    next: 'Cycle to next theme for the active WM mode',
+    prev: 'Cycle to previous theme for the active WM mode',
+    default: 'Reset to official default theme (hlwm: default, fnwm: newviolet)',
+    nord: '[hlwm synthesized] Polar Night & Frost blue',
+    gruvbox: '[hlwm synthesized] Gruvbox dark olive & warm charcoal',
+    dracula: '[hlwm synthesized] Dracula dark purple',
+    solarized: '[hlwm synthesized] Solarized Dark teal & blue',
+    amber: '[hlwm synthesized] Warm dark amber',
+    monochrome: '[hlwm synthesized] Neutral monochrome',
+    newviolet: '[fnwm official] look_newviolet (violet / dark)',
+    brownsteel: '[fnwm official] look_brownsteel (steel blue / charcoal)',
+    clean: '[fnwm official] look_clean (slate / muted teal)',
+    cleanios: '[fnwm official] look_cleanios (gold / light grey)',
+    cleanviolet: '[fnwm official] look_cleanviolet (violet / light grey)',
+    dusky: '[fnwm official] look_dusky (dusky maroon / charcoal)',
+    greenlight: '[fnwm official] look_greenlight (dark forest / green)',
+    greyviolet: '[fnwm official] look_greyviolet (violet / embossed grey)',
+    ios: '[fnwm official] look_ios (embossed gold / light grey)',
+    paper: '[fnwm official] look_paper (flat dark plum)',
+    simpleblue: '[fnwm official] look_simpleblue (navy / charcoal)',
+  },
   desktop_bg: {
     on: 'Show solid desktop backdrop behind tiled windows',
     off: 'Hide desktop backdrop (normal wallpaper)',
@@ -3571,6 +3598,10 @@ function getActionCurrentValue(name: string): string | null {
       return STATE.titleWhen;
     case 'float_placement':
       return STATE.floatPlacement;
+    case 'wallpaper':
+      return STATE.bgWallpaper ? 'on' : 'off';
+    case 'theme':
+      return STATE.fakeNotionWM ? `look_${STATE.fnwmTheme}` : STATE.hlwmTheme;
     case 'header_pad': {
       const ss = getScreenState(currentScreen());
       const ht = ss?.physicalPad?.headerTop || 0;
@@ -4288,22 +4319,18 @@ function openHelpSearchInput(asCommandMode = false, asRulesMode = false): void {
         notifyToast(res.ok ? `[debug] ${res.message}` : `⚠ ${res.message}`, 2.2);
         return;
       }
-      if (/^theme\s+/i.test(cmdQuery)) {
-        const rawArg = cmdQuery.replace(/^theme\s+/i, '').trim().toLowerCase();
+      if (/^(?:system_theme|theme)\s+(?:dark|light|toggle)$/i.test(cmdQuery)) {
+        const rawArg = cmdQuery.replace(/^(?:system_theme|theme)\s+/i, '').trim().toLowerCase();
         recordCommandHistory(cmdQuery);
         closeHelpOverlay();
-        if (rawArg === 'dark' || rawArg === 'light' || rawArg === 'toggle') {
-          const mode: SystemThemeMode = rawArg;
-          const runner = () => {
-            setSystemTheme(mode, (res) => {
-              notifyToast(res.message, 1.8);
-            });
-          };
-          recordLastExecutedAction(`theme ${mode}`, runner);
-          runner();
-        } else {
-          notifyToast('Usage: theme [dark|light|toggle]', 1.8);
-        }
+        const mode: SystemThemeMode = rawArg as SystemThemeMode;
+        const runner = () => {
+          setSystemTheme(mode, (res) => {
+            notifyToast(res.message, 1.8);
+          });
+        };
+        recordLastExecutedAction(`system_theme ${mode}`, runner);
+        runner();
         return;
       }
       const canonicalPaletteName = (name: string): string => {

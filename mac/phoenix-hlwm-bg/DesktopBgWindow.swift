@@ -229,7 +229,7 @@ final class DesktopBgView: NSView {
     private var isDragging: Bool = false
 
     override var isFlipped: Bool { true }
-    override var isOpaque: Bool { true }
+    override var isOpaque: Bool { !(snapshot?.isWallpaperEnabled ?? false) }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override init(frame frameRect: NSRect) {
@@ -482,9 +482,12 @@ final class DesktopBgView: NSView {
             return
         }
 
-        // Opaque herbstluftwm #5A8E3A desktop backdrop
-        ctx.setFillColor(NSColor.hlwmDesktopBg.cgColor)
-        ctx.fill(bounds)
+        if snapshot?.isWallpaperEnabled ?? false {
+            ctx.clear(bounds)
+        } else {
+            ctx.setFillColor(NSColor.hlwmDesktopBg.cgColor)
+            ctx.fill(bounds)
+        }
 
         guard let snap = snapshot else { return }
         let frames = snap.resolvedFrames
@@ -732,8 +735,12 @@ final class DesktopBgView: NSView {
     // MARK: - NotionWM look_newviolet HiDPI renderer
 
     private func drawNotionLookNewviolet(ctx: CGContext, snap: LiveHudSnapshot) {
-        ctx.setFillColor(NSColor.notionDesktopBg.cgColor)
-        ctx.fill(bounds)
+        if snap.isWallpaperEnabled {
+            ctx.clear(bounds)
+        } else {
+            ctx.setFillColor(NSColor.notionDesktopBg.cgColor)
+            ctx.fill(bounds)
+        }
 
         let frames = snap.resolvedFrames
         guard !frames.isEmpty else { return }
@@ -762,9 +769,11 @@ final class DesktopBgView: NSView {
             let h = y1 - y0
             guard w >= 4.0, h >= 4.0 else { continue }
 
-            // Frame client well background (visible when frame is empty)
-            ctx.setFillColor(NSColor.notionFrameBg.cgColor)
-            ctx.fill(CGRect(x: x0, y: y0, width: w, height: h))
+            // Frame client well background (skip when wallpaper transparency is enabled so desktop shows through)
+            if !snap.isWallpaperEnabled {
+                ctx.setFillColor(NSColor.notionFrameBg.cgColor)
+                ctx.fill(CGRect(x: x0, y: y0, width: w, height: h))
+            }
 
             // 1pt outer beveled frame border around the frame
             let borderT = max(px, (1.0 * scale).rounded() / scale)
@@ -818,25 +827,25 @@ final class DesktopBgView: NSView {
                         bg = NSColor.notionActiveMid.cgColor
                         hi = NSColor.notionActiveHi.cgColor
                         lo = NSColor.notionActiveLo.cgColor
-                        fg = NSColor.white
+                        fg = NSColor.notionActiveFg
                         font = tabBoldFont
                     } else if f.active {
                         bg = NSColor.notionTabActInactBg.cgColor
                         hi = NSColor.notionTabActInactHi.cgColor
                         lo = NSColor.notionTabActInactLo.cgColor
-                        fg = NSColor.srgbHex(0xc8, 0xc8, 0xdc)
+                        fg = NSColor.notionTabActInactFg
                         font = tabFont
                     } else if isSel {
                         bg = NSColor.notionTabUnfActBg.cgColor
                         hi = NSColor.notionTabUnfActHi.cgColor
                         lo = NSColor.notionTabUnfActLo.cgColor
-                        fg = NSColor.srgbHex(0xe0, 0xe0, 0xf0)
+                        fg = NSColor.notionTabUnfActFg
                         font = tabFont
                     } else {
                         bg = NSColor.notionTabUnfInactBg.cgColor
                         hi = NSColor.notionTabUnfInactHi.cgColor
                         lo = NSColor.notionTabUnfInactLo.cgColor
-                        fg = NSColor.srgbHex(0x8a, 0x8a, 0x9e)
+                        fg = NSColor.notionTabUnfInactFg
                         font = tabFont
                     }
                     drawBeveledBox(ctx: ctx, rect: segRect, fill: bg, hi: hi, lo: lo, bevel: borderT)
@@ -907,25 +916,25 @@ final class DesktopBgView: NSView {
                         bg = NSColor.notionActiveMid.cgColor
                         hi = NSColor.notionActiveHi.cgColor
                         lo = NSColor.notionActiveLo.cgColor
-                        fg = NSColor.white
+                        fg = NSColor.notionActiveFg
                         font = tabBoldFont
                     } else if f.active {
                         bg = NSColor.notionTabActInactBg.cgColor
                         hi = NSColor.notionTabActInactHi.cgColor
                         lo = NSColor.notionTabActInactLo.cgColor
-                        fg = NSColor.srgbHex(0xc8, 0xc8, 0xdc)
+                        fg = NSColor.notionTabActInactFg
                         font = tabFont
                     } else if isSel {
                         bg = NSColor.notionTabUnfActBg.cgColor
                         hi = NSColor.notionTabUnfActHi.cgColor
                         lo = NSColor.notionTabUnfActLo.cgColor
-                        fg = NSColor.srgbHex(0xe0, 0xe0, 0xf0)
+                        fg = NSColor.notionTabUnfActFg
                         font = tabFont
                     } else {
                         bg = NSColor.notionTabUnfInactBg.cgColor
                         hi = NSColor.notionTabUnfInactHi.cgColor
                         lo = NSColor.notionTabUnfInactLo.cgColor
-                        fg = NSColor.srgbHex(0x8a, 0x8a, 0x9e)
+                        fg = NSColor.notionTabUnfInactFg
                         font = tabFont
                     }
 
@@ -1079,7 +1088,9 @@ final class DesktopBgWindow: NSPanel {
             orderOut(nil)
             return
         }
-        backgroundColor = snap.isNotionMode ? .notionDesktopBg : .hlwmDesktopBg
+        let transparent = snap.isWallpaperEnabled
+        isOpaque = !transparent
+        backgroundColor = transparent ? .clear : (snap.isNotionMode ? .notionDesktopBg : .hlwmDesktopBg)
         let key = snap.framesRenderKey()
         if key != lastFramesKey {
             lastFramesKey = key
