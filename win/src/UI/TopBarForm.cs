@@ -649,23 +649,23 @@ public sealed class TopBarForm : Form
         // and center-aligned headerTabs stay clear of badges and the clock.
         var now = DateTime.Now;
         string hour = now.ToString("%h", CultureInfo.InvariantCulture);
-        string minAmPm = now.ToString(":mm", CultureInfo.InvariantCulture) + (now.Hour >= 12 ? "pm" : "am");
+        string minPart = now.ToString(":mm", CultureInfo.InvariantCulture);
         string yearMonth = now.ToString("yyyy-MM-", CultureInfo.InvariantCulture);
         string dd = now.ToString("dd", CultureInfo.InvariantCulture);
-        string dow = now.ToString("ddd", CultureInfo.InvariantCulture)[..2].ToLowerInvariant();
+        string ampmDow = (now.Hour >= 12 ? "PM" : "AM") + "." + now.ToString("ddd", CultureInfo.InvariantCulture)[..2];
         const string sepL = "| ";
         const string sepMid = " | ";
         const string sepR = " |";
 
         int wSepL = MeasureWidth(g, sepL);
         int wHr = MeasureWidth(g, hour);
-        int wMin = MeasureWidth(g, minAmPm);
+        int wMin = MeasureWidth(g, minPart);
         int wSepMid = MeasureWidth(g, sepMid);
         int wYm = MeasureWidth(g, yearMonth);
         int wDd = MeasureWidth(g, dd);
-        int wDow = MeasureWidth(g, dow);
+        int wAmPmDow = MeasureWidth(g, ampmDow);
         int wSepR = MeasureWidth(g, sepR);
-        int totalW = wSepL + wHr + wMin + wSepMid + wYm + wDd + wDow + wSepR;
+        int totalW = wSepL + wHr + wMin + wSepMid + wYm + wDd + wSepMid + wAmPmDow + wSepR;
 
         int clockX = Math.Max(cursorX + 8, Width - totalW - (int)Math.Round(6.0f * scale));
         int rx = clockX;
@@ -731,11 +731,12 @@ public sealed class TopBarForm : Form
 
         DrawSegment(g, sepL, rx, wSepL, sepColor, contentY, contentH); rx += wSepL;
         DrawSegment(g, hour, rx, wHr, titleFg, contentY, contentH); rx += wHr;
-        DrawSegment(g, minAmPm, rx, wMin, dateMidFg, contentY, contentH); rx += wMin;
+        DrawSegment(g, minPart, rx, wMin, dateMidFg, contentY, contentH); rx += wMin;
         DrawSegment(g, sepMid, rx, wSepMid, sepColor, contentY, contentH); rx += wSepMid;
         DrawSegment(g, yearMonth, rx, wYm, dateMidFg, contentY, contentH); rx += wYm;
         DrawSegment(g, dd, rx, wDd, titleFg, contentY, contentH); rx += wDd;
-        DrawSegment(g, dow, rx, wDow, dateMidFg, contentY, contentH); rx += wDow;
+        DrawSegment(g, sepMid, rx, wSepMid, sepColor, contentY, contentH); rx += wSepMid;
+        DrawSegment(g, ampmDow, rx, wAmPmDow, dateMidFg, contentY, contentH); rx += wAmPmDow;
         DrawSegment(g, sepR, rx, wSepR, sepColor, contentY, contentH);
 
         if (snap is not null)

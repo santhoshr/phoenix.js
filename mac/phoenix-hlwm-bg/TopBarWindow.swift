@@ -365,7 +365,7 @@ final class TopBarView: NSView {
 
         // Compute right-aligned clock, status badges, and panel buttons first so title,
         // ws_bar, and centered headerTabs never collide with them.
-        let (hour, minAmPm, yearMonth, dd, dow) = formatLocalClockParts()
+        let (hour, minPart, yearMonth, dd, ampmDow) = formatLocalClockParts()
         var clockX = barW - 6.0
         var rightLimitX = barW - 6.0
         if !hour.isEmpty {
@@ -374,13 +374,13 @@ final class TopBarView: NSView {
             let sepR = " |"
             let wSepL = measure(sepL).width
             let wHr = measure(hour).width
-            let wMin = measure(minAmPm).width
+            let wMin = measure(minPart).width
             let wSepMid = measure(sepMid).width
             let wYm = measure(yearMonth).width
             let wDd = measure(dd).width
-            let wDow = measure(dow).width
+            let wAmPmDow = measure(ampmDow).width
             let wSepR = measure(sepR).width
-            let totalW = wSepL + wHr + wMin + wSepMid + wYm + wDd + wDow + wSepR
+            let totalW = wSepL + wHr + wMin + wSepMid + wYm + wDd + wSepMid + wAmPmDow + wSepR
             clockX = max(cursorX + 8.0, barW - totalW - 6.0)
             rightLimitX = clockX - 6.0
             var rx = clockX
@@ -389,7 +389,7 @@ final class TopBarView: NSView {
             rx += wSepL
             drawText(hour, x: rx, y: wsTextY, color: titleFg)
             rx += wHr
-            drawText(minAmPm, x: rx, y: wsTextY, color: dateMidFg)
+            drawText(minPart, x: rx, y: wsTextY, color: dateMidFg)
             rx += wMin
             drawText(sepMid, x: rx, y: wsTextY, color: sepFg)
             rx += wSepMid
@@ -397,8 +397,10 @@ final class TopBarView: NSView {
             rx += wYm
             drawText(dd, x: rx, y: wsTextY, color: titleFg)
             rx += wDd
-            drawText(dow, x: rx, y: wsTextY, color: dateMidFg)
-            rx += wDow
+            drawText(sepMid, x: rx, y: wsTextY, color: sepFg)
+            rx += wSepMid
+            drawText(ampmDow, x: rx, y: wsTextY, color: dateMidFg)
+            rx += wAmPmDow
             drawText(sepR, x: rx, y: wsTextY, color: sepFg)
         }
 

@@ -396,15 +396,16 @@ func formatLocalClockParts() -> (String, String, String, String, String) {
     }
     let rawHour = Int(tm.tm_hour)
     let hour12 = (rawHour % 12 == 0) ? 12 : (rawHour % 12)
-    let ampm = rawHour >= 12 ? "pm" : "am"
-    let days = ["su", "mo", "tu", "we", "th", "fr", "sa"]
+    let ampm = rawHour >= 12 ? "PM" : "AM"
+    let days = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]
     let wday = Int(tm.tm_wday)
     let dow = (wday >= 0 && wday < days.count) ? days[wday] : ""
     let hour = String(format: "%d", hour12)
-    let minAmPm = String(format: ":%02d%@", tm.tm_min, ampm)
+    let minPart = String(format: ":%02d", tm.tm_min)
     let yearMonth = String(format: "%04d-%02d-", tm.tm_year + 1900, tm.tm_mon + 1)
     let dd = String(format: "%02d", tm.tm_mday)
-    return (hour, minAmPm, yearMonth, dd, dow)
+    let ampmDow = "\(ampm).\(dow)"
+    return (hour, minPart, yearMonth, dd, ampmDow)
 }
 
 extension NSColor {
