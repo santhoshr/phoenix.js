@@ -9,6 +9,7 @@ import {
 import { isLinux } from './platform';
 import { STATE } from './state';
 import type {
+  FloatPlacementMode,
   HeaderType,
   KeyOverrideEntry,
   MonitorPadding,
@@ -33,6 +34,7 @@ interface StoredUserPrefs {
   headerType?: HeaderType;
   headerTypeExplicit?: boolean;
   titleWhen?: TitleWhen;
+  floatPlacement?: FloatPlacementMode;
   demandAutoJump?: UrgentReason[];
   physicalPads?: Record<string, MonitorPadding>;
   showFrameTabBars?: boolean;
@@ -240,6 +242,7 @@ export function saveUserPrefs(): void {
     headerType: STATE.headerType,
     headerTypeExplicit: STATE.headerTypeExplicit,
     titleWhen: STATE.titleWhen,
+    floatPlacement: STATE.floatPlacement,
     demandAutoJump: Array.from(STATE.demandAutoJump),
     physicalPads: { ...STATE.savedPhysicalPads },
     showFrameTabBars: CONFIG.SHOW_FRAME_TAB_BARS,
@@ -314,6 +317,9 @@ export function loadUserPrefs(): void {
       stored.titleWhen === 'never'
     ) {
       STATE.titleWhen = stored.titleWhen;
+    }
+    if (stored.floatPlacement === 'client' || stored.floatPlacement === 'cascade') {
+      STATE.floatPlacement = stored.floatPlacement;
     }
     if (Array.isArray(stored.demandAutoJump)) {
       const nextFlags = new Set<UrgentReason>();

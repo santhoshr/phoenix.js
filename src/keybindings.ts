@@ -152,7 +152,7 @@ import {
   switchToPreviousWorkspaceOrFullScreen,
   switchToWorkspace,
 } from './workspaces';
-import type { CardinalDirection, HeaderType, SplitDirection, TitleWhen } from './types/wm';
+import type { CardinalDirection, FloatPlacementMode, HeaderType, SplitDirection, TitleWhen } from './types/wm';
 
 let lastNonNeverTitleWhen: TitleWhen = 'always';
 
@@ -2032,6 +2032,40 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
           renderFrameTabBars();
         }
         notifyToast(`Title bars: ${STATE.titleWhen}`, 1.1);
+      };
+    },
+  },
+  {
+    name: 'float_placement',
+    options: '<client|cascade|toggle>',
+    defaultKeys: 'none',
+    desc: 'Floating layer geometry mode: client (keep client-requested size/position, default) or cascade (62-72% cascaded)',
+    resolve: (arg) => {
+      const raw = (arg || '').trim().toLowerCase();
+      const map: Record<string, FloatPlacementMode> = {
+        client: 'client',
+        none: 'client',
+        keep: 'client',
+        off: 'client',
+        cascade: 'cascade',
+        auto: 'cascade',
+        on: 'cascade',
+      };
+      if (raw !== '' && raw !== 'toggle' && raw !== 'cycle' && !map[raw]) {
+        return null;
+      }
+      return () => {
+        if (raw === '' || raw === 'toggle' || raw === 'cycle') {
+          STATE.floatPlacement = STATE.floatPlacement === 'client' ? 'cascade' : 'client';
+        } else {
+          STATE.floatPlacement = map[raw];
+        }
+        saveUserPrefs();
+        renderPersistentHUD();
+        notifyToast(
+          `Float placement: ${STATE.floatPlacement === 'client' ? 'client (keep size/pos)' : 'cascade'}`,
+          1.2
+        );
       };
     },
   },

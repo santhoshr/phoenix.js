@@ -549,6 +549,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
     headerType: isLinux() ? "top_bar_active" : "hud_bar",
     headerTypeExplicit: false,
     titleWhen: "always",
+    floatPlacement: "client",
     savedPhysicalPads: {},
     hudModal: null,
     hudShown: false,
@@ -1235,6 +1236,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
       headerType: STATE.headerType,
       headerTypeExplicit: STATE.headerTypeExplicit,
       titleWhen: STATE.titleWhen,
+      floatPlacement: STATE.floatPlacement,
       demandAutoJump: Array.from(STATE.demandAutoJump),
       physicalPads: { ...STATE.savedPhysicalPads },
       showFrameTabBars: CONFIG.SHOW_FRAME_TAB_BARS,
@@ -1288,6 +1290,9 @@ tell application "System Events" to tell appearance preferences to get dark mode
       }
       if (stored.titleWhen === "always" || stored.titleWhen === "multiple_tabs" || stored.titleWhen === "one_tab" || stored.titleWhen === "never") {
         STATE.titleWhen = stored.titleWhen;
+      }
+      if (stored.floatPlacement === "client" || stored.floatPlacement === "cascade") {
+        STATE.floatPlacement = stored.floatPlacement;
       }
       if (Array.isArray(stored.demandAutoJump)) {
         const nextFlags = /* @__PURE__ */ new Set();
@@ -2705,7 +2710,15 @@ tell application "System Events" to tell appearance preferences to get dark mode
     if (win && !STATE.parked.has(h)) {
       try {
         const live = win.frame();
-        if (live && live.width >= 100 && live.height >= 60) {
+        if (live && live.width >= 80 && live.height >= 60) {
+          if (STATE.floatPlacement === "client") {
+            return {
+              x: Math.round(live.x),
+              y: Math.round(live.y),
+              width: Math.round(live.width),
+              height: Math.round(live.height)
+            };
+          }
           if (live.width >= bounds.width * 0.92 || live.height >= bounds.height * 0.92) {
             return computeReducedFloatRect(live);
           }
@@ -2721,6 +2734,9 @@ tell application "System Events" to tell appearance preferences to get dark mode
         }
       } catch (e) {
       }
+    }
+    if (STATE.floatPlacement === "client" && meta?.initialRect && meta.initialRect.width >= 80 && meta.initialRect.height >= 60) {
+      return { ...meta.initialRect };
     }
     const off = containerFloatCount % 6 * 28;
     const w = Math.max(240, Math.round(bounds.width * 0.64));
@@ -2908,7 +2924,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
       sessionHeaderQueued = true;
       const mode = STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm";
       chunk = `
-===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-28 13:19"} =====
+===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-28 13:26"} =====
 ` + chunk;
     }
     const script = [
@@ -8357,15 +8373,29 @@ tell application "System Events" to tell appearance preferences to get dark mode
       if (!ff.floatRect || ff.floatRect.width < 100 || ff.floatRect.height < 60) {
         if (meta.floatRect && meta.floatRect.width >= 100 && meta.floatRect.height >= 60) {
           ff.floatRect = { ...meta.floatRect };
+        } else if (STATE.floatPlacement === "client" && meta.initialRect && meta.initialRect.width >= 80 && meta.initialRect.height >= 60) {
+          ff.floatRect = { ...meta.initialRect };
         } else {
-          const w = Math.max(240, Math.round(bounds.width * 0.64));
-          const h = Math.max(180, Math.round(bounds.height * 0.68));
-          ff.floatRect = {
-            x: Math.round(bounds.x + (bounds.width - w) / 2),
-            y: Math.round(bounds.y + (bounds.height - h) / 2),
-            width: w,
-            height: h
-          };
+          let clientLive = null;
+          if (STATE.floatPlacement === "client" && !wasParked) {
+            try {
+              const live = win.frame();
+              if (live && live.width >= 80 && live.height >= 60) clientLive = { ...live };
+            } catch (e) {
+            }
+          }
+          if (clientLive) {
+            ff.floatRect = clientLive;
+          } else {
+            const w = Math.max(240, Math.round(bounds.width * 0.64));
+            const h = Math.max(180, Math.round(bounds.height * 0.68));
+            ff.floatRect = {
+              x: Math.round(bounds.x + (bounds.width - w) / 2),
+              y: Math.round(bounds.y + (bounds.height - h) / 2),
+              width: w,
+              height: h
+            };
+          }
         }
       } else if (!wasParked && !STATE.shaded.has(activeHash)) {
         try {
@@ -8522,13 +8552,28 @@ tell application "System Events" to tell appearance preferences to get dark mode
         const win = refreshActiveNativeTabHandle(meta);
         const wasParked = unparkWindow(h);
         if (!meta.floatRect) {
-          const off = cascadeIdx * 28 % 140;
-          meta.floatRect = {
-            x: Math.round(bounds.x + bounds.width * 0.14 + off),
-            y: Math.round(bounds.y + bounds.height * 0.12 + off),
-            width: Math.round(bounds.width * 0.62),
-            height: Math.round(bounds.height * 0.66)
-          };
+          if (STATE.floatPlacement === "client") {
+            if (meta.initialRect && meta.initialRect.width >= 80 && meta.initialRect.height >= 60) {
+              meta.floatRect = { ...meta.initialRect };
+            } else if (!wasParked) {
+              try {
+                const live = win.frame();
+                if (live && live.width >= 80 && live.height >= 60) {
+                  meta.floatRect = { ...live };
+                }
+              } catch (e) {
+              }
+            }
+          }
+          if (!meta.floatRect) {
+            const off = cascadeIdx * 28 % 140;
+            meta.floatRect = {
+              x: Math.round(bounds.x + bounds.width * 0.14 + off),
+              y: Math.round(bounds.y + bounds.height * 0.12 + off),
+              width: Math.round(bounds.width * 0.62),
+              height: Math.round(bounds.height * 0.66)
+            };
+          }
         } else if (!wasParked && !opts.forceResize) {
           try {
             const live = win.frame();
@@ -8540,14 +8585,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
         }
         cascadeIdx++;
         const targetRect = getWindowTargetRect(h, meta.floatRect);
-        const needsMove = opts.forceResize || wasParked || !meta.lastAppliedRect || !rectAlmostEqual(meta.lastAppliedRect, targetRect, 3);
-        if (needsMove) {
-          try {
-            win.setFrame(targetRect);
-            meta.lastAppliedRect = { ...targetRect };
-          } catch (e) {
-          }
-        }
+        applyWindowFrameIfNeeded(meta, targetRect, Boolean(opts.forceResize), wasParked);
         if (isActive && shouldFocusWs) {
           recordWindowFocus(h);
           focusWindowReliably(win);
@@ -8755,15 +8793,35 @@ tell application "System Events" to tell appearance preferences to get dark mode
             const activeSpFrame = findFrameById(sp.root, sp.activeFrameId);
             const preferredSpHash = activeSpFrame && activeSpFrame.tabs.length > 0 ? activeSpFrame.tabs[activeSpFrame.activeTab] : allSpHashes[0] || null;
             let fallbackIdx = 0;
-            for (const h of allSpHashes) {
-              if (h === preferredSpHash) continue;
-              const meta = STATE.windows[h];
-              if (!meta || !meta.win) continue;
-              const wasParked = unparkWindow(h);
-              if (!meta.floatRect || meta.floatRect.width < 100 || meta.floatRect.height < 60) {
+            const ensureSpFloatRect = (meta, wasParked, centered) => {
+              if (meta.floatRect && meta.floatRect.width >= 100 && meta.floatRect.height >= 60) return;
+              if (STATE.floatPlacement === "client") {
+                if (meta.initialRect && meta.initialRect.width >= 80 && meta.initialRect.height >= 60) {
+                  meta.floatRect = { ...meta.initialRect };
+                  return;
+                }
+                if (!wasParked && meta.win) {
+                  try {
+                    const live = meta.win.frame();
+                    if (live && live.width >= 80 && live.height >= 60) {
+                      meta.floatRect = { ...live };
+                      return;
+                    }
+                  } catch (e) {
+                  }
+                }
+              }
+              const fw = Math.max(320, Math.round(spBounds.width * 0.72));
+              const fh = Math.max(220, Math.round(spBounds.height * 0.72));
+              if (centered) {
+                meta.floatRect = {
+                  x: Math.round(spBounds.x + (spBounds.width - fw) / 2),
+                  y: Math.round(spBounds.y + (spBounds.height - fh) / 2),
+                  width: fw,
+                  height: fh
+                };
+              } else {
                 const offset = fallbackIdx++ % 6 * 28;
-                const fw = Math.max(320, Math.round(spBounds.width * 0.72));
-                const fh = Math.max(220, Math.round(spBounds.height * 0.72));
                 meta.floatRect = {
                   x: Math.round(spBounds.x + Math.min(spBounds.width - fw, 20 + offset)),
                   y: Math.round(spBounds.y + Math.min(spBounds.height - fh, 20 + offset)),
@@ -8771,6 +8829,13 @@ tell application "System Events" to tell appearance preferences to get dark mode
                   height: fh
                 };
               }
+            };
+            for (const h of allSpHashes) {
+              if (h === preferredSpHash) continue;
+              const meta = STATE.windows[h];
+              if (!meta || !meta.win) continue;
+              const wasParked = unparkWindow(h);
+              ensureSpFloatRect(meta, wasParked, false);
               const targetRect = getWindowTargetRect(h, meta.floatRect);
               if (wasParked || opts.forceResize || !meta.lastAppliedRect) {
                 applyWindowFrameIfNeeded(meta, targetRect, Boolean(opts.forceResize), wasParked);
@@ -8783,16 +8848,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
               const meta = STATE.windows[preferredSpHash];
               if (meta && meta.win) {
                 const wasParked = unparkWindow(preferredSpHash);
-                if (!meta.floatRect || meta.floatRect.width < 100 || meta.floatRect.height < 60) {
-                  const fw = Math.max(320, Math.round(spBounds.width * 0.72));
-                  const fh = Math.max(220, Math.round(spBounds.height * 0.72));
-                  meta.floatRect = {
-                    x: Math.round(spBounds.x + (spBounds.width - fw) / 2),
-                    y: Math.round(spBounds.y + (spBounds.height - fh) / 2),
-                    width: fw,
-                    height: fh
-                  };
-                }
+                ensureSpFloatRect(meta, wasParked, true);
                 const targetRect = getWindowTargetRect(preferredSpHash, meta.floatRect);
                 if (wasParked || opts.forceResize || !meta.lastAppliedRect) {
                   applyWindowFrameIfNeeded(meta, targetRect, Boolean(opts.forceResize), wasParked);
@@ -14397,17 +14453,26 @@ tell application "System Events" to tell appearance preferences to get dark mode
           width: Math.round(svf.width * 0.64),
           height: Math.round(svf.height * 0.68)
         };
-        const existingFloat = STATE.windows[h]?.floatRect && STATE.windows[h].floatRect.width >= 100 && STATE.windows[h].floatRect.height >= 60 ? STATE.windows[h].floatRect : defaultFloatRect2;
+        const metaWin = STATE.windows[h];
+        let liveRect2 = null;
+        try {
+          const live = win.frame();
+          if (live && live.width >= 80 && live.height >= 60) liveRect2 = { ...live };
+        } catch (e) {
+        }
+        const existingFloat = metaWin?.floatRect && metaWin.floatRect.width >= 100 && metaWin.floatRect.height >= 60 ? metaWin.floatRect : STATE.floatPlacement === "client" ? metaWin?.initialRect && metaWin.initialRect.width >= 80 && metaWin.initialRect.height >= 60 ? { ...metaWin.initialRect } : liveRect2 || defaultFloatRect2 : defaultFloatRect2;
         const floatRect2 = resolveRuleFloatRectForHash(h, scr, existingFloat) || existingFloat;
-        if (STATE.windows[h]) {
-          STATE.windows[h].floatRect = floatRect2;
-          STATE.windows[h].pseudoFloatRect = null;
-          STATE.windows[h].returnPlacement = null;
-          STATE.windows[h].lastAppliedRect = { ...floatRect2 };
+        if (metaWin) {
+          metaWin.floatRect = floatRect2;
+          metaWin.pseudoFloatRect = null;
+          metaWin.returnPlacement = null;
+          metaWin.lastAppliedRect = { ...floatRect2 };
         }
         recordWindowFocus(h);
         try {
-          win.setFrame(floatRect2);
+          if (!liveRect2 || !rectAlmostEqual(liveRect2, floatRect2, 3)) {
+            win.setFrame(floatRect2);
+          }
           win.raise();
         } catch (e) {
         }
@@ -14415,7 +14480,9 @@ tell application "System Events" to tell appearance preferences to get dark mode
         notifyToast(`Floating ${getWindowShortName(h).slice(0, 18)}`, 1.1);
         return;
       }
-      const defaultFloatRect = computeReducedFloatRect(sourceRect);
+      const metaFn = STATE.windows[h];
+      const clientBaseRect = STATE.floatPlacement === "client" ? metaFn?.floatRect && metaFn.floatRect.width >= 100 && metaFn.floatRect.height >= 60 ? { ...metaFn.floatRect } : metaFn?.initialRect && metaFn.initialRect.width >= 80 && metaFn.initialRect.height >= 60 ? { ...metaFn.initialRect } : null : null;
+      const defaultFloatRect = clientBaseRect || computeReducedFloatRect(sourceRect);
       const floatRect = resolveRuleFloatRectForHash(h, scr, defaultFloatRect) || defaultFloatRect;
       const floatFrames = ensureContextFloatingFrames(ctx);
       const ff = createFloatingFrameNode(floatRect);
@@ -17469,6 +17536,40 @@ tell application "System Events" to tell appearance preferences to get dark mode
             renderFrameTabBars();
           }
           notifyToast(`Title bars: ${STATE.titleWhen}`, 1.1);
+        };
+      }
+    },
+    {
+      name: "float_placement",
+      options: "<client|cascade|toggle>",
+      defaultKeys: "none",
+      desc: "Floating layer geometry mode: client (keep client-requested size/position, default) or cascade (62-72% cascaded)",
+      resolve: (arg) => {
+        const raw = (arg || "").trim().toLowerCase();
+        const map = {
+          client: "client",
+          none: "client",
+          keep: "client",
+          off: "client",
+          cascade: "cascade",
+          auto: "cascade",
+          on: "cascade"
+        };
+        if (raw !== "" && raw !== "toggle" && raw !== "cycle" && !map[raw]) {
+          return null;
+        }
+        return () => {
+          if (raw === "" || raw === "toggle" || raw === "cycle") {
+            STATE.floatPlacement = STATE.floatPlacement === "client" ? "cascade" : "client";
+          } else {
+            STATE.floatPlacement = map[raw];
+          }
+          saveUserPrefs();
+          renderPersistentHUD();
+          notifyToast(
+            `Float placement: ${STATE.floatPlacement === "client" ? "client (keep size/pos)" : "cascade"}`,
+            1.2
+          );
         };
       }
     },
@@ -20896,6 +20997,11 @@ tell application "System Events" to tell appearance preferences to get dark mode
       never: "Hide herbstluftwm title bars on desktop_bg",
       toggle: "Toggle herbstluftwm title bars between never and active setting"
     },
+    float_placement: {
+      client: "Keep client-requested floating window size and position without resizing/cascading (default)",
+      cascade: "Cascade newly floated windows with default 62-72% geometry and +28px offset",
+      toggle: "Toggle floating placement between client and cascade"
+    },
     desktop_bg: {
       on: "Show solid desktop backdrop behind tiled windows",
       off: "Hide desktop backdrop (normal wallpaper)",
@@ -20958,6 +21064,8 @@ tell application "System Events" to tell appearance preferences to get dark mode
         return STATE.headerType;
       case "title_when":
         return STATE.titleWhen;
+      case "float_placement":
+        return STATE.floatPlacement;
       case "header_pad": {
         const ss = getScreenState(currentScreen());
         const ht = ss?.physicalPad?.headerTop || 0;
@@ -24585,7 +24693,7 @@ ${pct}${padLine}`;
     const tSyncMs = Date.now() - tSync0;
     const tPostSyncScheduled = Date.now();
     STATE.startupDebugLog = [
-      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-28 13:19"}`,
+      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-28 13:26"}`,
       `scriptLoad=${tScriptMs}ms (registerEvents=${tEvMs}ms, registerKeys=${tKeyMs}ms)`,
       `firstTimerDelay=${tFirstTimerDelayMs}ms (expected ~50ms) | syncExistingWindows=${tSyncMs}ms`,
       syncReport

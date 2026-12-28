@@ -15,6 +15,7 @@ export type HeaderType =
   | 'ws_bar'
   | 'hud_bar';
 export type TitleWhen = 'always' | 'multiple_tabs' | 'one_tab' | 'never';
+export type FloatPlacementMode = 'client' | 'cascade';
 
 export interface FrameNode {
   id: string;
@@ -559,6 +560,7 @@ export interface WMState {
   headerType: HeaderType;
   headerTypeExplicit: boolean;
   titleWhen: TitleWhen;
+  floatPlacement: FloatPlacementMode;
   savedPhysicalPads: Record<string, MonitorPadding>;
   hudModal: Modal | null;
   hudShown: boolean;

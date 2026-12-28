@@ -1048,15 +1048,33 @@ function layoutFloatingFramesList(
     if (!ff.floatRect || ff.floatRect.width < 100 || ff.floatRect.height < 60) {
       if (meta.floatRect && meta.floatRect.width >= 100 && meta.floatRect.height >= 60) {
         ff.floatRect = { ...meta.floatRect };
+      } else if (
+        STATE.floatPlacement === 'client' &&
+        meta.initialRect &&
+        meta.initialRect.width >= 80 &&
+        meta.initialRect.height >= 60
+      ) {
+        ff.floatRect = { ...meta.initialRect };
       } else {
-        const w = Math.max(240, Math.round(bounds.width * 0.64));
-        const h = Math.max(180, Math.round(bounds.height * 0.68));
-        ff.floatRect = {
-          x: Math.round(bounds.x + (bounds.width - w) / 2),
-          y: Math.round(bounds.y + (bounds.height - h) / 2),
-          width: w,
-          height: h,
-        };
+        let clientLive: Rectangle | null = null;
+        if (STATE.floatPlacement === 'client' && !wasParked) {
+          try {
+            const live = win.frame();
+            if (live && live.width >= 80 && live.height >= 60) clientLive = { ...live };
+          } catch (e) {}
+        }
+        if (clientLive) {
+          ff.floatRect = clientLive;
+        } else {
+          const w = Math.max(240, Math.round(bounds.width * 0.64));
+          const h = Math.max(180, Math.round(bounds.height * 0.68));
+          ff.floatRect = {
+            x: Math.round(bounds.x + (bounds.width - w) / 2),
+            y: Math.round(bounds.y + (bounds.height - h) / 2),
+            width: w,
+            height: h,
+          };
+        }
       }
     } else if (!wasParked && !STATE.shaded.has(activeHash)) {
       try {
@@ -1276,13 +1294,27 @@ function layoutWorkspaceInBounds(
       const win = refreshActiveNativeTabHandle(meta);
       const wasParked = unparkWindow(h);
       if (!meta.floatRect) {
-        const off = (cascadeIdx * 28) % 140;
-        meta.floatRect = {
-          x: Math.round(bounds.x + bounds.width * 0.14 + off),
-          y: Math.round(bounds.y + bounds.height * 0.12 + off),
-          width: Math.round(bounds.width * 0.62),
-          height: Math.round(bounds.height * 0.66),
-        };
+        if (STATE.floatPlacement === 'client') {
+          if (meta.initialRect && meta.initialRect.width >= 80 && meta.initialRect.height >= 60) {
+            meta.floatRect = { ...meta.initialRect };
+          } else if (!wasParked) {
+            try {
+              const live = win.frame();
+              if (live && live.width >= 80 && live.height >= 60) {
+                meta.floatRect = { ...live };
+              }
+            } catch (e) {}
+          }
+        }
+        if (!meta.floatRect) {
+          const off = (cascadeIdx * 28) % 140;
+          meta.floatRect = {
+            x: Math.round(bounds.x + bounds.width * 0.14 + off),
+            y: Math.round(bounds.y + bounds.height * 0.12 + off),
+            width: Math.round(bounds.width * 0.62),
+            height: Math.round(bounds.height * 0.66),
+          };
+        }
       } else if (!wasParked && !opts.forceResize) {
         try {
           const live = win.frame();
@@ -1294,17 +1326,7 @@ function layoutWorkspaceInBounds(
       cascadeIdx++;
 
       const targetRect = getWindowTargetRect(h, meta.floatRect);
-      const needsMove =
-        opts.forceResize ||
-        wasParked ||
-        !meta.lastAppliedRect ||
-        !rectAlmostEqual(meta.lastAppliedRect, targetRect, 3);
-      if (needsMove) {
-        try {
-          win.setFrame(targetRect);
-          meta.lastAppliedRect = { ...targetRect };
-        } catch (e) {}
-      }
+      applyWindowFrameIfNeeded(meta, targetRect, Boolean(opts.forceResize), wasParked);
       if (isActive && shouldFocusWs) {
         recordWindowFocus(h);
         focusWindowReliably(win);
@@ -1560,15 +1582,34 @@ export function applyLayout(screen?: Screen, options?: ApplyLayoutOptions): void
               ? activeSpFrame.tabs[activeSpFrame.activeTab]
               : allSpHashes[0] || null;
           let fallbackIdx = 0;
-          for (const h of allSpHashes) {
-            if (h === preferredSpHash) continue;
-            const meta = STATE.windows[h];
-            if (!meta || !meta.win) continue;
-            const wasParked = unparkWindow(h);
-            if (!meta.floatRect || meta.floatRect.width < 100 || meta.floatRect.height < 60) {
+          const ensureSpFloatRect = (meta: WindowMeta, wasParked: boolean, centered: boolean): void => {
+            if (meta.floatRect && meta.floatRect.width >= 100 && meta.floatRect.height >= 60) return;
+            if (STATE.floatPlacement === 'client') {
+              if (meta.initialRect && meta.initialRect.width >= 80 && meta.initialRect.height >= 60) {
+                meta.floatRect = { ...meta.initialRect };
+                return;
+              }
+              if (!wasParked && meta.win) {
+                try {
+                  const live = meta.win.frame();
+                  if (live && live.width >= 80 && live.height >= 60) {
+                    meta.floatRect = { ...live };
+                    return;
+                  }
+                } catch (e) {}
+              }
+            }
+            const fw = Math.max(320, Math.round(spBounds.width * 0.72));
+            const fh = Math.max(220, Math.round(spBounds.height * 0.72));
+            if (centered) {
+              meta.floatRect = {
+                x: Math.round(spBounds.x + (spBounds.width - fw) / 2),
+                y: Math.round(spBounds.y + (spBounds.height - fh) / 2),
+                width: fw,
+                height: fh,
+              };
+            } else {
               const offset = (fallbackIdx++ % 6) * 28;
-              const fw = Math.max(320, Math.round(spBounds.width * 0.72));
-              const fh = Math.max(220, Math.round(spBounds.height * 0.72));
               meta.floatRect = {
                 x: Math.round(spBounds.x + Math.min(spBounds.width - fw, 20 + offset)),
                 y: Math.round(spBounds.y + Math.min(spBounds.height - fh, 20 + offset)),
@@ -1576,7 +1617,14 @@ export function applyLayout(screen?: Screen, options?: ApplyLayoutOptions): void
                 height: fh,
               };
             }
-            const targetRect = getWindowTargetRect(h, meta.floatRect);
+          };
+          for (const h of allSpHashes) {
+            if (h === preferredSpHash) continue;
+            const meta = STATE.windows[h];
+            if (!meta || !meta.win) continue;
+            const wasParked = unparkWindow(h);
+            ensureSpFloatRect(meta, wasParked, false);
+            const targetRect = getWindowTargetRect(h, meta.floatRect!);
             if (wasParked || opts.forceResize || !meta.lastAppliedRect) {
               applyWindowFrameIfNeeded(meta, targetRect, Boolean(opts.forceResize), wasParked);
             }
@@ -1588,17 +1636,8 @@ export function applyLayout(screen?: Screen, options?: ApplyLayoutOptions): void
             const meta = STATE.windows[preferredSpHash];
             if (meta && meta.win) {
               const wasParked = unparkWindow(preferredSpHash);
-              if (!meta.floatRect || meta.floatRect.width < 100 || meta.floatRect.height < 60) {
-                const fw = Math.max(320, Math.round(spBounds.width * 0.72));
-                const fh = Math.max(220, Math.round(spBounds.height * 0.72));
-                meta.floatRect = {
-                  x: Math.round(spBounds.x + (spBounds.width - fw) / 2),
-                  y: Math.round(spBounds.y + (spBounds.height - fh) / 2),
-                  width: fw,
-                  height: fh,
-                };
-              }
-              const targetRect = getWindowTargetRect(preferredSpHash, meta.floatRect);
+              ensureSpFloatRect(meta, wasParked, true);
+              const targetRect = getWindowTargetRect(preferredSpHash, meta.floatRect!);
               if (wasParked || opts.forceResize || !meta.lastAppliedRect) {
                 applyWindowFrameIfNeeded(meta, targetRect, Boolean(opts.forceResize), wasParked);
               }

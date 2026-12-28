@@ -1757,22 +1757,32 @@ export function toggleFloatFocusedWindow(): void {
         width: Math.round(svf.width * 0.64),
         height: Math.round(svf.height * 0.68),
       };
+      const metaWin = STATE.windows[h];
+      let liveRect: Rectangle | null = null;
+      try {
+        const live = win.frame();
+        if (live && live.width >= 80 && live.height >= 60) liveRect = { ...live };
+      } catch (e) {}
       const existingFloat =
-        STATE.windows[h]?.floatRect &&
-        STATE.windows[h].floatRect!.width >= 100 &&
-        STATE.windows[h].floatRect!.height >= 60
-          ? STATE.windows[h].floatRect!
+        metaWin?.floatRect && metaWin.floatRect.width >= 100 && metaWin.floatRect.height >= 60
+          ? metaWin.floatRect
+          : STATE.floatPlacement === 'client'
+          ? (metaWin?.initialRect && metaWin.initialRect.width >= 80 && metaWin.initialRect.height >= 60
+              ? { ...metaWin.initialRect }
+              : liveRect || defaultFloatRect)
           : defaultFloatRect;
       const floatRect = resolveRuleFloatRectForHash(h, scr, existingFloat) || existingFloat;
-      if (STATE.windows[h]) {
-        STATE.windows[h].floatRect = floatRect;
-        STATE.windows[h].pseudoFloatRect = null;
-        STATE.windows[h].returnPlacement = null;
-        STATE.windows[h].lastAppliedRect = { ...floatRect };
+      if (metaWin) {
+        metaWin.floatRect = floatRect;
+        metaWin.pseudoFloatRect = null;
+        metaWin.returnPlacement = null;
+        metaWin.lastAppliedRect = { ...floatRect };
       }
       recordWindowFocus(h);
       try {
-        win.setFrame(floatRect);
+        if (!liveRect || !rectAlmostEqual(liveRect, floatRect, 3)) {
+          win.setFrame(floatRect);
+        }
         win.raise();
       } catch (e) {}
       applyLayout(scr, { forceResize: false, raiseActive: true, focusActive: true });
@@ -1780,7 +1790,16 @@ export function toggleFloatFocusedWindow(): void {
       return;
     }
 
-    const defaultFloatRect = computeReducedFloatRect(sourceRect);
+    const metaFn = STATE.windows[h];
+    const clientBaseRect =
+      STATE.floatPlacement === 'client'
+        ? (metaFn?.floatRect && metaFn.floatRect.width >= 100 && metaFn.floatRect.height >= 60
+            ? { ...metaFn.floatRect }
+            : metaFn?.initialRect && metaFn.initialRect.width >= 80 && metaFn.initialRect.height >= 60
+            ? { ...metaFn.initialRect }
+            : null)
+        : null;
+    const defaultFloatRect = clientBaseRect || computeReducedFloatRect(sourceRect);
     const floatRect = resolveRuleFloatRectForHash(h, scr, defaultFloatRect) || defaultFloatRect;
     const floatFrames = ensureContextFloatingFrames(ctx);
     const ff = createFloatingFrameNode(floatRect);

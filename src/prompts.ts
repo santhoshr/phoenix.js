@@ -3501,6 +3501,11 @@ const ACTION_OPTION_HELP: Record<string, Record<string, string>> = {
     never: 'Hide herbstluftwm title bars on desktop_bg',
     toggle: 'Toggle herbstluftwm title bars between never and active setting',
   },
+  float_placement: {
+    client: 'Keep client-requested floating window size and position without resizing/cascading (default)',
+    cascade: 'Cascade newly floated windows with default 62-72% geometry and +28px offset',
+    toggle: 'Toggle floating placement between client and cascade',
+  },
   desktop_bg: {
     on: 'Show solid desktop backdrop behind tiled windows',
     off: 'Hide desktop backdrop (normal wallpaper)',
@@ -3564,6 +3569,8 @@ function getActionCurrentValue(name: string): string | null {
       return STATE.headerType;
     case 'title_when':
       return STATE.titleWhen;
+    case 'float_placement':
+      return STATE.floatPlacement;
     case 'header_pad': {
       const ss = getScreenState(currentScreen());
       const ht = ss?.physicalPad?.headerTop || 0;

@@ -1067,7 +1067,15 @@ export function resolveFloatingContainerDefaultRect(
   if (win && !STATE.parked.has(h)) {
     try {
       const live = win.frame();
-      if (live && live.width >= 100 && live.height >= 60) {
+      if (live && live.width >= 80 && live.height >= 60) {
+        if (STATE.floatPlacement === 'client') {
+          return {
+            x: Math.round(live.x),
+            y: Math.round(live.y),
+            width: Math.round(live.width),
+            height: Math.round(live.height),
+          };
+        }
         if (live.width >= bounds.width * 0.92 || live.height >= bounds.height * 0.92) {
           return computeReducedFloatRect(live);
         }
@@ -1082,6 +1090,14 @@ export function resolveFloatingContainerDefaultRect(
         };
       }
     } catch (e) {}
+  }
+  if (
+    STATE.floatPlacement === 'client' &&
+    meta?.initialRect &&
+    meta.initialRect.width >= 80 &&
+    meta.initialRect.height >= 60
+  ) {
+    return { ...meta.initialRect };
   }
   const off = (containerFloatCount % 6) * 28;
   const w = Math.max(240, Math.round(bounds.width * 0.64));
