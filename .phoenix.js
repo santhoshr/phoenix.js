@@ -2108,6 +2108,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
 
   // src/dynamicTheme.ts
   var macSamplerBin = void 0;
+  var linuxNativeSamplerOk = void 0;
   var samplingInFlight = false;
   var pendingProbe = null;
   var lastWindowSampleMs = 0;
@@ -2286,7 +2287,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
     ].join("\n");
   }
   function buildLinuxShellScript(mode, rect) {
-    const geom = rect && rect.width >= 16 && rect.height >= 8 ? `${Math.max(0, Math.round(rect.x))},${Math.max(0, Math.round(rect.y))} ${Math.round(rect.width)}x${Math.min(36, Math.round(rect.height))}` : "";
+    const geom = rect && rect.width >= 16 && rect.height >= 16 ? `${Math.max(0, Math.round(rect.x + Math.min(12, rect.width * 0.1)))},${Math.max(0, Math.round(rect.y + Math.min(28, rect.height * 0.2)))} ${Math.max(16, Math.round(rect.width - Math.min(24, rect.width * 0.2)))}x${Math.max(24, Math.min(180, Math.round(rect.height - Math.min(40, rect.height * 0.25))))}` : "";
     return [
       'pol="dark"',
       "if command -v gsettings >/dev/null 2>&1; then",
@@ -2296,9 +2297,14 @@ tell application "System Events" to tell appearance preferences to get dark mode
       '  cs="$(dconf read /org/gnome/desktop/interface/color-scheme 2>/dev/null || true)"',
       '  case "$cs" in *light*) pol="light" ;; esac',
       "fi",
-      'sys_accent=""',
-      "if command -v gsettings >/dev/null 2>&1; then",
-      `  ac="$(gsettings get org.gnome.desktop.interface accent-color 2>/dev/null | tr -d "'" || true)"`,
+      'sys_accent="${PHOENIX_ACCENT:-}"',
+      'if [ -z "$sys_accent" ]; then',
+      '  ac=""',
+      "  if command -v gsettings >/dev/null 2>&1; then",
+      `    ac="$(gsettings get org.gnome.desktop.interface accent-color 2>/dev/null | tr -d "'" || true)"`,
+      "  elif command -v dconf >/dev/null 2>&1; then",
+      `    ac="$(dconf read /org/gnome/desktop/interface/accent-color 2>/dev/null | tr -d "'" || true)"`,
+      "  fi",
       '  case "$ac" in',
       '    blue) sys_accent="#3584e4" ;; teal) sys_accent="#2190a4" ;; green) sys_accent="#3a944a" ;;',
       '    yellow) sys_accent="#c88800" ;; orange) sys_accent="#ed5b00" ;; red) sys_accent="#e62d42" ;;',
@@ -2309,10 +2315,45 @@ tell application "System Events" to tell appearance preferences to get dark mode
       `mode="${mode}"`,
       `geom="${geom}"`,
       'if [ "$mode" = "window" ] && [ -n "$geom" ] && command -v grim >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then',
-      '  hex="$(grim -g "$geom" -t ppm - 2>/dev/null | python3 -c "import sys; d=sys.stdin.buffer.read(); p=d.split(None,3); raw=p[3] if len(p)==4 else b\\"\\"; step=max(3,len(raw)//1500*3); best=(-1,0,0,0); sr=sg=sb=n=0\nfor i in range(0,len(raw)-2,step):\n r,g,b=raw[i]/255,raw[i+1]/255,raw[i+2]/255; mx=max(r,g,b); mn=min(r,g,b); df=mx-mn; l=(mx+mn)/2; s=0 if df==0 else (df/(2-mx-mn) if l>0.5 else df/(mx+mn)); sr+=r; sg+=g; sb+=b; n+=1; sc=s*(1-abs(l-0.5)*1.5)\n if sc>best[0]: best=(sc,r,g,b)\nif best[0]>0.12: print(\\"#%02x%02x%02x\\"%(int(best[1]*255),int(best[2]*255),int(best[3]*255)))\nelif n>0: print(\\"#%02x%02x%02x\\"%(int(sr/n*255),int(sg/n*255),int(sb/n*255)))" 2>/dev/null || true)"',
+      `  hex="$(grim -g "$geom" -t ppm - 2>/dev/null | python3 -c "import sys; d=sys.stdin.buffer.read(); i=2; toks=[]
+while len(toks)<3 and i<len(d):
+ while i<len(d) and d[i] in b' \\t\\r\\n': i+=1
+ if i<len(d) and d[i]==35:
+  while i<len(d) and d[i]!=10: i+=1
+  continue
+ s=i
+ while i<len(d) and d[i] not in b' \\t\\r\\n#': i+=1
+ toks.append(int(d[s:i]))
+if len(toks)!=3: sys.exit(0)
+w,h,_=toks; raw=d[i+1:i+1+w*h*3]; B=24; bw=[0.0]*B; br=[0.0]*B; bg=[0.0]*B; bb=[0.0]*B; sr=sg=sb=cnt=nb=0
+for ty in range(16):
+ y=(ty*h)//16; row=y*w*3
+ for tx in range(24):
+  x=(tx*w)//24; p=row+x*3
+  if p+2>=len(raw): continue
+  r,g,b=raw[p]/255,raw[p+1]/255,raw[p+2]/255
+  if r>0.02 or g>0.02 or b>0.02: nb+=1
+  mx=max(r,g,b); mn=min(r,g,b); df=mx-mn; l=(mx+mn)/2; sat=0 if df==0 else (df/(2-mx-mn) if l>0.5 else df/(mx+mn)); sr+=r; sg+=g; sb+=b; cnt+=1
+  if sat>=0.14 and 0.10<=l<=0.90:
+   hue=0 if df==0 else (((g-b)/df+(6 if g<b else 0)) if mx==r else (((b-r)/df+2) if mx==g else ((r-g)/df+4)))/6
+   k=int(hue*B)%B; wt=sat*sat*max(0.05,1-abs(l-0.5)*1.6); bw[k]+=wt; br[k]+=r*wt; bg[k]+=g*wt; bb[k]+=b*wt
+if cnt==0 or nb==0: sys.exit(0)
+q=lambda v: min(255,int(round(max(0,min(1,v))*255/8)*8))
+bi=-1; bsw=0
+for k in range(B):
+ sw=bw[k]+0.35*(bw[(k-1)%B]+bw[(k+1)%B])
+ if sw>bsw: bsw=sw; bi=k
+if bi>=0 and bw[bi]>=max(0.25,cnt*0.008):
+ p,n=(bi-1)%B,(bi+1)%B; tw=bw[bi]+0.35*(bw[p]+bw[n])
+ print(\\"#%02x%02x%02x\\"%(q((br[bi]+0.35*(br[p]+br[n]))/tw),q((bg[bi]+0.35*(bg[p]+bg[n]))/tw),q((bb[bi]+0.35*(bb[p]+bb[n]))/tw)))
+else:
+ print(\\"#%02x%02x%02x\\"%(q(sr/cnt),q(sg/cnt),q(sb/cnt)))" 2>/dev/null || true)"`,
       "fi",
       'if [ -z "$hex" ] && { [ "$mode" = "wallpaper" ] || [ "$mode" = "auto" ]; }; then',
       '  wp="${PHOENIX_WALLPAPER:-}"',
+      '  if [ -z "$wp" ]; then',
+      '    wp="$(ps -eo args= 2>/dev/null | sed -n "s/.*swaybg.* -i \\([^ ]*\\).*/\\1/p" | tail -n 1 || true)"',
+      "  fi",
       '  if [ -z "$wp" ] && command -v swww >/dev/null 2>&1; then',
       '    wp="$(swww query 2>/dev/null | sed -n "s/.*image: //p" | head -n 1 || true)"',
       "  fi",
@@ -2371,8 +2412,23 @@ tell application "System Events" to tell appearance preferences to get dark mode
           finish
         );
       } else if (isLinux()) {
-        const sh = buildLinuxShellScript(source, rect);
-        Task.run("/bin/sh", ["-c", sh], finish);
+        const rectArg = rect ? `${Math.round(rect.x)},${Math.round(rect.y)},${Math.round(rect.width)},${Math.round(rect.height)}` : "";
+        if (linuxNativeSamplerOk !== false) {
+          Task.run("/proc/self/exe", ["--sample-accent", source, rectArg], (task) => {
+            const parsed = parseSamplerOutput(String(task?.output || ""));
+            if (task && task.status === 0 && parsed.hex) {
+              linuxNativeSamplerOk = true;
+              finish(task);
+              return;
+            }
+            linuxNativeSamplerOk = false;
+            const sh = buildLinuxShellScript(source, rect);
+            Task.run("/bin/sh", ["-c", sh], finish);
+          });
+        } else {
+          const sh = buildLinuxShellScript(source, rect);
+          Task.run("/bin/sh", ["-c", sh], finish);
+        }
       } else {
         const invokeMac = (bin) => {
           if (bin) {
@@ -4346,7 +4402,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
       sessionHeaderQueued = true;
       const mode = STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm";
       chunk = `
-===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-28 18:40"} =====
+===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-28 19:00"} =====
 ` + chunk;
     }
     const script = [
@@ -26346,7 +26402,7 @@ ${pct}${padLine}`;
     const tSyncMs = Date.now() - tSync0;
     const tPostSyncScheduled = Date.now();
     STATE.startupDebugLog = [
-      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-28 18:40"}`,
+      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-28 19:00"}`,
       `scriptLoad=${tScriptMs}ms (registerEvents=${tEvMs}ms, registerKeys=${tKeyMs}ms)`,
       `firstTimerDelay=${tFirstTimerDelayMs}ms (expected ~50ms) | syncExistingWindows=${tSyncMs}ms`,
       syncReport

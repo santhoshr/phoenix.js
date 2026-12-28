@@ -115,6 +115,11 @@ fn load_config_into_state(state: &mut RiverAppState, config_path: &PathBuf) {
 }
 
 fn main() {
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    if raw_args.first().map(|s| s.as_str()) == Some("--sample-accent") {
+        let code = phoenix_river::ui::accent_sampler::run_cli(&raw_args[1..]);
+        std::process::exit(code);
+    }
     install_signal_handlers();
     let args = parse_args();
     let storage = StorageService::open(StorageService::default_path());

@@ -1426,7 +1426,9 @@ impl RiverAppState {
         for (oid, wl_out_name, ow, oh, out_scale) in output_list {
             let wl_out = wl_out_name.and_then(|n| self.wl_outputs.get(&n).cloned());
 
-            // 1. Full-screen Layer::Background (redraws ONLY on frame geometry/gap/focus change)
+            // 1. Full-screen Layer::Bottom (above wallpaper daemons like swaybg/swww on
+            //    Layer::Background, strictly below all tiled/floating client windows;
+            //    redraws ONLY on frame geometry/gap/focus/titlebar/theme change)
             if !self.bg_surfaces.contains_key(&oid) {
                 let tag = BG_SURFACE_ID_BASE | oid;
                 let surface = compositor.create_surface(qh, tag);
@@ -1438,7 +1440,7 @@ impl RiverAppState {
                 let layer_surface = layer_shell.get_layer_surface(
                     &surface,
                     wl_out.as_ref(),
-                    zwlr_layer_shell_v1::Layer::Background,
+                    zwlr_layer_shell_v1::Layer::Bottom,
                     "phoenix-river-bg".to_string(),
                     qh,
                     tag,
