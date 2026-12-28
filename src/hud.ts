@@ -778,26 +778,30 @@ function publishLiveHudSnapshot(scr: Screen, ss: ReturnType<typeof getScreenStat
       const clientCanBeActive =
         isFocusedFrame && !overlayState.hasVisibleOverlayHeader && !STATE.armedEmptyFrame;
 
+      const pushMaxTitleBar = () => {
+        titleBars.push({
+          frameId: f.id,
+          x: normX(r.x),
+          y: normY(r.y),
+          w: normW(r.width),
+          h: normH(hlwmVisualBarH),
+          tileX: normX(r.x),
+          tileY: normY(r.y),
+          tileW: normW(r.width),
+          tileH: normH(r.height),
+          active: clientCanBeActive,
+          activeTab: safeActive,
+          tabIndices: f.tabs.map((_, idx) => idx),
+          tabs: f.tabs.map((h) => getWindowShortName(h) || 'Window'),
+          taggedTabs: f.tabs.map((h) => STATE.tagged.has(h)),
+          urgentTabs: f.tabs.map((h) => STATE.urgent.has(h)),
+          pseudoTabs: f.tabs.map((h) => STATE.pseudotiled.has(h)),
+        });
+      };
+
       if (isZoomed) {
         if (algo === 'max') {
-          titleBars.push({
-            frameId: f.id,
-            x: normX(r.x),
-            y: normY(r.y),
-            w: normW(r.width),
-            h: normH(hlwmVisualBarH),
-            tileX: normX(r.x),
-            tileY: normY(r.y),
-            tileW: normW(r.width),
-            tileH: normH(r.height),
-            active: clientCanBeActive,
-            activeTab: safeActive,
-            tabIndices: f.tabs.map((_, idx) => idx),
-            tabs: f.tabs.map((h) => getWindowShortName(h) || 'Window'),
-            taggedTabs: f.tabs.map((h) => STATE.tagged.has(h)),
-            urgentTabs: f.tabs.map((h) => STATE.urgent.has(h)),
-            pseudoTabs: f.tabs.map((h) => STATE.pseudotiled.has(h)),
-          });
+          pushMaxTitleBar();
         } else {
           const ah = f.tabs[safeActive];
           titleBars.push({
@@ -823,24 +827,7 @@ function publishLiveHudSnapshot(scr: Screen, ss: ReturnType<typeof getScreenStat
       }
 
       if (algo === 'max' && f.tabs.length >= 2) {
-        titleBars.push({
-          frameId: f.id,
-          x: normX(r.x),
-          y: normY(r.y),
-          w: normW(r.width),
-          h: normH(hlwmVisualBarH),
-          tileX: normX(r.x),
-          tileY: normY(r.y),
-          tileW: normW(r.width),
-          tileH: normH(r.height),
-          active: clientCanBeActive,
-          activeTab: safeActive,
-          tabIndices: f.tabs.map((_, idx) => idx),
-          tabs: f.tabs.map((h) => getWindowShortName(h) || 'Window'),
-          taggedTabs: f.tabs.map((h) => STATE.tagged.has(h)),
-          urgentTabs: f.tabs.map((h) => STATE.urgent.has(h)),
-          pseudoTabs: f.tabs.map((h) => STATE.pseudotiled.has(h)),
-        });
+        pushMaxTitleBar();
         return;
       }
 
@@ -919,7 +906,7 @@ function publishLiveHudSnapshot(scr: Screen, ss: ReturnType<typeof getScreenStat
       for (const f of getLeafFrames(cWs.root)) {
         const base = rects[f.id] || cBounds;
         const isFocused = isContainerFocused && f.id === cWs.activeFrameId;
-        const r = isFocused ? getEffectiveFrameRect(f, base, cBounds, gap) : base;
+        const r = getEffectiveFrameRect(f, base, cBounds, gap);
         appendFrameEntry(f, r, isFocused, false);
       }
     };

@@ -467,7 +467,14 @@ for (var pi = 0; pi < procs.length; pi++) {
 
     if (!target) continue;
 
+    var isMinimized = false;
+    try {
+      var minCheck = info.win.attributes.byName('AXMinimized');
+      isMinimized = Boolean(minCheck && minCheck.value() === true);
+    } catch (e) {}
+
     var alreadyThere =
+      !isMinimized &&
       Math.abs(info.cur.x - target.x) <= 2 &&
       Math.abs(info.cur.y - target.y) <= 2 &&
       Math.abs(info.cur.width - target.width) <= 2 &&
@@ -483,16 +490,18 @@ for (var pi = 0; pi < procs.length; pi++) {
       console.log(
         tag + ' ' + procName + (info.title ? ' ("' + info.title + '")' : '') +
         ': (' + info.cur.x + ',' + info.cur.y + ' ' + info.cur.width + 'x' + info.cur.height + ')' +
-        ' -> (' + target.x + ',' + target.y + ' ' + target.width + 'x' + target.height + ')'
+        ' -> (' + target.x + ',' + target.y + ' ' + target.width + 'x' + target.height + ')' +
+        (isMinimized ? ' [unminimize]' : '')
       );
     }
 
     if (!dryRun) {
-      try {
-        var minAttr = info.win.attributes.byName('AXMinimized');
-        if (minAttr && minAttr.value() === true) {
-          minAttr.value = false;
-        }
+      if (isMinimized) {
+        try {
+          var minAttr = info.win.attributes.byName('AXMinimized');
+          if (minAttr) minAttr.value = false;
+        } catch (e) {}
+      }
       } catch (e) {}
       try { info.win.size = [target.width, target.height]; } catch (e) {}
       try { info.win.position = [target.x, target.y]; } catch (e) {}

@@ -1233,7 +1233,7 @@ export function switchTabInActiveFrame(indexOrDelta: number, isRelative: boolean
       const baseRect = rects[targetFrame.id];
       if (baseRect) {
         const effRect = getEffectiveFrameRect(targetFrame, baseRect, ctx.bounds, CONFIG.GAP);
-        const clientRects = computeFrameClientRects(targetFrame, effRect, ctx.screen);
+        const clientRects = computeFrameClientRects(targetFrame, effRect, ctx.screen, ctx.isScratchpad);
         const targetRect = getWindowTargetRect(activeHash, clientRects[targetFrame.activeTab] || effRect);
         unparkWindow(activeHash);
         if (

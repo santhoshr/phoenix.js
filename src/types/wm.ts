@@ -241,6 +241,7 @@ export interface WindowMeta {
   title: string;
   rawTitle: string;
   lastObservedTitle?: string;
+  titleRefreshedAt?: number;
   registeredAt?: number;
   appName: string;
   bundleId: string | null;

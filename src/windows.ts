@@ -503,6 +503,7 @@ export function registerWindow(win: Window | null | undefined): number | null {
       const pid = app ? app.processIdentifier() : null;
       const resolvedAppName = app ? app.name() : 'App';
       const initialRect = captureInitialWindowRect(win, h, pid, resolvedAppName, rawTitle, safeT);
+      const now = Date.now();
       STATE.windows[h] = {
         win,
         hash: h,
@@ -510,7 +511,8 @@ export function registerWindow(win: Window | null | undefined): number | null {
         rawTitle,
         title: safeT,
         lastObservedTitle: safeT,
-        registeredAt: Date.now(),
+        titleRefreshedAt: now,
+        registeredAt: now,
         appName: resolvedAppName,
         bundleId: app ? app.bundleIdentifier() || null : null,
         floatRect: null,
@@ -525,6 +527,7 @@ export function registerWindow(win: Window | null | undefined): number | null {
       STATE.windows[h].win = win;
       STATE.windows[h].rawTitle = rawTitle;
       STATE.windows[h].title = safeT;
+      STATE.windows[h].titleRefreshedAt = Date.now();
       if (STATE.windows[h].lastObservedTitle === undefined) {
         STATE.windows[h].lastObservedTitle = safeT;
       }
@@ -553,11 +556,17 @@ export function registerWindow(win: Window | null | undefined): number | null {
   }
 }
 
+const WINDOW_TITLE_CACHE_TTL_MS = 150;
+
 export function getWindowShortName(winHash: number): string {
   const meta = STATE.windows[winHash];
   if (!meta) return `#${winHash}`;
   if (meta.win) {
-    meta.title = safeWindowTitle(meta.win);
+    const now = Date.now();
+    if (!meta.titleRefreshedAt || now - meta.titleRefreshedAt >= WINDOW_TITLE_CACHE_TTL_MS) {
+      meta.title = safeWindowTitle(meta.win);
+      meta.titleRefreshedAt = now;
+    }
   }
   const appPart = meta.appName || 'App';
   const titlePart = meta.title && meta.title !== appPart ? `:${meta.title}` : '';

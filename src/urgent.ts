@@ -2,11 +2,13 @@ import { dlog } from './debug';
 import { notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
 import {
   STATE,
+  getContainerFloatingFrames,
   getFocusedVirtualMonitor,
   getVisibleWorkspaceIndices,
   nowMs,
 } from './state';
-import { findWindowLocation, getWindowShortName, safeWindowTitle } from './windows';
+import { getLeafFrames } from './tree';
+import { findWindowLocation, getWindowShortName } from './windows';
 import type { UrgentReason } from './types/wm';
 
 let lastUrgentToastAt = 0;
@@ -146,6 +148,28 @@ export function markWindowUrgent(
   return isNew;
 }
 
+function collectLocatedWindowHashes(): Set<number> {
+  const located = new Set<number>(STATE.floating);
+  for (const sid of Object.keys(STATE.screens)) {
+    const ss = STATE.screens[sid];
+    for (const f of getLeafFrames(ss.scratchpad.root)) {
+      for (const h of f.tabs) located.add(h);
+    }
+    for (const ff of getContainerFloatingFrames(ss.scratchpad)) {
+      for (const h of ff.tabs) located.add(h);
+    }
+    for (const ws of ss.workspaces) {
+      for (const f of getLeafFrames(ws.root)) {
+        for (const h of f.tabs) located.add(h);
+      }
+      for (const ff of getContainerFloatingFrames(ws)) {
+        for (const h of ff.tabs) located.add(h);
+      }
+    }
+  }
+  return located;
+}
+
 /**
  * Background poll (~2s) checking hidden/unfocused tracked windows for title changes
  * (e.g. unread badges `(1) Slack`, terminal bell markers, browser tab notifications).
@@ -153,27 +177,28 @@ export function markWindowUrgent(
 export function pollHiddenWindowTitles(): void {
   if (STATE.wmPaused || STATE.isApplyingLayout || STATE.helpOpen || STATE.promptModal) return;
   const now = nowMs();
+  const locatedHashes = collectLocatedWindowHashes();
 
   for (const key of Object.keys(STATE.windows)) {
     const h = Number(key);
     const meta = STATE.windows[h];
     if (!meta || !meta.win) continue;
-    if (!findWindowLocation(h)) continue;
+    if (!locatedHashes.has(h)) continue;
 
     let rawTitle = '';
-    let curTitle = '';
     try {
       rawTitle = (meta.win.title() || '').trim();
-      // During screen lock / display sleep / transient AX errors, win.title() returns ''
-      // and safeWindowTitle() falls back to app.name(). Ignore empty raw titles so lock/wake
-      // never flips every workspace's title to appName and back (marking all workspaces urgent).
-      if (!rawTitle) continue;
-      curTitle = safeWindowTitle(meta.win);
     } catch (e) {
       continue;
     }
-    if (!curTitle || curTitle === 'Window') continue;
+    // During screen lock / display sleep / transient AX errors, win.title() returns ''
+    // and safeWindowTitle() falls back to app.name(). Ignore empty raw titles so lock/wake
+    // never flips every workspace's title to appName and back (marking all workspaces urgent).
+    if (!rawTitle) continue;
+    const curTitle = rawTitle;
+    if (curTitle === 'Window') continue;
 
+    meta.titleRefreshedAt = now;
     const prev = meta.lastObservedTitle;
     if (prev === undefined) {
       meta.lastObservedTitle = curTitle;
@@ -184,9 +209,7 @@ export function pollHiddenWindowTitles(): void {
 
     meta.lastObservedTitle = curTitle;
     meta.title = curTitle;
-    try {
-      meta.rawTitle = (meta.win.title() || '').trim();
-    } catch (e) {}
+    meta.rawTitle = rawTitle;
 
     // Ignore initial title settling right after window creation or currently-focused windows
     if (meta.registeredAt && now - meta.registeredAt < 2500) continue;

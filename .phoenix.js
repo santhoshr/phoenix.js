@@ -2228,6 +2228,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
         const pid = app ? app.processIdentifier() : null;
         const resolvedAppName = app ? app.name() : "App";
         const initialRect = captureInitialWindowRect(win, h, pid, resolvedAppName, rawTitle, safeT);
+        const now = Date.now();
         STATE.windows[h] = {
           win,
           hash: h,
@@ -2235,7 +2236,8 @@ tell application "System Events" to tell appearance preferences to get dark mode
           rawTitle,
           title: safeT,
           lastObservedTitle: safeT,
-          registeredAt: Date.now(),
+          titleRefreshedAt: now,
+          registeredAt: now,
           appName: resolvedAppName,
           bundleId: app ? app.bundleIdentifier() || null : null,
           floatRect: null,
@@ -2250,6 +2252,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
         STATE.windows[h].win = win;
         STATE.windows[h].rawTitle = rawTitle;
         STATE.windows[h].title = safeT;
+        STATE.windows[h].titleRefreshedAt = Date.now();
         if (STATE.windows[h].lastObservedTitle === void 0) {
           STATE.windows[h].lastObservedTitle = safeT;
         }
@@ -2277,11 +2280,16 @@ tell application "System Events" to tell appearance preferences to get dark mode
       return null;
     }
   }
+  var WINDOW_TITLE_CACHE_TTL_MS = 150;
   function getWindowShortName(winHash) {
     const meta = STATE.windows[winHash];
     if (!meta) return `#${winHash}`;
     if (meta.win) {
-      meta.title = safeWindowTitle(meta.win);
+      const now = Date.now();
+      if (!meta.titleRefreshedAt || now - meta.titleRefreshedAt >= WINDOW_TITLE_CACHE_TTL_MS) {
+        meta.title = safeWindowTitle(meta.win);
+        meta.titleRefreshedAt = now;
+      }
     }
     const appPart = meta.appName || "App";
     const titlePart = meta.title && meta.title !== appPart ? `:${meta.title}` : "";
@@ -2900,7 +2908,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
       sessionHeaderQueued = true;
       const mode = STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm";
       chunk = `
-===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-27 21:25"} =====
+===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-28 13:19"} =====
 ` + chunk;
     }
     const script = [
@@ -3103,24 +3111,46 @@ tell application "System Events" to tell appearance preferences to get dark mode
     }
     return isNew;
   }
+  function collectLocatedWindowHashes() {
+    const located = new Set(STATE.floating);
+    for (const sid of Object.keys(STATE.screens)) {
+      const ss = STATE.screens[sid];
+      for (const f of getLeafFrames(ss.scratchpad.root)) {
+        for (const h of f.tabs) located.add(h);
+      }
+      for (const ff of getContainerFloatingFrames(ss.scratchpad)) {
+        for (const h of ff.tabs) located.add(h);
+      }
+      for (const ws of ss.workspaces) {
+        for (const f of getLeafFrames(ws.root)) {
+          for (const h of f.tabs) located.add(h);
+        }
+        for (const ff of getContainerFloatingFrames(ws)) {
+          for (const h of ff.tabs) located.add(h);
+        }
+      }
+    }
+    return located;
+  }
   function pollHiddenWindowTitles() {
     if (STATE.wmPaused || STATE.isApplyingLayout || STATE.helpOpen || STATE.promptModal) return;
     const now = nowMs();
+    const locatedHashes = collectLocatedWindowHashes();
     for (const key of Object.keys(STATE.windows)) {
       const h = Number(key);
       const meta = STATE.windows[h];
       if (!meta || !meta.win) continue;
-      if (!findWindowLocation(h)) continue;
+      if (!locatedHashes.has(h)) continue;
       let rawTitle = "";
-      let curTitle = "";
       try {
         rawTitle = (meta.win.title() || "").trim();
-        if (!rawTitle) continue;
-        curTitle = safeWindowTitle(meta.win);
       } catch (e) {
         continue;
       }
-      if (!curTitle || curTitle === "Window") continue;
+      if (!rawTitle) continue;
+      const curTitle = rawTitle;
+      if (curTitle === "Window") continue;
+      meta.titleRefreshedAt = now;
       const prev = meta.lastObservedTitle;
       if (prev === void 0) {
         meta.lastObservedTitle = curTitle;
@@ -3129,10 +3159,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
       if (curTitle === prev) continue;
       meta.lastObservedTitle = curTitle;
       meta.title = curTitle;
-      try {
-        meta.rawTitle = (meta.win.title() || "").trim();
-      } catch (e) {
-      }
+      meta.rawTitle = rawTitle;
       if (meta.registeredAt && now - meta.registeredAt < 2500) continue;
       if (isWindowCurrentlyFocusedInView(h)) continue;
       markWindowUrgent(h, "title");
@@ -9500,26 +9527,29 @@ tell application "System Events" to tell appearance preferences to get dark mode
         const safeActive = Math.max(0, Math.min(f.activeTab, Math.max(0, f.tabs.length - 1)));
         const algo = f.layout || "vertical";
         const clientCanBeActive = isFocusedFrame && !overlayState.hasVisibleOverlayHeader && !STATE.armedEmptyFrame;
+        const pushMaxTitleBar = () => {
+          titleBars.push({
+            frameId: f.id,
+            x: normX(r.x),
+            y: normY(r.y),
+            w: normW(r.width),
+            h: normH(hlwmVisualBarH),
+            tileX: normX(r.x),
+            tileY: normY(r.y),
+            tileW: normW(r.width),
+            tileH: normH(r.height),
+            active: clientCanBeActive,
+            activeTab: safeActive,
+            tabIndices: f.tabs.map((_, idx) => idx),
+            tabs: f.tabs.map((h) => getWindowShortName(h) || "Window"),
+            taggedTabs: f.tabs.map((h) => STATE.tagged.has(h)),
+            urgentTabs: f.tabs.map((h) => STATE.urgent.has(h)),
+            pseudoTabs: f.tabs.map((h) => STATE.pseudotiled.has(h))
+          });
+        };
         if (isZoomed) {
           if (algo === "max") {
-            titleBars.push({
-              frameId: f.id,
-              x: normX(r.x),
-              y: normY(r.y),
-              w: normW(r.width),
-              h: normH(hlwmVisualBarH),
-              tileX: normX(r.x),
-              tileY: normY(r.y),
-              tileW: normW(r.width),
-              tileH: normH(r.height),
-              active: clientCanBeActive,
-              activeTab: safeActive,
-              tabIndices: f.tabs.map((_, idx) => idx),
-              tabs: f.tabs.map((h) => getWindowShortName(h) || "Window"),
-              taggedTabs: f.tabs.map((h) => STATE.tagged.has(h)),
-              urgentTabs: f.tabs.map((h) => STATE.urgent.has(h)),
-              pseudoTabs: f.tabs.map((h) => STATE.pseudotiled.has(h))
-            });
+            pushMaxTitleBar();
           } else {
             const ah = f.tabs[safeActive];
             titleBars.push({
@@ -9544,24 +9574,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
           return;
         }
         if (algo === "max" && f.tabs.length >= 2) {
-          titleBars.push({
-            frameId: f.id,
-            x: normX(r.x),
-            y: normY(r.y),
-            w: normW(r.width),
-            h: normH(hlwmVisualBarH),
-            tileX: normX(r.x),
-            tileY: normY(r.y),
-            tileW: normW(r.width),
-            tileH: normH(r.height),
-            active: clientCanBeActive,
-            activeTab: safeActive,
-            tabIndices: f.tabs.map((_, idx) => idx),
-            tabs: f.tabs.map((h) => getWindowShortName(h) || "Window"),
-            taggedTabs: f.tabs.map((h) => STATE.tagged.has(h)),
-            urgentTabs: f.tabs.map((h) => STATE.urgent.has(h)),
-            pseudoTabs: f.tabs.map((h) => STATE.pseudotiled.has(h))
-          });
+          pushMaxTitleBar();
           return;
         }
         const rawTiles = computeRawFrameTileRects(f, r);
@@ -9633,7 +9646,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
         for (const f of getLeafFrames(cWs.root)) {
           const base = rects[f.id] || cBounds;
           const isFocused = isContainerFocused && f.id === cWs.activeFrameId;
-          const r = isFocused ? getEffectiveFrameRect(f, base, cBounds, gap) : base;
+          const r = getEffectiveFrameRect(f, base, cBounds, gap);
           appendFrameEntry(f, r, isFocused, false);
         }
       };
@@ -13931,7 +13944,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
         const baseRect = rects[targetFrame.id];
         if (baseRect) {
           const effRect = getEffectiveFrameRect(targetFrame, baseRect, ctx.bounds, CONFIG.GAP);
-          const clientRects = computeFrameClientRects(targetFrame, effRect, ctx.screen);
+          const clientRects = computeFrameClientRects(targetFrame, effRect, ctx.screen, ctx.isScratchpad);
           const targetRect = getWindowTargetRect(activeHash, clientRects[targetFrame.activeTab] || effRect);
           unparkWindow(activeHash);
           if (!activeMeta.lastAppliedRect || !rectAlmostEqual(activeMeta.lastAppliedRect, targetRect, 3)) {
@@ -24572,7 +24585,7 @@ ${pct}${padLine}`;
     const tSyncMs = Date.now() - tSync0;
     const tPostSyncScheduled = Date.now();
     STATE.startupDebugLog = [
-      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-27 21:25"}`,
+      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-28 13:19"}`,
       `scriptLoad=${tScriptMs}ms (registerEvents=${tEvMs}ms, registerKeys=${tKeyMs}ms)`,
       `firstTimerDelay=${tFirstTimerDelayMs}ms (expected ~50ms) | syncExistingWindows=${tSyncMs}ms`,
       syncReport

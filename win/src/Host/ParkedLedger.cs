@@ -49,6 +49,7 @@ public sealed class ParkedLedger
     private readonly HashSet<nint> _parked = [];
     private readonly Dictionary<nint, WindowOriginalRecord> _originals = [];
     private readonly object _gate = new();
+    private bool _restoreLedgerDirty;
 
     public ParkedLedger(string? dataDir = null)
     {
@@ -83,7 +84,10 @@ public sealed class ParkedLedger
     /// Captures the pre-WM Win32 window rectangle and state the very first time the host
     /// moves, resizes, minimizes, maximizes, or parks an HWND.
     /// </summary>
-    public void RecordOriginalIfUntracked(nint hwnd, IReadOnlyList<Rectangle> monitorBounds)
+    public void RecordOriginalIfUntracked(
+        nint hwnd,
+        IReadOnlyList<Rectangle> monitorBounds,
+        bool deferPersist = false)
     {
         if (hwnd == 0) return;
         lock (_gate)
@@ -129,9 +133,22 @@ public sealed class ParkedLedger
             {
                 _originals[hwnd] = record;
                 added = true;
+                if (deferPersist) _restoreLedgerDirty = true;
             }
         }
-        if (added) PersistRestoreLedger(active: true);
+        if (added && !deferPersist) PersistRestoreLedger(active: true);
+    }
+
+    public void FlushRestoreLedgerIfDirty()
+    {
+        bool stillActive;
+        lock (_gate)
+        {
+            if (!_restoreLedgerDirty) return;
+            _restoreLedgerDirty = false;
+            stillActive = _originals.Count > 0;
+        }
+        PersistRestoreLedger(active: stillActive);
     }
 
     public void MarkParked(nint hwnd)
@@ -155,13 +172,16 @@ public sealed class ParkedLedger
         if (hwnd == 0) return;
         bool parkedChanged;
         bool origChanged;
+        bool stillActive;
         lock (_gate)
         {
             parkedChanged = _parked.Remove(hwnd);
             origChanged = _originals.Remove(hwnd);
+            stillActive = _originals.Count > 0;
+            if (origChanged) _restoreLedgerDirty = false;
         }
         if (parkedChanged) PersistParkedLedger();
-        if (origChanged) PersistRestoreLedger(active: _originals.Count > 0);
+        if (origChanged) PersistRestoreLedger(active: stillActive);
     }
 
     /// <summary>

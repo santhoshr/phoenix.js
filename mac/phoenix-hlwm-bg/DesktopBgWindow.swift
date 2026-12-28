@@ -325,8 +325,12 @@ final class DesktopBgView: NSView {
                     let idxs = tb.tabIndices ?? []
                     let activeSeg = max(0, min(tb.activeTab ?? 0, max(0, idxs.count - 1)))
                     let realIdx = activeSeg < idxs.count ? idxs[activeSeg] : (f.activeTab ?? 0)
-                    let multiTileFrame = tbars.filter { $0.frameId == tb.frameId }.count > 1
-                    return (f, realIdx, multiTileFrame)
+                    var sameFrameCount = 0
+                    for other in tbars where other.frameId == tb.frameId {
+                        sameFrameCount += 1
+                        if sameFrameCount > 1 { break }
+                    }
+                    return (f, realIdx, sameFrameCount > 1)
                 }
             }
         }

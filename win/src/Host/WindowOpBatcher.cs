@@ -112,7 +112,7 @@ public sealed class WindowOpBatcher
 
             if (op.HasMove || op.HasSize)
             {
-                _ledger.RecordOriginalIfUntracked(op.Hwnd, monitorBounds);
+                _ledger.RecordOriginalIfUntracked(op.Hwnd, monitorBounds, deferPersist: true);
             }
 
             // Restore maximized windows before moving/sizing so Win32 doesn't ignore or re-snap.
@@ -150,6 +150,8 @@ public sealed class WindowOpBatcher
 
             prepared.Add((op, rawTarget, flags, startDpi, isParking));
         }
+
+        _ledger.FlushRestoreLedgerIfDirty();
 
         if (prepared.Count == 0) return;
 

@@ -293,7 +293,7 @@ public sealed class DesktopBgForm : Form
                         int realIdx = (tb.TabIndices is { Count: > 0 } && activeSeg < tb.TabIndices.Count)
                             ? tb.TabIndices[activeSeg]
                             : matchedFrame.ActiveTab;
-                        bool multiTile = snap.TitleBars.Count(x => x.FrameId == tb.FrameId) > 1;
+                        bool multiTile = snap.TitleBars.Any(x => !ReferenceEquals(x, tb) && x.FrameId == tb.FrameId);
                         bool hasTabs = matchedFrame.Count > 0 || (tb.Tabs is { Count: > 0 });
                         return (matchedFrame.Id, realIdx, multiTile, hasTabs);
                     }

@@ -541,20 +541,26 @@ foreach ($c in $candidates) {
     if ($fromLedger) { $restoredCount++ } else { $rescuedCount++ }
 }
 
+function Write-FileAtomic([string]$path, [string]$content) {
+    $tmp = $path + '.tmp'
+    Set-Content -LiteralPath $tmp -Value $content -Encoding UTF8
+    Move-Item -LiteralPath $tmp -Destination $path -Force
+}
+
 if (-not $dryRun) {
     if (Test-Path -LiteralPath $parkLedgerPath) {
-        try { Set-Content -LiteralPath $parkLedgerPath -Value '[]' -Encoding UTF8 } catch {}
+        try { Write-FileAtomic $parkLedgerPath '[]' } catch {}
     }
     if ($winLedgerObj -and $winLedgerObj.Active) {
         try {
             $winLedgerObj.Active = $false
-            $winLedgerObj | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $winLedgerPath -Encoding UTF8
+            Write-FileAtomic $winLedgerPath ($winLedgerObj | ConvertTo-Json -Depth 6)
         } catch {}
     }
     if ($storageObj -and $storageObj.hlwm_window_restore_ledger_v1 -and $storageObj.hlwm_window_restore_ledger_v1.active) {
         try {
             $storageObj.hlwm_window_restore_ledger_v1.active = $false
-            $storageObj | ConvertTo-Json -Depth 16 | Set-Content -LiteralPath $storagePath -Encoding UTF8
+            Write-FileAtomic $storagePath ($storageObj | ConvertTo-Json -Depth 16)
         } catch {}
     }
 }
