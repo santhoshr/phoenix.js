@@ -36,6 +36,8 @@ public sealed class EventService
 
     public void EmitHudClick(string json) => Emit("hudClick", json);
 
+    public void EmitWillTerminate() => Emit("willTerminate", null);
+
     private void Emit(string eventName, object? arg)
     {
         var snapshot = _handlers.Values

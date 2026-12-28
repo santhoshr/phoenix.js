@@ -2457,7 +2457,7 @@ const HELP_PALETTE_COMMANDS: HelpPaletteCommand[] = [
   {
     name: 'quit',
     aliases: ['exit'],
-    desc: 'Quit Phoenix application',
+    desc: 'Restore windows and quit Phoenix',
     run: () => {
       quitHost();
     },

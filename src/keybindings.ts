@@ -2254,7 +2254,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
   {
     name: 'quit',
     defaultKeys: '<space>quit',
-    desc: 'Quit Phoenix application',
+    desc: 'Restore windows and quit Phoenix',
     resolve: () => () => {
       quitHost();
     },

@@ -1,7 +1,14 @@
 import { CONFIG } from './config';
 import { dlog, fmtRect, fmtWin } from './debug';
 import { getScreenScale, isNonMac, parkPoint } from './platform';
-import { renderFrameTabBars, renderPersistentHUD } from './hud';
+import { hideAllPooledFrameBars, renderFrameTabBars, renderPersistentHUD, syncMacDesktopBgDaemon } from './hud';
+import {
+  cancelPendingRestoreLedgerTimer,
+  clampRestoreRectToConnectedScreens,
+  getUnclaimedInheritedEntries,
+  isParkedOrShadedRect,
+  persistWindowRestoreLedger,
+} from './restoreLedger';
 import { resolveRulePseudotileRectForHash } from './rules';
 import {
   STATE,
@@ -377,6 +384,177 @@ export function unparkWindow(winHash: number): boolean {
   STATE.parked.delete(h);
   dlog('layout', () => `UNPARK #${h} ${meta ? `${meta.appName || '?'}:${meta.title || '?'}` : '?'}`);
   return true;
+}
+
+let hasRestoredOnExit = false;
+
+/**
+ * Restores every managed, parked, shaded, and WM-minimized window back to its pre-WM
+ * size and position (`initialRect`), tears down HUD/background overlays, and marks the
+ * persisted restore ledger as inactive (`active: false`) while preserving the final
+ * snapshot on disk for standalone `restore.sh` / `restore.cmd` recovery.
+ */
+export function restoreAllWindowsOnExit(): number {
+  if (hasRestoredOnExit) return 0;
+  hasRestoredOnExit = true;
+
+  cancelPendingFocusAssert();
+  cancelPendingRestoreLedgerTimer();
+  STATE.wmPaused = true;
+  setEventGuard(5000);
+
+  // 1. Close HUD, tab-bar overlays, prompts, and native desktop_bg surfaces
+  try {
+    hideAllPooledFrameBars(0);
+  } catch (e) {}
+  const modalsToClose = [
+    STATE.hudModal,
+    STATE.toastModal,
+    STATE.promptModal,
+    STATE.helpModal,
+    STATE.helpSearchModal,
+  ];
+  for (const m of modalsToClose) {
+    if (!m) continue;
+    try {
+      m.close();
+    } catch (e) {}
+  }
+  STATE.hudShown = false;
+  STATE.toastShown = false;
+  STATE.helpShown = false;
+  if (typeof Phoenix !== 'undefined' && typeof Phoenix.publishHud === 'function') {
+    try {
+      Phoenix.publishHud(null);
+    } catch (e) {}
+  }
+  if (!isNonMac()) {
+    try {
+      syncMacDesktopBgDaemon(false);
+    } catch (e) {}
+  }
+
+  // 2. Restore any parked non-normal auxiliary panels (e.g. Finder Quick Look / Info panels)
+  newlyParkedPids.clear();
+  for (const [, entry] of Array.from(parkedAuxPanels.entries())) {
+    try {
+      entry.win.setTopLeft({ x: entry.rect.x, y: entry.rect.y });
+    } catch (e) {}
+  }
+  parkedAuxPanels.clear();
+
+  // 3. Collect WM-minimized window hashes so they are unminimized before restoring frames
+  const wmMinimizedHashes = new Set<number>();
+  for (const m of STATE.minimized) {
+    wmMinimizedHashes.add(Number(m.hash));
+  }
+  STATE.minimized = [];
+
+  // 4. Restore every tracked window in STATE.windows to its original pre-WM size & position
+  let restoredCount = 0;
+  const restoredHashes = new Set<number>();
+  for (const hStr of Object.keys(STATE.windows)) {
+    const h = Number(hStr);
+    const meta = STATE.windows[h];
+    if (!meta || !meta.win) continue;
+    const wasParked = STATE.parked.has(h);
+    const wasWmMinimized =
+      wmMinimizedHashes.has(h) || (wasParked && CONFIG.HIDE_STRATEGY === 'minimize');
+
+    try {
+      const win = refreshActiveNativeTabHandle(meta);
+      const app = win.app();
+      if (wasParked && app) {
+        try {
+          if (app.isHidden()) app.show();
+        } catch (e) {}
+      }
+      if (wasWmMinimized) {
+        try {
+          if (win.isMinimized()) win.unminimize();
+        } catch (e) {}
+      } else {
+        // Respect user-initiated OS minimize if WM neither parked nor minimized this window
+        let userMinimized = false;
+        try {
+          userMinimized = Boolean(!wasParked && win.isMinimized());
+        } catch (e) {}
+        if (userMinimized) {
+          STATE.parked.delete(h);
+          STATE.shaded.delete(h);
+          restoredHashes.add(h);
+          continue;
+        }
+      }
+
+      let winScr: Screen | null = null;
+      try {
+        winScr = win.screen() || null;
+      } catch (e) {}
+      const preferredScreenId = meta.lastPlacement?.screenId || (winScr ? winScr.identifier() : null);
+      const targetRect = clampRestoreRectToConnectedScreens(
+        meta.initialRect || meta.floatRect,
+        preferredScreenId,
+        winScr
+      );
+
+      win.setFrame(targetRect);
+      meta.lastAppliedRect = { ...targetRect };
+      STATE.parked.delete(h);
+      STATE.shaded.delete(h);
+      restoredHashes.add(h);
+      restoredCount += 1;
+      dlog('layout', () => `EXIT-RESTORE #${h} ${meta.appName || '?'}:${meta.title || '?'} -> ${fmtRect(targetRect)}`);
+    } catch (e) {}
+  }
+
+  // 5. Rescue any unclaimed carryover windows from a hot-reload that are still parked/shaded
+  const unclaimed = getUnclaimedInheritedEntries();
+  if (unclaimed.length > 0) {
+    try {
+      for (const app of App.all() || []) {
+        let pid = 0;
+        try {
+          pid = app.processIdentifier();
+        } catch (e) {
+          continue;
+        }
+        const matching = unclaimed.filter((e) => !restoredHashes.has(Number(e.hash)) && (!e.pid || e.pid === pid));
+        if (matching.length === 0) continue;
+        let wins: Window[] = [];
+        try {
+          wins = app.windows() || [];
+        } catch (e) {
+          continue;
+        }
+        for (const w of wins) {
+          let wh = 0;
+          try {
+            wh = Number(w.hash()) || 0;
+          } catch (e) {
+            continue;
+          }
+          if (!wh || restoredHashes.has(wh)) continue;
+          const entry = matching.find((e) => Number(e.hash) === wh);
+          if (!entry) continue;
+          try {
+            const live = w.frame();
+            if (live && isParkedOrShadedRect(live)) {
+              const target = clampRestoreRectToConnectedScreens(entry.rect, entry.screenId, w.screen() || null);
+              w.setFrame(target);
+              restoredHashes.add(wh);
+              restoredCount += 1;
+            }
+          } catch (e) {}
+        }
+      }
+    } catch (e) {}
+  }
+
+  // Mark ledger inactive so next fresh Phoenix startup captures fresh pre-WM frames,
+  // while keeping the final entries list on disk for standalone restore.sh / restore.cmd.
+  persistWindowRestoreLedger(false);
+  return restoredCount;
 }
 
 export function getWindowTargetRect(winHash: number, frameRect: Rectangle): Rectangle {

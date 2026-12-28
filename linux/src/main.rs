@@ -11,13 +11,33 @@ use std::cell::RefCell;
 use std::fs;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use wayland_client::Connection;
 
+static TERM_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_term_signal(_sig: i32) {
+    TERM_REQUESTED.store(true, Ordering::SeqCst);
+}
+
+fn install_signal_handlers() {
+    unsafe extern "C" {
+        fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
+    }
+    const SIGINT: i32 = 2;
+    const SIGTERM: i32 = 15;
+    unsafe {
+        let _ = signal(SIGINT, on_term_signal);
+        let _ = signal(SIGTERM, on_term_signal);
+    }
+}
+
 struct CliArgs {
     config: PathBuf,
     debug: bool,
+    restore: bool,
     scale: Option<f32>,
 }
 
@@ -26,6 +46,7 @@ fn parse_args() -> CliArgs {
         .map(|h| PathBuf::from(h).join(".phoenix.js"))
         .unwrap_or_else(|_| PathBuf::from(".phoenix.js"));
     let mut debug = false;
+    let mut restore = false;
     let mut scale = None;
 
     let mut args = std::env::args().skip(1);
@@ -41,9 +62,12 @@ fn parse_args() -> CliArgs {
                     scale = v.parse::<f32>().ok().filter(|&s| s > 0.0);
                 }
             }
+            "--restore" => restore = true,
             "--debug" | "-d" => debug = true,
             "--help" | "-h" => {
-                println!("Usage: phoenix-river [--config <path>] [--scale <factor>] [--debug]");
+                println!(
+                    "Usage: phoenix-river [--config <path>] [--scale <factor>] [--restore] [--debug]"
+                );
                 std::process::exit(0);
             }
             other => {
@@ -55,6 +79,7 @@ fn parse_args() -> CliArgs {
     CliArgs {
         config,
         debug,
+        restore,
         scale,
     }
 }
@@ -90,6 +115,7 @@ fn load_config_into_state(state: &mut RiverAppState, config_path: &PathBuf) {
 }
 
 fn main() {
+    install_signal_handlers();
     let args = parse_args();
     let storage = StorageService::open(StorageService::default_path());
     let host_state = Rc::new(RefCell::new(HostState::new(storage, args.debug)));
@@ -109,6 +135,7 @@ fn main() {
 
     let mut app_state = RiverAppState::new(host_state.clone());
     app_state.desired_scale = args.scale;
+    app_state.restore_only = args.restore;
     // Two roundtrips ensure registry globals AND initial wl_output names/scales/dimensions arrive
     // before .phoenix.js runs its startup sync.
     if let Err(e) = event_queue.roundtrip(&mut app_state) {
@@ -125,6 +152,32 @@ fn main() {
     }
     if app_state.unavailable {
         std::process::exit(1);
+    }
+
+    if args.restore {
+        if let Some(wm) = &app_state.wm {
+            wm.manage_dirty();
+        }
+        let deadline = Instant::now() + Duration::from_millis(1500);
+        while !app_state.restore_only_done && !app_state.unavailable && !app_state.finished {
+            if Instant::now() >= deadline {
+                break;
+            }
+            let _ = conn.flush();
+            if event_queue.blocking_dispatch(&mut app_state).is_err() {
+                break;
+            }
+        }
+        if let Some(wm) = &app_state.wm {
+            wm.stop();
+            let _ = conn.flush();
+            let stop_deadline = Instant::now() + Duration::from_millis(150);
+            while !app_state.finished && Instant::now() < stop_deadline {
+                let _ = event_queue.dispatch_pending(&mut app_state);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        return;
     }
 
     // Watch the config file's parent directory for atomic rename reloads.
@@ -252,9 +305,28 @@ fn main() {
             eprintln!("[phoenix-river] event loop error: {e}");
             break;
         }
-        if app_state.host_state.borrow().quit_requested {
+        let sig_term = TERM_REQUESTED.load(Ordering::SeqCst);
+        let js_quit = app_state.host_state.borrow().quit_requested;
+        if sig_term || js_quit {
+            app_state.prepare_graceful_termination();
+            app_state.sync_modals(&qh);
+            app_state.request_manage_dirty_if_needed();
+            let _ = wl_conn.flush();
+
+            // Pump manage -> render pass so restored window sizes, positions, and visibility commit.
+            let restore_deadline = Instant::now() + Duration::from_millis(250);
+            while !app_state.shutdown_render_done && Instant::now() < restore_deadline {
+                if event_loop
+                    .dispatch(Some(Duration::from_millis(20)), &mut app_state)
+                    .is_err()
+                {
+                    break;
+                }
+                let _ = wl_conn.flush();
+            }
+
             if let Some(wm) = &app_state.wm {
-                if wayland_client::Proxy::version(wm) >= 4 {
+                if js_quit && !sig_term && wayland_client::Proxy::version(wm) >= 4 {
                     wm.exit_session();
                 } else {
                     wm.stop();

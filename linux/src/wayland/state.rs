@@ -365,6 +365,10 @@ pub struct RiverAppState {
     pub session_locked: bool,
     pub unavailable: bool,
     pub finished: bool,
+    pub restore_only: bool,
+    pub restore_only_done: bool,
+    pub shutting_down: bool,
+    pub shutdown_render_done: bool,
     pub desired_scale: Option<f32>,
     last_scale_apply: BTreeMap<String, Instant>,
 }
@@ -419,6 +423,10 @@ impl RiverAppState {
             session_locked: false,
             unavailable: false,
             finished: false,
+            restore_only: false,
+            restore_only_done: false,
+            shutting_down: false,
+            shutdown_render_done: false,
             desired_scale: None,
             last_scale_apply: BTreeMap::new(),
         }
@@ -467,9 +475,222 @@ impl RiverAppState {
         if self.in_manage {
             return;
         }
-        let dirty = self.host_state.borrow().desired.dirty || !self.queued_events.is_empty();
+        let dirty = self.restore_only
+            || self.shutting_down
+            || self.host_state.borrow().desired.dirty
+            || !self.queued_events.is_empty();
         if dirty && let Some(wm) = &self.wm {
             wm.manage_dirty();
+        }
+    }
+
+    pub fn prepare_graceful_termination(&mut self) {
+        if self.shutting_down {
+            return;
+        }
+        self.shutting_down = true;
+        if let Some(host) = &self.script_host {
+            let _ = host.dispatch_unit_event("willTerminate");
+        }
+        {
+            let mut st = self.host_state.borrow_mut();
+            st.modals.clear_all();
+            st.live_hud_json.clear();
+            st.desired.border_width = 0;
+            let fallback = st
+                .desired
+                .main_output()
+                .map(|o| o.work_area)
+                .unwrap_or(Rect::new(0.0, 0.0, 1280.0, 720.0));
+            for w in st.desired.windows.values_mut() {
+                w.parked = false;
+                w.minimized = false;
+                w.fullscreen = false;
+                if w.frame.is_offscreen_sentinel() || w.frame.width < 60.0 || w.frame.height <= 44.0 {
+                    if !w.last_onscreen_frame.is_offscreen_sentinel()
+                        && w.last_onscreen_frame.width >= 60.0
+                        && w.last_onscreen_frame.height > 44.0
+                    {
+                        w.frame = w.last_onscreen_frame;
+                    } else {
+                        let tw = (fallback.width * 0.7).round().max(200.0);
+                        let th = (fallback.height * 0.72).round().max(150.0);
+                        w.frame = Rect::new(
+                            (fallback.x + ((fallback.width - tw) * 0.5).max(0.0)).round(),
+                            (fallback.y + ((fallback.height - th) * 0.5).max(0.0)).round(),
+                            tw,
+                            th,
+                        );
+                    }
+                }
+                w.frame_assigned = true;
+            }
+            st.desired.dirty = true;
+        }
+        for h in self.windows.values_mut() {
+            h.last_proposed = None;
+            h.last_hidden = None;
+        }
+    }
+
+    fn apply_restore_only_from_ledger(&mut self) {
+        let raw_json = self
+            .host_state
+            .borrow()
+            .storage
+            .get_json("hlwm_window_restore_ledger_v1");
+        let entries: Vec<serde_json::Value> = raw_json
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .and_then(|v| v.get("entries").and_then(|e| e.as_array()).cloned())
+            .unwrap_or_default();
+
+        let mut st = self.host_state.borrow_mut();
+        st.desired.border_width = 0;
+        let work_areas: Vec<Rect> = if st.desired.outputs.is_empty() {
+            vec![Rect::new(0.0, 0.0, 1280.0, 720.0)]
+        } else {
+            st.desired.outputs.iter().map(|o| o.work_area).collect()
+        };
+        let primary = work_areas[0];
+        let mut claimed = HashSet::<usize>::new();
+
+        let clamp_to_outputs = |r: Rect| -> Rect {
+            for wa in &work_areas {
+                let ix1 = r.x.max(wa.x);
+                let iy1 = r.y.max(wa.y);
+                let ix2 = (r.x + r.width).min(wa.x + wa.width);
+                let iy2 = (r.y + r.height).min(wa.y + wa.height);
+                let top_ok = r.y >= wa.y - 12.0 && r.y <= wa.y + wa.height - 28.0;
+                if ix2 - ix1 >= 60.0 && iy2 - iy1 >= 32.0 && top_ok {
+                    return Rect::new(r.x.round(), r.y.round(), r.width.round(), r.height.round());
+                }
+            }
+            let w = r.width.clamp(160.0_f64.min(primary.width), primary.width.max(160.0));
+            let h = r.height.clamp(120.0_f64.min(primary.height), primary.height.max(120.0));
+            let x = r.x.clamp(primary.x, (primary.x + primary.width - w).max(primary.x));
+            let y = r.y.clamp(primary.y, (primary.y + primary.height - h).max(primary.y));
+            Rect::new(x.round(), y.round(), w.round(), h.round())
+        };
+
+        let parse_entry_rect = |val: &serde_json::Value| -> Option<Rect> {
+            let r = val.get("rect")?;
+            let x = r.get("x")?.as_f64()?;
+            let y = r.get("y")?.as_f64()?;
+            let w = r.get("width")?.as_f64()?;
+            let h = r.get("height")?.as_f64()?;
+            if w >= 60.0 && h > 44.0 && x > -10000.0 && y > -10000.0 {
+                Some(Rect::new(x, y, w, h))
+            } else {
+                None
+            }
+        };
+
+        let app_matches = |val: &serde_json::Value, app_id: &str| -> bool {
+            if app_id.is_empty() {
+                return true;
+            }
+            let a_low = app_id.to_ascii_lowercase();
+            let app_name = val
+                .get("appName")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let bundle_id = val
+                .get("bundleId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            (!app_name.is_empty() && (a_low == app_name || a_low.ends_with(&format!(".{app_name}"))))
+                || (!bundle_id.is_empty() && a_low == bundle_id)
+        };
+
+        let win_ids: Vec<u32> = st.desired.windows.keys().copied().collect();
+        for (idx_ord, wid) in win_ids.into_iter().enumerate() {
+            let Some(w) = st.desired.windows.get_mut(&wid) else {
+                continue;
+            };
+            let mut matched_rect: Option<Rect> = None;
+
+            // 1. Match by id + app
+            for (ei, ev) in entries.iter().enumerate() {
+                if claimed.contains(&ei) {
+                    continue;
+                }
+                let eh = ev.get("hash").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                if eh == wid && app_matches(ev, &w.app_id) && let Some(r) = parse_entry_rect(ev) {
+                    claimed.insert(ei);
+                    matched_rect = Some(r);
+                    break;
+                }
+            }
+
+            // 2. Match by app + title
+            if matched_rect.is_none() && !w.app_id.is_empty() {
+                for (ei, ev) in entries.iter().enumerate() {
+                    if claimed.contains(&ei) || !app_matches(ev, &w.app_id) {
+                        continue;
+                    }
+                    let rt = ev.get("rawTitle").and_then(|v| v.as_str()).unwrap_or("");
+                    let st_t = ev.get("title").and_then(|v| v.as_str()).unwrap_or("");
+                    if (!w.title.is_empty() && (w.title == rt || w.title == st_t))
+                        && let Some(r) = parse_entry_rect(ev)
+                    {
+                        claimed.insert(ei);
+                        matched_rect = Some(r);
+                        break;
+                    }
+                }
+            }
+
+            // 3. Match single unclaimed entry for app
+            if matched_rect.is_none() && !w.app_id.is_empty() {
+                let candidates: Vec<(usize, Rect)> = entries
+                    .iter()
+                    .enumerate()
+                    .filter(|(ei, ev)| !claimed.contains(ei) && app_matches(ev, &w.app_id))
+                    .filter_map(|(ei, ev)| parse_entry_rect(ev).map(|r| (ei, r)))
+                    .collect();
+                if candidates.len() == 1 {
+                    claimed.insert(candidates[0].0);
+                    matched_rect = Some(candidates[0].1);
+                }
+            }
+
+            let target = match matched_rect {
+                Some(r) => clamp_to_outputs(r),
+                None => {
+                    let fw = if w.actual_width >= 160 {
+                        (w.actual_width as f64).min(primary.width)
+                    } else {
+                        (primary.width * 0.7).round().max(200.0)
+                    };
+                    let fh = if w.actual_height > 48 {
+                        (w.actual_height as f64).min(primary.height)
+                    } else {
+                        (primary.height * 0.72).round().max(150.0)
+                    };
+                    let offset = ((idx_ord % 6) as f64) * 24.0;
+                    let fx = (primary.x + ((primary.width - fw) * 0.5).max(0.0) + offset)
+                        .min((primary.x + primary.width - fw).max(primary.x))
+                        .round();
+                    let fy = (primary.y + ((primary.height - fh) * 0.5).max(0.0) + offset)
+                        .min((primary.y + primary.height - fh).max(primary.y))
+                        .round();
+                    Rect::new(fx, fy, fw.round(), fh.round())
+                }
+            };
+
+            w.frame = target;
+            w.last_onscreen_frame = target;
+            w.frame_assigned = true;
+            w.parked = false;
+            w.minimized = false;
+            w.fullscreen = false;
+        }
+        st.desired.dirty = false;
+        for h in self.windows.values_mut() {
+            h.last_proposed = None;
+            h.last_hidden = None;
         }
     }
 
@@ -551,33 +772,37 @@ impl RiverAppState {
         self.in_manage = true;
         self.sync_outputs_to_desired();
 
-        // Announce newly opened windows once initial properties arrived in this manage batch.
-        let new_win_ids: Vec<u32> = self
-            .windows
-            .iter()
-            .filter(|(_, h)| !h.announced_to_js)
-            .map(|(&id, _)| id)
-            .collect();
-        for id in new_win_ids {
-            if let Some(h) = self.windows.get_mut(&id) {
-                h.announced_to_js = true;
-            }
-            let app_id = self
-                .host_state
-                .borrow()
-                .desired
+        if self.restore_only {
+            self.apply_restore_only_from_ledger();
+        } else {
+            // Announce newly opened windows once initial properties arrived in this manage batch.
+            let new_win_ids: Vec<u32> = self
                 .windows
-                .get(&id)
-                .map(|w| w.app_id.clone())
-                .unwrap_or_default();
-            if !app_id.is_empty() && self.seen_app_ids.insert(app_id.clone()) {
-                self.queued_events.push(QueuedJsEvent::AppLaunched(app_id));
+                .iter()
+                .filter(|(_, h)| !h.announced_to_js)
+                .map(|(&id, _)| id)
+                .collect();
+            for id in new_win_ids {
+                if let Some(h) = self.windows.get_mut(&id) {
+                    h.announced_to_js = true;
+                }
+                let app_id = self
+                    .host_state
+                    .borrow()
+                    .desired
+                    .windows
+                    .get(&id)
+                    .map(|w| w.app_id.clone())
+                    .unwrap_or_default();
+                if !app_id.is_empty() && self.seen_app_ids.insert(app_id.clone()) {
+                    self.queued_events.push(QueuedJsEvent::AppLaunched(app_id));
+                }
+                self.queued_events.push(QueuedJsEvent::WindowOpened(id));
             }
-            self.queued_events.push(QueuedJsEvent::WindowOpened(id));
-        }
 
-        // Run JS turn.
-        self.drain_events_to_js();
+            // Run JS turn.
+            self.drain_events_to_js();
+        }
 
         // Commit window-management state under ManageCtx.
         let ctx = ManageCtx;
@@ -633,21 +858,30 @@ impl RiverAppState {
             }
         }
 
+        let untile_for_restore = self.restore_only || self.shutting_down;
         for snap in &win_snapshots {
             let Some(h) = self.windows.get_mut(&snap.id) else {
                 continue;
             };
-            if !h.ssd_requested {
-                if snap.supports_ssd {
-                    ctx.use_ssd(&h.win);
+            if untile_for_restore {
+                ctx.set_tiled(&h.win, false);
+                if h.last_fullscreen || snap.fullscreen {
+                    ctx.set_fullscreen(&h.win, None);
+                    h.last_fullscreen = false;
                 }
-                ctx.set_tiled(&h.win, true);
-                h.ssd_requested = true;
-            }
-            if snap.fullscreen != h.last_fullscreen {
-                let out = self.outputs.values().next().map(|o| &o.river_output);
-                ctx.set_fullscreen(&h.win, if snap.fullscreen { out } else { None });
-                h.last_fullscreen = snap.fullscreen;
+            } else {
+                if !h.ssd_requested {
+                    if snap.supports_ssd {
+                        ctx.use_ssd(&h.win);
+                    }
+                    ctx.set_tiled(&h.win, true);
+                    h.ssd_requested = true;
+                }
+                if snap.fullscreen != h.last_fullscreen {
+                    let out = self.outputs.values().next().map(|o| &o.river_output);
+                    ctx.set_fullscreen(&h.win, if snap.fullscreen { out } else { None });
+                    h.last_fullscreen = snap.fullscreen;
+                }
             }
             let target_rect = if snap.frame_assigned {
                 if snap.parked {
@@ -2065,6 +2299,12 @@ impl RiverAppState {
         if let Some(wm) = &self.wm {
             wm.render_finish();
         }
+        if self.restore_only {
+            self.restore_only_done = true;
+        }
+        if self.shutting_down {
+            self.shutdown_render_done = true;
+        }
     }
 }
 
@@ -2422,9 +2662,25 @@ impl Dispatch<river_window_v1::RiverWindowV1, ()> for RiverAppState {
                 }
             }
             river_window_v1::Event::Dimensions { width, height } => {
-                if let Some(w) = state.host_state.borrow_mut().desired.windows.get_mut(&win_id) {
+                let mut st = state.host_state.borrow_mut();
+                let bw = st.desired.border_width;
+                let work = st
+                    .desired
+                    .main_output()
+                    .map(|o| o.work_area)
+                    .unwrap_or(Rect::new(0.0, 0.0, 1280.0, 720.0));
+                if let Some(w) = st.desired.windows.get_mut(&win_id) {
                     w.actual_width = width;
                     w.actual_height = height;
+                    if !w.frame_assigned && width >= 60 && height >= 24 {
+                        let ow = ((width + bw * 2) as f64).min(work.width.max(60.0));
+                        let oh = ((height + bw * 2) as f64).min(work.height.max(24.0));
+                        let ox = (work.x + ((work.width - ow) * 0.5).max(0.0)).round();
+                        let oy = (work.y + ((work.height - oh) * 0.5).max(0.0)).round();
+                        let initial_rect = Rect::new(ox, oy, ow.round(), oh.round());
+                        w.frame = initial_rect;
+                        w.last_onscreen_frame = initial_rect;
+                    }
                 }
             }
             river_window_v1::Event::DimensionsHint {

@@ -118,7 +118,7 @@ public sealed class WinEvents : IDisposable
                 break;
 
             case PInvoke.EVENT_OBJECT_DESTROY:
-                _ledger.UnmarkParked(hwnd);
+                _ledger.ForgetWindow(hwnd);
                 if (_knownWindows.Remove(hwnd))
                 {
                     WindowClosed?.Invoke(hwnd);

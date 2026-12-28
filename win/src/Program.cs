@@ -58,8 +58,8 @@ internal static class Program
         var displays = new Displays();
         var ledger = new ParkedLedger();
 
-        // Rescue any windows stranded off-screen by a previous crashed run.
-        ledger.RestoreStaleFromDisk(displays.PrimaryWorkArea);
+        // Rescue any windows left altered or stranded off-screen by a previous crashed run.
+        ledger.RestoreStaleFromDisk(displays.PrimaryWorkArea, displays.AllWorkAreas());
 
         using var dispatcher = new UiDispatcher();
         using var keyboardHook = new KeyboardHook(dispatcher);
@@ -81,10 +81,30 @@ internal static class Program
 
         void ReloadConfig() => dispatcher.Post(() => host?.LoadFile(configPath));
 
+        bool exitCleanupDone = false;
+        void PerformGracefulExitCleanup()
+        {
+            if (exitCleanupDone) return;
+            exitCleanupDone = true;
+            try { events.EmitWillTerminate(); } catch { }
+            try { batcher.Flush(); } catch { }
+            try { desktopBg.PublishHud(null); } catch { }
+            ledger.RestoreAll(displays.AllWorkAreas(), displays.PrimaryWorkArea);
+        }
+
+        void RequestQuit()
+        {
+            dispatcher.Post(() =>
+            {
+                PerformGracefulExitCleanup();
+                Application.Exit();
+            });
+        }
+
         var phoenix = new PhoenixService(
             onReload: ReloadConfig,
             onNotify: msg => tray?.ShowNotification(msg),
-            onQuit: () => dispatcher.Post(() => Application.Exit()),
+            onQuit: RequestQuit,
             onPublishHud: json => dispatcher.RunOrDefer(() => desktopBg.PublishHud(json)));
 
         host = new ScriptHost(
@@ -108,14 +128,14 @@ internal static class Program
             tray?.ShowNotification($"JS Error: {ex.Message}");
         };
 
-        // Guaranteed parked-window recovery on exit or unhandled crash.
+        // Guaranteed window size/position recovery on exit or unhandled crash.
         AppDomain.CurrentDomain.UnhandledException += (_, _) =>
         {
-            ledger.RestoreAll(displays.PrimaryWorkArea);
+            ledger.RestoreAll(displays.AllWorkAreas(), displays.PrimaryWorkArea);
         };
         Application.ApplicationExit += (_, _) =>
         {
-            ledger.RestoreAll(displays.PrimaryWorkArea);
+            PerformGracefulExitCleanup();
         };
 
         // Debounced display hotplug / work-area change notifications -> screensDidChange.
@@ -172,10 +192,10 @@ internal static class Program
             onReload: ReloadConfig,
             onUnparkAll: () =>
             {
-                int count = ledger.RestoreAll(displays.PrimaryWorkArea);
-                tray?.ShowNotification($"Restored {count} parked window(s).");
+                int count = ledger.RestoreAll(displays.AllWorkAreas(), displays.PrimaryWorkArea);
+                tray?.ShowNotification($"Restored {count} window(s).");
             },
-            onExit: () => Application.Exit());
+            onExit: RequestQuit);
 
         bool hookOk = keyboardHook.Start();
         winEvents.Start();
@@ -204,7 +224,7 @@ internal static class Program
             reloadDebounce?.Dispose();
             tray.Dispose();
             host.Dispose();
-            ledger.RestoreAll(displays.PrimaryWorkArea);
+            ledger.RestoreAll(displays.AllWorkAreas(), displays.PrimaryWorkArea);
         }
     }
 

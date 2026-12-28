@@ -250,7 +250,17 @@
     } catch (e) {
     }
   }
+  var beforeQuitHook = null;
+  function registerBeforeQuitHook(fn) {
+    beforeQuitHook = fn;
+  }
   function quitHost() {
+    if (beforeQuitHook) {
+      try {
+        beforeQuitHook();
+      } catch (e) {
+      }
+    }
     if (isWindows()) {
       try {
         const app = App.get("phoenix-win") || App.get("PhoenixWin");
@@ -461,6 +471,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
   var STORAGE_FAKENOTION_LAYOUT_KEY = "fakenotion_saved_layout_v1";
   var STORAGE_FAKENOTION_WINDOWS_KEY = "fakenotion_saved_windows_v1";
   var STORAGE_USER_PREFS_KEY = "hlwm_user_prefs_v1";
+  var STORAGE_RESTORE_LEDGER_KEY = "hlwm_window_restore_ledger_v1";
   function getActiveLayoutStorageKey(isFakeNotion) {
     return isFakeNotion ? STORAGE_FAKENOTION_LAYOUT_KEY : STORAGE_LAYOUT_KEY;
   }
@@ -1360,6 +1371,306 @@ tell application "System Events" to tell appearance preferences to get dark mode
     }
   }
 
+  // src/restoreLedger.ts
+  var inheritedEntriesLoaded = false;
+  var inheritedEntries = [];
+  var claimedInheritedIndices = /* @__PURE__ */ new Set();
+  var persistLedgerTimer = null;
+  function roundRect(r) {
+    return {
+      x: Math.round(r.x),
+      y: Math.round(r.y),
+      width: Math.max(1, Math.round(r.width)),
+      height: Math.max(1, Math.round(r.height))
+    };
+  }
+  function isValidFiniteRect(r) {
+    return Boolean(
+      r && Number.isFinite(r.x) && Number.isFinite(r.y) && Number.isFinite(r.width) && Number.isFinite(r.height) && r.width >= 60 && r.height >= 24
+    );
+  }
+  function isParkedOrShadedRect(r, screens) {
+    if (!isValidFiniteRect(r)) return true;
+    if (r.x <= -1e4 || r.y <= -1e4) return true;
+    if (r.height <= CONFIG.SHADE_HEIGHT + 8) return true;
+    const allScreens = screens && screens.length > 0 ? screens : safeAllScreens();
+    if (allScreens.length === 0) return false;
+    let overlapsAnyScreen = false;
+    for (const scr of allScreens) {
+      let sf = null;
+      let svf = null;
+      try {
+        sf = scr.flippedFrame();
+        svf = scr.flippedVisibleFrame();
+      } catch (e) {
+        continue;
+      }
+      if (!sf || !svf) continue;
+      if (!isNonMac()) {
+        if (r.x >= svf.x + svf.width - 16 && r.y >= svf.y + svf.height - 16) {
+          return true;
+        }
+      }
+      const ix1 = Math.max(r.x, sf.x);
+      const iy1 = Math.max(r.y, sf.y);
+      const ix2 = Math.min(r.x + r.width, sf.x + sf.width);
+      const iy2 = Math.min(r.y + r.height, sf.y + sf.height);
+      if (ix2 - ix1 >= 24 && iy2 - iy1 >= 24) {
+        overlapsAnyScreen = true;
+      }
+    }
+    return !overlapsAnyScreen;
+  }
+  function safeAllScreens() {
+    try {
+      return Screen.all() || [];
+    } catch (e) {
+      return [];
+    }
+  }
+  function buildFallbackCenteredRect(existingRect, preferredScreen) {
+    const scr = preferredScreen || currentScreen() || safeAllScreens()[0];
+    let svf = { x: 0, y: 0, width: 1440, height: 900 };
+    if (scr) {
+      try {
+        const f = scr.flippedVisibleFrame();
+        if (f && f.width > 0 && f.height > 0) svf = f;
+      } catch (e) {
+      }
+    }
+    const keepW = existingRect && Number.isFinite(existingRect.width) && existingRect.width >= 160 ? Math.min(Math.round(existingRect.width), Math.max(200, Math.round(svf.width))) : Math.max(200, Math.round(svf.width * 0.7));
+    const keepH = existingRect && Number.isFinite(existingRect.height) && existingRect.height > CONFIG.SHADE_HEIGHT + 24 ? Math.min(Math.round(existingRect.height), Math.max(150, Math.round(svf.height))) : Math.max(150, Math.round(svf.height * 0.72));
+    return {
+      x: Math.round(svf.x + Math.max(0, (svf.width - keepW) / 2)),
+      y: Math.round(svf.y + Math.max(0, (svf.height - keepH) / 2)),
+      width: keepW,
+      height: keepH
+    };
+  }
+  function clampRestoreRectToConnectedScreens(rect, preferredScreenId, fallbackScreen) {
+    const allScreens = safeAllScreens();
+    if (!isValidFiniteRect(rect)) {
+      const pref = (preferredScreenId ? allScreens.find((s) => s.identifier() === preferredScreenId) : null) || fallbackScreen || null;
+      return buildFallbackCenteredRect(rect, pref);
+    }
+    const rounded = roundRect(rect);
+    if (allScreens.length === 0) return rounded;
+    for (const scr of allScreens) {
+      let svf2 = null;
+      let sf = null;
+      try {
+        svf2 = scr.flippedVisibleFrame();
+        sf = scr.flippedFrame();
+      } catch (e) {
+        continue;
+      }
+      if (!svf2 || !sf) continue;
+      if (!isNonMac() && rounded.x >= svf2.x + svf2.width - 16 && rounded.y >= svf2.y + svf2.height - 16) {
+        continue;
+      }
+      const ix1 = Math.max(rounded.x, sf.x);
+      const iy1 = Math.max(rounded.y, sf.y);
+      const ix2 = Math.min(rounded.x + rounded.width, sf.x + sf.width);
+      const iy2 = Math.min(rounded.y + rounded.height, sf.y + sf.height);
+      const topReachable = rounded.y >= sf.y - 12 && rounded.y <= svf2.y + svf2.height - 28;
+      if (ix2 - ix1 >= 60 && iy2 - iy1 >= 32 && topReachable) {
+        return rounded;
+      }
+    }
+    const targetScr = (preferredScreenId ? allScreens.find((s) => s.identifier() === preferredScreenId) : null) || fallbackScreen || currentScreen() || allScreens[0];
+    let svf = { x: 0, y: 0, width: 1440, height: 900 };
+    if (targetScr) {
+      try {
+        const f = targetScr.flippedVisibleFrame();
+        if (f && f.width > 0 && f.height > 0) svf = f;
+      } catch (e) {
+      }
+    }
+    const width = Math.min(Math.max(160, rounded.width), Math.max(160, Math.round(svf.width)));
+    const height = Math.min(Math.max(120, rounded.height), Math.max(120, Math.round(svf.height)));
+    const x = Math.max(
+      Math.round(svf.x),
+      Math.min(Math.round(svf.x + svf.width - width), rounded.x)
+    );
+    const y = Math.max(
+      Math.round(svf.y),
+      Math.min(Math.round(svf.y + svf.height - height), rounded.y)
+    );
+    return { x, y, width, height };
+  }
+  function ensureInheritedLedgerLoaded() {
+    if (inheritedEntriesLoaded) return;
+    inheritedEntriesLoaded = true;
+    try {
+      const saved = Storage.get(STORAGE_RESTORE_LEDGER_KEY);
+      if (saved && saved.active === true && Array.isArray(saved.entries)) {
+        inheritedEntries = saved.entries.filter((e) => e && isValidFiniteRect(e.rect));
+      }
+    } catch (e) {
+      inheritedEntries = [];
+    }
+  }
+  function findInheritedRestoreRect(hash, pid, appName, rawTitle, safeTitle) {
+    ensureInheritedLedgerLoaded();
+    if (inheritedEntries.length === 0) return null;
+    for (let i = 0; i < inheritedEntries.length; i++) {
+      if (claimedInheritedIndices.has(i)) continue;
+      const e = inheritedEntries[i];
+      if (Number(e.hash) !== hash) continue;
+      if (pid && e.pid && e.pid !== pid) continue;
+      if (appName && e.appName && e.appName !== appName) continue;
+      if (!isParkedOrShadedRect(e.rect)) {
+        claimedInheritedIndices.add(i);
+        return roundRect(e.rect);
+      }
+    }
+    if (pid && pid > 0) {
+      for (let i = 0; i < inheritedEntries.length; i++) {
+        if (claimedInheritedIndices.has(i)) continue;
+        const e = inheritedEntries[i];
+        if (e.pid !== pid) continue;
+        const titleMatch = rawTitle && e.rawTitle && e.rawTitle === rawTitle || safeTitle && e.title && e.title === safeTitle;
+        if (titleMatch && !isParkedOrShadedRect(e.rect)) {
+          claimedInheritedIndices.add(i);
+          return roundRect(e.rect);
+        }
+      }
+      let singleIdx = -1;
+      let countForPid = 0;
+      for (let i = 0; i < inheritedEntries.length; i++) {
+        if (claimedInheritedIndices.has(i)) continue;
+        const e = inheritedEntries[i];
+        if (e.pid === pid && !isParkedOrShadedRect(e.rect)) {
+          singleIdx = i;
+          countForPid += 1;
+        }
+      }
+      if (countForPid === 1 && singleIdx >= 0) {
+        claimedInheritedIndices.add(singleIdx);
+        return roundRect(inheritedEntries[singleIdx].rect);
+      }
+    }
+    return null;
+  }
+  function captureInitialWindowRect(win, hash, pid, appName, rawTitle, safeTitle) {
+    const inherited = findInheritedRestoreRect(hash, pid, appName, rawTitle, safeTitle);
+    if (inherited) {
+      dlog("layout", () => `INITIAL-RECT(inherited) #${hash} ${appName} ${fmtRect(inherited)}`);
+      return inherited;
+    }
+    let liveRect2 = null;
+    let winScr = null;
+    try {
+      liveRect2 = win.frame();
+    } catch (e) {
+    }
+    try {
+      winScr = win.screen() || null;
+    } catch (e) {
+    }
+    if (liveRect2 && !isParkedOrShadedRect(liveRect2)) {
+      const clean = roundRect(liveRect2);
+      dlog("layout", () => `INITIAL-RECT(live) #${hash} ${appName} ${fmtRect(clean)}`);
+      return clean;
+    }
+    const fallback = buildFallbackCenteredRect(liveRect2, winScr);
+    dlog("layout", () => `INITIAL-RECT(fallback) #${hash} ${appName} ${fmtRect(fallback)}`);
+    return fallback;
+  }
+  function cancelPendingRestoreLedgerTimer() {
+    if (persistLedgerTimer !== null) {
+      try {
+        Timer.off(persistLedgerTimer);
+      } catch (e) {
+      }
+      persistLedgerTimer = null;
+    }
+  }
+  function persistWindowRestoreLedger(active = true) {
+    cancelPendingRestoreLedgerTimer();
+    try {
+      const now = Date.now();
+      const entries = [];
+      const seenHashes = /* @__PURE__ */ new Set();
+      for (const hStr of Object.keys(STATE.windows)) {
+        const h = Number(hStr);
+        const meta = STATE.windows[h];
+        if (!meta || !isValidFiniteRect(meta.initialRect)) continue;
+        seenHashes.add(h);
+        let screenId = meta.lastPlacement?.screenId || null;
+        if (!screenId && meta.win) {
+          try {
+            screenId = meta.win.screen()?.identifier() || null;
+          } catch (e) {
+          }
+        }
+        entries.push({
+          hash: h,
+          pid: meta.pid,
+          appName: meta.appName || "App",
+          bundleId: meta.bundleId || null,
+          title: meta.title || "",
+          rawTitle: meta.rawTitle || "",
+          screenId,
+          rect: roundRect(meta.initialRect),
+          updatedAt: now
+        });
+      }
+      if (inheritedEntries.length > 0) {
+        const livePids = /* @__PURE__ */ new Set();
+        try {
+          for (const a of App.all() || []) {
+            try {
+              const p = a.processIdentifier();
+              if (p > 0) livePids.add(p);
+            } catch (e) {
+            }
+          }
+        } catch (e) {
+        }
+        for (let i = 0; i < inheritedEntries.length; i++) {
+          if (claimedInheritedIndices.has(i)) continue;
+          const e = inheritedEntries[i];
+          if (!e || seenHashes.has(Number(e.hash))) continue;
+          if (e.pid && livePids.size > 0 && !livePids.has(e.pid)) continue;
+          entries.push({ ...e, rect: roundRect(e.rect) });
+        }
+      }
+      const payload = {
+        version: 1,
+        active,
+        updatedAt: now,
+        entries
+      };
+      Storage.set(STORAGE_RESTORE_LEDGER_KEY, payload);
+    } catch (e) {
+    }
+  }
+  function schedulePersistWindowRestoreLedger() {
+    if (STATE.wmPaused) return;
+    if (persistLedgerTimer !== null) return;
+    try {
+      persistLedgerTimer = Timer.after(0.25, () => {
+        persistLedgerTimer = null;
+        if (!STATE.wmPaused) {
+          persistWindowRestoreLedger(true);
+        }
+      });
+    } catch (e) {
+      persistLedgerTimer = null;
+    }
+  }
+  function getUnclaimedInheritedEntries() {
+    ensureInheritedLedgerLoaded();
+    const out = [];
+    for (let i = 0; i < inheritedEntries.length; i++) {
+      if (!claimedInheritedIndices.has(i)) {
+        out.push(inheritedEntries[i]);
+      }
+    }
+    return out;
+  }
+
   // src/tree.ts
   function getLeafFrames(node, list) {
     const out = list || [];
@@ -1914,32 +2225,51 @@ tell application "System Events" to tell appearance preferences to get dark mode
       const rawTitle = (win.title() || "").trim();
       if (!STATE.windows[h]) {
         const safeT = safeWindowTitle(win);
+        const pid = app ? app.processIdentifier() : null;
+        const resolvedAppName = app ? app.name() : "App";
+        const initialRect = captureInitialWindowRect(win, h, pid, resolvedAppName, rawTitle, safeT);
         STATE.windows[h] = {
           win,
           hash: h,
-          pid: app ? app.processIdentifier() : null,
+          pid,
           rawTitle,
           title: safeT,
           lastObservedTitle: safeT,
           registeredAt: Date.now(),
-          appName: app ? app.name() : "App",
+          appName: resolvedAppName,
           bundleId: app ? app.bundleIdentifier() || null : null,
           floatRect: null,
+          initialRect,
           lastAppliedRect: null,
           lastPlacement: null
         };
+        schedulePersistWindowRestoreLedger();
       } else {
         const safeT = safeWindowTitle(win);
+        const prevRawTitle = STATE.windows[h].rawTitle;
         STATE.windows[h].win = win;
         STATE.windows[h].rawTitle = rawTitle;
         STATE.windows[h].title = safeT;
         if (STATE.windows[h].lastObservedTitle === void 0) {
           STATE.windows[h].lastObservedTitle = safeT;
         }
+        if (!STATE.windows[h].initialRect) {
+          STATE.windows[h].initialRect = captureInitialWindowRect(
+            win,
+            h,
+            app ? app.processIdentifier() : STATE.windows[h].pid,
+            app ? app.name() : STATE.windows[h].appName,
+            rawTitle,
+            safeT
+          );
+        }
         if (app) {
           STATE.windows[h].appName = app.name();
           STATE.windows[h].bundleId = app.bundleIdentifier() || STATE.windows[h].bundleId;
           STATE.windows[h].pid = app.processIdentifier();
+        }
+        if (!prevRawTitle && rawTitle) {
+          schedulePersistWindowRestoreLedger();
         }
       }
       return h;
@@ -2570,7 +2900,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
       sessionHeaderQueued = true;
       const mode = STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm";
       chunk = `
-===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-27 21:00"} =====
+===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-27 21:25"} =====
 ` + chunk;
     }
     const script = [
@@ -7471,6 +7801,162 @@ tell application "System Events" to tell appearance preferences to get dark mode
     STATE.parked.delete(h);
     dlog("layout", () => `UNPARK #${h} ${meta ? `${meta.appName || "?"}:${meta.title || "?"}` : "?"}`);
     return true;
+  }
+  var hasRestoredOnExit = false;
+  function restoreAllWindowsOnExit() {
+    if (hasRestoredOnExit) return 0;
+    hasRestoredOnExit = true;
+    cancelPendingFocusAssert();
+    cancelPendingRestoreLedgerTimer();
+    STATE.wmPaused = true;
+    setEventGuard(5e3);
+    try {
+      hideAllPooledFrameBars(0);
+    } catch (e) {
+    }
+    const modalsToClose = [
+      STATE.hudModal,
+      STATE.toastModal,
+      STATE.promptModal,
+      STATE.helpModal,
+      STATE.helpSearchModal
+    ];
+    for (const m of modalsToClose) {
+      if (!m) continue;
+      try {
+        m.close();
+      } catch (e) {
+      }
+    }
+    STATE.hudShown = false;
+    STATE.toastShown = false;
+    STATE.helpShown = false;
+    if (typeof Phoenix !== "undefined" && typeof Phoenix.publishHud === "function") {
+      try {
+        Phoenix.publishHud(null);
+      } catch (e) {
+      }
+    }
+    if (!isNonMac()) {
+      try {
+        syncMacDesktopBgDaemon(false);
+      } catch (e) {
+      }
+    }
+    newlyParkedPids.clear();
+    for (const [, entry] of Array.from(parkedAuxPanels.entries())) {
+      try {
+        entry.win.setTopLeft({ x: entry.rect.x, y: entry.rect.y });
+      } catch (e) {
+      }
+    }
+    parkedAuxPanels.clear();
+    const wmMinimizedHashes = /* @__PURE__ */ new Set();
+    for (const m of STATE.minimized) {
+      wmMinimizedHashes.add(Number(m.hash));
+    }
+    STATE.minimized = [];
+    let restoredCount = 0;
+    const restoredHashes = /* @__PURE__ */ new Set();
+    for (const hStr of Object.keys(STATE.windows)) {
+      const h = Number(hStr);
+      const meta = STATE.windows[h];
+      if (!meta || !meta.win) continue;
+      const wasParked = STATE.parked.has(h);
+      const wasWmMinimized = wmMinimizedHashes.has(h) || wasParked && CONFIG.HIDE_STRATEGY === "minimize";
+      try {
+        const win = refreshActiveNativeTabHandle(meta);
+        const app = win.app();
+        if (wasParked && app) {
+          try {
+            if (app.isHidden()) app.show();
+          } catch (e) {
+          }
+        }
+        if (wasWmMinimized) {
+          try {
+            if (win.isMinimized()) win.unminimize();
+          } catch (e) {
+          }
+        } else {
+          let userMinimized = false;
+          try {
+            userMinimized = Boolean(!wasParked && win.isMinimized());
+          } catch (e) {
+          }
+          if (userMinimized) {
+            STATE.parked.delete(h);
+            STATE.shaded.delete(h);
+            restoredHashes.add(h);
+            continue;
+          }
+        }
+        let winScr = null;
+        try {
+          winScr = win.screen() || null;
+        } catch (e) {
+        }
+        const preferredScreenId = meta.lastPlacement?.screenId || (winScr ? winScr.identifier() : null);
+        const targetRect = clampRestoreRectToConnectedScreens(
+          meta.initialRect || meta.floatRect,
+          preferredScreenId,
+          winScr
+        );
+        win.setFrame(targetRect);
+        meta.lastAppliedRect = { ...targetRect };
+        STATE.parked.delete(h);
+        STATE.shaded.delete(h);
+        restoredHashes.add(h);
+        restoredCount += 1;
+        dlog("layout", () => `EXIT-RESTORE #${h} ${meta.appName || "?"}:${meta.title || "?"} -> ${fmtRect(targetRect)}`);
+      } catch (e) {
+      }
+    }
+    const unclaimed = getUnclaimedInheritedEntries();
+    if (unclaimed.length > 0) {
+      try {
+        for (const app of App.all() || []) {
+          let pid = 0;
+          try {
+            pid = app.processIdentifier();
+          } catch (e) {
+            continue;
+          }
+          const matching = unclaimed.filter((e) => !restoredHashes.has(Number(e.hash)) && (!e.pid || e.pid === pid));
+          if (matching.length === 0) continue;
+          let wins = [];
+          try {
+            wins = app.windows() || [];
+          } catch (e) {
+            continue;
+          }
+          for (const w of wins) {
+            let wh = 0;
+            try {
+              wh = Number(w.hash()) || 0;
+            } catch (e) {
+              continue;
+            }
+            if (!wh || restoredHashes.has(wh)) continue;
+            const entry = matching.find((e) => Number(e.hash) === wh);
+            if (!entry) continue;
+            try {
+              const live = w.frame();
+              if (live && isParkedOrShadedRect(live)) {
+                const target = clampRestoreRectToConnectedScreens(entry.rect, entry.screenId, w.screen() || null);
+                w.setFrame(target);
+                restoredHashes.add(wh);
+                restoredCount += 1;
+              }
+            } catch (e) {
+            }
+          }
+        }
+      } catch (e) {
+      }
+    }
+    persistWindowRestoreLedger(false);
+    return restoredCount;
   }
   function getWindowTargetRect(winHash, frameRect) {
     const h = Number(winHash);
@@ -17192,7 +17678,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
     {
       name: "quit",
       defaultKeys: "<space>quit",
-      desc: "Quit Phoenix application",
+      desc: "Restore windows and quit Phoenix",
       resolve: () => () => {
         quitHost();
       }
@@ -19468,7 +19954,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
     {
       name: "quit",
       aliases: ["exit"],
-      desc: "Quit Phoenix application",
+      desc: "Restore windows and quit Phoenix",
       run: () => {
         quitHost();
       }
@@ -21817,6 +22303,7 @@ ${pct}${padLine}`;
       applyLayout(scr, { forceResize: false, raiseAll: false, raiseActive: true, focusActive: false });
     }
     const tApplyMs = Date.now() - tApply0;
+    persistWindowRestoreLedger(true);
     appTimings.sort((a, b) => b.ms - a.ms);
     const topSlow = appTimings.slice(0, 8).map((a) => `${a.name}:${a.ms}ms(${a.wins}w)`).join(", ");
     return [
@@ -22110,6 +22597,7 @@ ${pct}${padLine}`;
       }
     }
     delete STATE.windows[h];
+    schedulePersistWindowRestoreLedger();
     if (loc) {
       setEventGuard(450);
       STATE.armedEmptyFrame = null;
@@ -22547,7 +23035,10 @@ ${pct}${padLine}`;
           wiped += 1;
         }
       }
-      if (wiped > 0) dlog("close", () => `terminate-wipe pid=${pid} removed=${wiped} windows`);
+      if (wiped > 0) {
+        dlog("close", () => `terminate-wipe pid=${pid} removed=${wiped} windows`);
+        schedulePersistWindowRestoreLedger();
+      }
       if (anyRemoved && !STATE.wmPaused && !STATE.isApplyingLayout) {
         setEventGuard(450);
         STATE.armedEmptyFrame = null;
@@ -22907,6 +23398,12 @@ ${pct}${padLine}`;
       if (STATE.wmPaused) return;
       applyLayout(currentScreen(), { forceResize: true, focusActive: false });
     });
+    registerBeforeQuitHook(() => {
+      restoreAllWindowsOnExit();
+    });
+    Event.on("willTerminate", () => {
+      restoreAllWindowsOnExit();
+    });
     Timer.every(2, () => {
       pollHiddenWindowTitles();
     });
@@ -23157,6 +23654,7 @@ ${pct}${padLine}`;
       STATE.armedEmptyFrame = null;
     }
     delete STATE.windows[h];
+    schedulePersistWindowRestoreLedger();
     return { hadLocation: Boolean(loc), screenId, inFocusedContainer };
   }
   function startOrphanSweep() {
@@ -24074,7 +24572,7 @@ ${pct}${padLine}`;
     const tSyncMs = Date.now() - tSync0;
     const tPostSyncScheduled = Date.now();
     STATE.startupDebugLog = [
-      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-27 21:00"}`,
+      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-27 21:25"}`,
       `scriptLoad=${tScriptMs}ms (registerEvents=${tEvMs}ms, registerKeys=${tKeyMs}ms)`,
       `firstTimerDelay=${tFirstTimerDelayMs}ms (expected ~50ms) | syncExistingWindows=${tSyncMs}ms`,
       syncReport

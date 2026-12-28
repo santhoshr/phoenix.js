@@ -279,7 +279,18 @@ export function lockScreen(): void {
   } catch (e) {}
 }
 
+let beforeQuitHook: (() => void) | null = null;
+
+export function registerBeforeQuitHook(fn: () => void): void {
+  beforeQuitHook = fn;
+}
+
 export function quitHost(): void {
+  if (beforeQuitHook) {
+    try {
+      beforeQuitHook();
+    } catch (e) {}
+  }
   if (isWindows()) {
     try {
       const app = App.get('phoenix-win') || App.get('PhoenixWin');

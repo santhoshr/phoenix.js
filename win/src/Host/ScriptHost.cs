@@ -102,7 +102,14 @@ public sealed class ScriptHost : IDisposable
 
     private void ResetEngine()
     {
-        _ledger.RestoreAll(_displays.PrimaryWorkArea);
+        if (_disposed)
+        {
+            _ledger.RestoreAll(_displays.AllWorkAreas(), _displays.PrimaryWorkArea);
+        }
+        else
+        {
+            _ledger.RestoreParkedOnly(_displays.PrimaryWorkArea, _displays.AllWorkAreas());
+        }
         _keys.ClearAll();
         _events.ClearAll();
         _timers.ClearAll();

@@ -157,6 +157,7 @@ public sealed class DesktopService
     {
         nint hwnd = (nint)(long)hwndD;
         if (!WindowInfo.IsValid(hwnd)) return false;
+        _ledger.RecordOriginalIfUntracked(hwnd, _displays.AllMonitorBounds());
         _batcher.Flush();
         return PInvoke.ShowWindow(
             new HWND(hwnd),
@@ -167,6 +168,7 @@ public sealed class DesktopService
     {
         nint hwnd = (nint)(long)hwndD;
         if (!WindowInfo.IsValid(hwnd)) return false;
+        _ledger.RecordOriginalIfUntracked(hwnd, _displays.AllMonitorBounds());
         return PInvoke.ShowWindow(new HWND(hwnd), SHOW_WINDOW_CMD.SW_MINIMIZE);
     }
 

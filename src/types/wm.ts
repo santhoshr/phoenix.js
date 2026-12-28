@@ -246,6 +246,7 @@ export interface WindowMeta {
   bundleId: string | null;
   pid: number | null;
   floatRect: Rectangle | null;
+  initialRect?: Rectangle | null;
   pseudoFloatRect?: Rectangle | null;
   floatMaxH?: { x: number; width: number } | null;
   floatMaxV?: { y: number; height: number } | null;
@@ -506,6 +507,25 @@ export interface MinimizedEntry {
   frameId: string;
   wasFloating: boolean;
   minimizedAt: number;
+}
+
+export interface WindowRestoreLedgerEntry {
+  hash: number;
+  pid: number | null;
+  appName: string;
+  bundleId: string | null;
+  title: string;
+  rawTitle: string;
+  screenId: string | null;
+  rect: Rectangle;
+  updatedAt: number;
+}
+
+export interface WindowRestoreLedgerPayload {
+  version: number;
+  active: boolean;
+  updatedAt: number;
+  entries: WindowRestoreLedgerEntry[];
 }
 
 export interface WMState {

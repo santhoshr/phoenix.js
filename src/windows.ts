@@ -2,6 +2,7 @@ import { CONFIG } from './config';
 import { dlog, fmtRect, fmtWin } from './debug';
 import { routeWindowToActiveSplit } from './events';
 import { isNonMac } from './platform';
+import { captureInitialWindowRect, schedulePersistWindowRestoreLedger } from './restoreLedger';
 import {
   STATE,
   createFloatingFrameNode,
@@ -499,32 +500,51 @@ export function registerWindow(win: Window | null | undefined): number | null {
     const rawTitle = (win.title() || '').trim();
     if (!STATE.windows[h]) {
       const safeT = safeWindowTitle(win);
+      const pid = app ? app.processIdentifier() : null;
+      const resolvedAppName = app ? app.name() : 'App';
+      const initialRect = captureInitialWindowRect(win, h, pid, resolvedAppName, rawTitle, safeT);
       STATE.windows[h] = {
         win,
         hash: h,
-        pid: app ? app.processIdentifier() : null,
+        pid,
         rawTitle,
         title: safeT,
         lastObservedTitle: safeT,
         registeredAt: Date.now(),
-        appName: app ? app.name() : 'App',
+        appName: resolvedAppName,
         bundleId: app ? app.bundleIdentifier() || null : null,
         floatRect: null,
+        initialRect,
         lastAppliedRect: null,
         lastPlacement: null,
       };
+      schedulePersistWindowRestoreLedger();
     } else {
       const safeT = safeWindowTitle(win);
+      const prevRawTitle = STATE.windows[h].rawTitle;
       STATE.windows[h].win = win;
       STATE.windows[h].rawTitle = rawTitle;
       STATE.windows[h].title = safeT;
       if (STATE.windows[h].lastObservedTitle === undefined) {
         STATE.windows[h].lastObservedTitle = safeT;
       }
+      if (!STATE.windows[h].initialRect) {
+        STATE.windows[h].initialRect = captureInitialWindowRect(
+          win,
+          h,
+          app ? app.processIdentifier() : STATE.windows[h].pid,
+          app ? app.name() : STATE.windows[h].appName,
+          rawTitle,
+          safeT
+        );
+      }
       if (app) {
         STATE.windows[h].appName = app.name();
         STATE.windows[h].bundleId = app.bundleIdentifier() || STATE.windows[h].bundleId;
         STATE.windows[h].pid = app.processIdentifier();
+      }
+      if (!prevRawTitle && rawTitle) {
+        schedulePersistWindowRestoreLedger();
       }
     }
     return h;

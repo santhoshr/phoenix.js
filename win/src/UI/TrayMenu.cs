@@ -17,7 +17,7 @@ public sealed class TrayMenu : IDisposable
     {
         var menu = new ContextMenuStrip();
         menu.Items.Add("Reload Config", null, (_, _) => onReload());
-        menu.Items.Add("Unpark All Windows (Rescue)", null, (_, _) => onUnparkAll());
+        menu.Items.Add("Restore All Windows (Rescue)", null, (_, _) => onUnparkAll());
         menu.Items.Add("Open Config Folder", null, (_, _) =>
         {
             var dir = Path.GetDirectoryName(configPath);

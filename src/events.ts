@@ -1,10 +1,11 @@
 import { getActiveContextWindow } from './actions';
 import { renderFrameTabBars, renderPersistentHUD, syncMacDesktopBgDaemon } from './hud';
 import { dlog, fmtCtx, fmtRect, fmtWin } from './debug';
-import { isNonMac } from './platform';
-import { applyLayout, focusWindowReliably } from './layout';
+import { isNonMac, registerBeforeQuitHook } from './platform';
+import { applyLayout, focusWindowReliably, restoreAllWindowsOnExit } from './layout';
 import { syncManagedHotkeysRegistration } from './modes';
 import { dismissOpenPanelsOnFocusLoss } from './prompts';
+import { persistWindowRestoreLedger, schedulePersistWindowRestoreLedger } from './restoreLedger';
 import { applyAllWorkspaceRulesAcrossScreens, applyRulesToNewWindow } from './rules';
 import {
   STATE,
@@ -227,6 +228,7 @@ export function syncExistingWindows(): string {
     applyLayout(scr, { forceResize: false, raiseAll: false, raiseActive: true, focusActive: false });
   }
   const tApplyMs = Date.now() - tApply0;
+  persistWindowRestoreLedger(true);
 
   appTimings.sort((a, b) => b.ms - a.ms);
   const topSlow = appTimings
@@ -580,6 +582,7 @@ export function handleClosedWindow(win: Window | null | undefined): void {
     }
   }
   delete STATE.windows[h];
+  schedulePersistWindowRestoreLedger();
 
   if (loc) {
     // Guard against macOS auto-focusing a window from another monitor, workspace, or Scratchpad after close
@@ -1089,7 +1092,10 @@ export function registerEvents(): void {
         wiped += 1;
       }
     }
-    if (wiped > 0) dlog('close', () => `terminate-wipe pid=${pid} removed=${wiped} windows`);
+    if (wiped > 0) {
+      dlog('close', () => `terminate-wipe pid=${pid} removed=${wiped} windows`);
+      schedulePersistWindowRestoreLedger();
+    }
 
     if (anyRemoved && !STATE.wmPaused && !STATE.isApplyingLayout) {
       setEventGuard(450);
@@ -1507,6 +1513,13 @@ export function registerEvents(): void {
     applyLayout(currentScreen(), { forceResize: true, focusActive: false });
   });
 
+  registerBeforeQuitHook(() => {
+    restoreAllWindowsOnExit();
+  });
+  Event.on('willTerminate', () => {
+    restoreAllWindowsOnExit();
+  });
+
   Timer.every(2.0, () => {
     pollHiddenWindowTitles();
   });
@@ -1802,6 +1815,7 @@ function detachDeadSweepWindow(h: number): {
     STATE.armedEmptyFrame = null;
   }
   delete STATE.windows[h];
+  schedulePersistWindowRestoreLedger();
   return { hadLocation: Boolean(loc), screenId, inFocusedContainer };
 }
 

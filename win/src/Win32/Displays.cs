@@ -77,6 +77,8 @@ public sealed class Displays
 
     public IReadOnlyList<Rectangle> AllMonitorBounds() => All().Select(static d => d.Bounds).ToList();
 
+    public IReadOnlyList<Rectangle> AllWorkAreas() => All().Select(static d => d.WorkArea).ToList();
+
     public unsafe DisplayInfo? FromWindow(nint hwnd)
     {
         var hMon = PInvoke.MonitorFromWindow(new HWND(hwnd), MONITOR_FROM_FLAGS.MONITOR_DEFAULTTONULL);

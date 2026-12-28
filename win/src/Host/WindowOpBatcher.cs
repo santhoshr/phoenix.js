@@ -110,6 +110,11 @@ public sealed class WindowOpBatcher
             var hwnd = new HWND(op.Hwnd);
             if (!PInvoke.IsWindow(hwnd) || WindowInfo.IsHung(op.Hwnd)) continue;
 
+            if (op.HasMove || op.HasSize)
+            {
+                _ledger.RecordOriginalIfUntracked(op.Hwnd, monitorBounds);
+            }
+
             // Restore maximized windows before moving/sizing so Win32 doesn't ignore or re-snap.
             if ((op.HasMove || op.HasSize) && WindowInfo.IsZoomed(op.Hwnd))
             {

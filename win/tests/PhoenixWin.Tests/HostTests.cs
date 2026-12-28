@@ -580,6 +580,24 @@ public sealed class HostTests
         Assert.Equal("sp", receivedBadge);
     }
 
+    [Fact]
+    public void ParkedLedger_ClampToWorkAreas_PreservesVisibleAndClampsDisconnected()
+    {
+        var primary = new Rectangle(0, 0, 1920, 1040);
+        var secondary = new Rectangle(1920, 0, 2560, 1400);
+
+        // Window on connected secondary monitor keeps exact pixel geometry
+        var onSecondary = new Rectangle(2100, 120, 900, 700);
+        Assert.Equal(onSecondary, ParkedLedger.ClampToWorkAreas(onSecondary, [primary, secondary], primary));
+
+        // After secondary monitor is disconnected, rect clamps onto primary work area
+        var clamped = ParkedLedger.ClampToWorkAreas(onSecondary, [primary], primary);
+        Assert.Equal(900, clamped.Width);
+        Assert.Equal(700, clamped.Height);
+        Assert.True(clamped.Left >= primary.Left && clamped.Right <= primary.Right);
+        Assert.True(clamped.Top >= primary.Top && clamped.Bottom <= primary.Bottom);
+    }
+
     private static string FindUpward(params string[] relativeParts)
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
