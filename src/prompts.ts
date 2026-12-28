@@ -25,6 +25,7 @@ import {
 } from './keybindings';
 import { applyLayout, focusWindowReliably } from './layout';
 import { syncManagedHotkeysRegistration } from './modes';
+import { DYNAMIC_THEME_SOURCES, FNWM_THEME_NAMES, HLWM_THEME_NAMES } from './themes';
 import { resetUserPrefs, saveUserPrefs } from './userPrefs';
 import {
   restoreAndLaunchWindowAssignments,
@@ -2588,7 +2589,7 @@ function extractOptionChoices(optionsStr?: string): string[] {
   const firstGroup = (groups[0] || '').slice(1, -1);
   for (const rawTok of firstGroup.split('|')) {
     const tok = rawTok.trim();
-    if (!tok || tok.includes('..')) continue;
+    if (!tok || tok.includes('..') || /[\[\]\s]/.test(tok)) continue;
     if (!out.includes(tok)) out.push(tok);
   }
   return out;
@@ -3171,6 +3172,30 @@ function buildTabCompletionCandidates(rawText: string): string[] {
     return candidates;
   }
 
+  if (cmd === 'theme') {
+    if (parts.length === 1 || (parts.length === 2 && !trailingSpace)) {
+      const partial = parts.length === 2 ? parts[1].toLowerCase() : '';
+      const names = STATE.fakeNotionWM ? FNWM_THEME_NAMES : HLWM_THEME_NAMES;
+      const allOpts = [...names, 'next', 'prev', 'default'];
+      for (const opt of allOpts) {
+        if (opt.toLowerCase().startsWith(partial)) {
+          push(`${parts[0]} ${opt}`);
+        }
+      }
+    } else if (
+      (parts[1]?.toLowerCase() === 'dynamic' || parts[1]?.toLowerCase() === 'auto') &&
+      (parts.length === 2 || (parts.length === 3 && !trailingSpace))
+    ) {
+      const partial = parts.length === 3 ? parts[2].toLowerCase() : '';
+      for (const src of DYNAMIC_THEME_SOURCES) {
+        if (src.startsWith(partial)) {
+          push(`${parts[0]} ${parts[1]} ${src}`);
+        }
+      }
+    }
+    return candidates;
+  }
+
   const exactAct = KEYBIND_ACTIONS.find((a) => a.name.toLowerCase() === cmd);
   if (exactAct && exactAct.options) {
     const partial = parts.length >= 2 && !trailingSpace ? parts[1].toLowerCase() : '';
@@ -3532,6 +3557,13 @@ const ACTION_OPTION_HELP: Record<string, Record<string, string>> = {
     ios: '[fnwm official] look_ios (embossed gold / light grey)',
     paper: '[fnwm official] look_paper (flat dark plum)',
     simpleblue: '[fnwm official] look_simpleblue (navy / charcoal)',
+    dynamic: 'Dynamic accent theme (sources: auto | accent | wallpaper | window)',
+  },
+  dynamic_theme: {
+    auto: 'Default (1): wallpaper dominant color with OS accent fallback',
+    accent: 'OS system accent color + dark/light polarity (0 permissions, instant)',
+    wallpaper: 'Dominant color from current desktop wallpaper',
+    window: 'Live content-band sample of focused window (needs Screen Recording on macOS)',
   },
   desktop_bg: {
     on: 'Show solid desktop backdrop behind tiled windows',
@@ -3601,7 +3633,16 @@ function getActionCurrentValue(name: string): string | null {
     case 'wallpaper':
       return STATE.bgWallpaper ? 'on' : 'off';
     case 'theme':
-      return STATE.fakeNotionWM ? `look_${STATE.fnwmTheme}` : STATE.hlwmTheme;
+      if (STATE.fakeNotionWM) {
+        return STATE.fnwmTheme === 'dynamic'
+          ? `dynamic (${STATE.dynamicThemeSource})`
+          : `look_${STATE.fnwmTheme}`;
+      }
+      return STATE.hlwmTheme === 'dynamic'
+        ? `dynamic (${STATE.dynamicThemeSource})`
+        : STATE.hlwmTheme;
+    case 'dynamic_theme':
+      return STATE.dynamicThemeSource;
     case 'header_pad': {
       const ss = getScreenState(currentScreen());
       const ht = ss?.physicalPad?.headerTop || 0;
@@ -3694,7 +3735,21 @@ function buildCommandPaletteBodyLines(rawCmdText: string, cmdQuery: string): str
       lines.push(`    ${act.desc}  (kb: ${getActionDefaultKeys(act)})`);
       if (exactAct && act.name === exactAct.name) {
         const optMap = ACTION_OPTION_HELP[act.name];
-        if (optMap) {
+        if (
+          act.name === 'theme' &&
+          parts.length >= 2 &&
+          (parts[1].toLowerCase() === 'dynamic' || parts[1].toLowerCase() === 'auto')
+        ) {
+          const dynMap = ACTION_OPTION_HELP.dynamic_theme || {};
+          const subTok = parts.length >= 3 ? parts[2].toLowerCase() : '';
+          lines.push(`  > dynamic (current source: ${STATE.dynamicThemeSource}) :`);
+          for (const [k, desc] of Object.entries(dynMap)) {
+            if (!subTok || k.startsWith(subTok)) {
+              const mark = k === STATE.dynamicThemeSource ? '*' : ' ';
+              lines.push(`   ${mark}${k.padEnd(13, ' ')} : ${desc}`);
+            }
+          }
+        } else if (optMap) {
           const lastTok = parts.length >= 2 ? parts[parts.length - 1].toLowerCase() : '';
           const exactHelp = lastTok ? optMap[lastTok] : undefined;
           if (exactHelp) {

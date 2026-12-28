@@ -4,8 +4,9 @@
  */
 
 import { ALTMETA_LABEL, META_LABEL } from './config';
+import { refreshDynamicTheme, syncDynamicThemePoller } from './dynamicTheme';
 import { registerEvents, syncExistingWindows } from './events';
-import { notifyToast } from './hud';
+import { notifyToast, renderPersistentHUD } from './hud';
 import { registerHudClickHandler } from './hudClick';
 import { registerAllKeybindings } from './keybindings';
 import { STATE } from './state';
@@ -39,6 +40,8 @@ Timer.after(0.05, () => {
   notifyToast(`${wmName} loading...`, 300);
   const tSync0 = Date.now();
   const syncReport = syncExistingWindows();
+  syncDynamicThemePoller(renderPersistentHUD);
+  refreshDynamicTheme({ reason: 'init', onUpdate: renderPersistentHUD });
   const tSyncMs = Date.now() - tSync0;
   const tPostSyncScheduled = Date.now();
 

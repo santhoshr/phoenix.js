@@ -1,5 +1,6 @@
 import { CONFIG } from './config';
 import { dlog, fmtRect, fmtWin } from './debug';
+import { refreshDynamicTheme } from './dynamicTheme';
 import { getScreenScale, isNonMac, parkPoint } from './platform';
 import { hideAllPooledFrameBars, renderFrameTabBars, renderPersistentHUD, syncMacDesktopBgDaemon } from './hud';
 import {
@@ -102,6 +103,7 @@ export function focusWindowReliably(win: Window): void {
     }
     win.focus();
     win.raise();
+    refreshDynamicTheme({ reason: 'focus', win, onUpdate: renderPersistentHUD });
   } catch (e) {}
 }
 

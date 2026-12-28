@@ -1037,7 +1037,13 @@ function publishLiveHudSnapshot(scr: Screen, ss: ReturnType<typeof getScreenStat
     const vmCount = ss.virtualMonitors.length;
     const vmActive = Boolean(focusedVm && !spFocused);
 
-    const activeTheme = resolveActiveThemePalette(isNotion, STATE.hlwmTheme, STATE.fnwmTheme);
+    const activeTheme = resolveActiveThemePalette(
+      isNotion,
+      STATE.hlwmTheme,
+      STATE.fnwmTheme,
+      STATE.dynamicAccentHex,
+      STATE.dynamicIsDark
+    );
     const payload = {
       screen: scr.identifier(),
       mode: isNotion ? 'notion' : 'hlwm',

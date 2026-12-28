@@ -16,7 +16,16 @@ export type HeaderType =
   | 'hud_bar';
 export type TitleWhen = 'always' | 'multiple_tabs' | 'one_tab' | 'never';
 export type FloatPlacementMode = 'client' | 'cascade';
-export type HlwmThemeName = 'default' | 'nord' | 'gruvbox' | 'dracula' | 'solarized' | 'amber' | 'monochrome';
+export type DynamicThemeSource = 'auto' | 'accent' | 'wallpaper' | 'window';
+export type HlwmThemeName =
+  | 'default'
+  | 'nord'
+  | 'gruvbox'
+  | 'dracula'
+  | 'solarized'
+  | 'amber'
+  | 'monochrome'
+  | 'dynamic';
 export type FnwmThemeName =
   | 'newviolet'
   | 'brownsteel'
@@ -28,7 +37,8 @@ export type FnwmThemeName =
   | 'greyviolet'
   | 'ios'
   | 'paper'
-  | 'simpleblue';
+  | 'simpleblue'
+  | 'dynamic';
 
 export interface LiveHudThemePayload {
   name: string;
@@ -632,6 +642,9 @@ export interface WMState {
   bgWallpaper: boolean;
   hlwmTheme: HlwmThemeName;
   fnwmTheme: FnwmThemeName;
+  dynamicThemeSource: DynamicThemeSource;
+  dynamicAccentHex: string;
+  dynamicIsDark: boolean;
   headerType: HeaderType;
   headerTypeExplicit: boolean;
   titleWhen: TitleWhen;

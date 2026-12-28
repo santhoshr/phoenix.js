@@ -13,10 +13,13 @@ swiftc -O \
   -framework AppKit \
   -framework CoreGraphics \
   -framework Foundation \
+  -framework ImageIO \
+  -framework ScreenCaptureKit \
   "$SRC_DIR/HudModel.swift" \
   "$SRC_DIR/HudTransport.swift" \
   "$SRC_DIR/DesktopBgWindow.swift" \
   "$SRC_DIR/TopBarWindow.swift" \
+  "$SRC_DIR/AccentSampler.swift" \
   "$SRC_DIR/main.swift" \
   -o "$OUT_BIN"
 

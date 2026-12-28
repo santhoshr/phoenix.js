@@ -287,9 +287,14 @@ Runs any action in `KEYBIND_ACTIONS` or built-in command, with Tab completion an
 - `spawn <command>` — execute shell command asynchronously (`sh -c` / `cmd.exe /c`).
 - `desktop_bg <toggle|on|off>` — toggle live desktop background & status bar (Section 12).
 - `wallpaper [<on|off|toggle>]` — toggle transparent desktop wallpaper passthrough on `desktop_bg` (default `off`, auto-saved; bare `wallpaper` toggles). Exposes the real OS desktop wallpaper behind frames while keeping bars, headers, frame rims, and title/tab strips opaque. On Linux/Wayland, run any wallpaper daemon (`swaybg`, `swww`, `wbg`, `hyprpaper`).
-- `theme [<name|next|prev|default>]` — switch active `desktop_bg` color theme for the current WM mode (auto-saved per mode; bare `theme` reports current theme and available names; `look_` prefix accepted in `fakeNotionWM`).
-  - `herbstluftwm`: `default` (official `share/autostart`: `#5A8E3A`/`#345F0C`), `nord`, `gruvbox`, `dracula`, `solarized`, `amber`, `monochrome`.
-  - `fakeNotionWM` (all 11 official `look_*.lua` palettes): `newviolet` (default), `brownsteel`, `clean`, `cleanios`, `cleanviolet`, `dusky`, `greenlight`, `greyviolet`, `ios`, `paper`, `simpleblue`.
+- `theme [<name|dynamic [auto|accent|wallpaper|window]|next|prev|default>]` — switch active `desktop_bg` color theme for the current WM mode (auto-saved per mode; bare `theme` cycles; `look_` prefix accepted in `fakeNotionWM`; `theme dark|light|toggle` / `system_theme` still switches OS dark/light mode).
+  - `herbstluftwm`: `default` (official `share/autostart`: `#5A8E3A`/`#345F0C`), `nord`, `gruvbox`, `dracula`, `solarized`, `amber`, `monochrome`, `dynamic`.
+  - `fakeNotionWM` (all 11 official `look_*.lua` palettes + `dynamic`): `newviolet` (default), `brownsteel`, `clean`, `cleanios`, `cleanviolet`, `dusky`, `greenlight`, `greyviolet`, `ios`, `paper`, `simpleblue`, `dynamic`.
+- `dynamic_theme [<auto|accent|wallpaper|window>]` — set accent source for `theme dynamic` (default `auto`, auto-saved; activating selects `dynamic` theme for the current mode).
+  - `auto` (default): desktop wallpaper dominant color with OS accent fallback + OS dark/light polarity (zero permissions on macOS/Windows).
+  - `accent`: OS system accent color (`NSColor.controlAccentColor` / Windows DWM `AccentColor` / Linux `gsettings`).
+  - `wallpaper`: dominant color from current desktop wallpaper (`ScreenCaptureKit` / `NSWorkspace.desktopImageURL` / Windows `WallPaper` / Linux `swww` or `$PHOENIX_WALLPAPER`).
+  - `window`: live content-band sample of focused window (throttled; macOS uses `ScreenCaptureKit` and requires Screen Recording permission, Windows uses `CopyFromScreen`, Linux uses `grim`).
 - `demand_auto_jump <none|all|activate|spawn|title|+flag|-flag>` — auto-jump immediately to demanding windows matching selected flags (default `activate`, auto-saved; supports multiple flags e.g. `demand_auto_jump activate spawn` or `+title`).
 - `wm_mode <hlwm|fakenotion>` — switch WM mode.
 - `kb` / `keybind` and `ukb` / `unkeybind` — manage key overrides (Section 11).
@@ -487,7 +492,7 @@ kb reset                                  # Clear all overrides
 ```
 
 Common bindable actions (full catalog via Tab completion in `ALTMETA + /` or `KEYBIND_ACTIONS` in `src/keybindings.ts`):
-`focus`, `shift`, `resize`, `split`, `explode`, `remove`, `close_or_remove`, `close_and_remove`, `close_or_kill`, `rotate`, `transpose`, `flip_ratio`, `swap_sides`, `mirror`, `set_layout`, `cycle_layout`, `layout_preset`, `root_ratio`, `fast_strip`, `gap`, `pad`, `header_pad`, `title_when`, `float_placement`, `wallpaper`, `theme`, `zoom`, `fullscreen`, `float`, `workspace_float`, `pseudotile`, `shade`, `minimize`, `unminimize`, `unminimize_fifo`, `zen`, `expose`, `scratchpad`, `scratchpad_move`, `use_ws`, `move_ws`, `move_ws_follow`, `merge_tag`, `cycle_ws`, `cycle_monitor`, `dualhead`, `floatmon`, `vm_preset`, `shift_to_monitor`, `spawn`, `terminal`, `shell`, `rule`, `unrule`, `exec_on_tag`, `repeat_last`, `repeat_nav`, `pause`, `passthrough`, `wm_mode`, `reload`, `quit`.
+`focus`, `shift`, `resize`, `split`, `explode`, `remove`, `close_or_remove`, `close_and_remove`, `close_or_kill`, `rotate`, `transpose`, `flip_ratio`, `swap_sides`, `mirror`, `set_layout`, `cycle_layout`, `layout_preset`, `root_ratio`, `fast_strip`, `gap`, `pad`, `header_pad`, `title_when`, `float_placement`, `wallpaper`, `theme`, `dynamic_theme`, `zoom`, `fullscreen`, `float`, `workspace_float`, `pseudotile`, `shade`, `minimize`, `unminimize`, `unminimize_fifo`, `zen`, `expose`, `scratchpad`, `scratchpad_move`, `use_ws`, `move_ws`, `move_ws_follow`, `merge_tag`, `cycle_ws`, `cycle_monitor`, `dualhead`, `floatmon`, `vm_preset`, `shift_to_monitor`, `spawn`, `terminal`, `shell`, `rule`, `unrule`, `exec_on_tag`, `repeat_last`, `repeat_nav`, `pause`, `passthrough`, `wm_mode`, `reload`, `quit`.
 
 ### Per-App Key Disabling & Exemptions (`keys_inactive` / `keys_panel_enable`)
 
@@ -563,12 +568,13 @@ wallpaper on        # Transparent desktop backdrop (OS wallpaper shows through; 
 wallpaper off       # Solid theme backdrop color (default)
 wallpaper toggle    # Toggle wallpaper passthrough
 
-theme <name>        # Switch active mode theme (next|prev|default also supported)
+theme <name>        # Switch active mode theme (dynamic|next|prev|default also supported)
+dynamic_theme <src> # Dynamic accent source: auto (default), accent, wallpaper, window
 ```
 
-- **Persistence**: `hlwm_user_prefs_v1` (`desktopBg`, `bgWallpaper`, `hlwmTheme`, `fnwmTheme`). `desktopBg` defaults to `on` on Linux, `off` on Windows and macOS; `bgWallpaper` defaults to `off`.
-- **`herbstluftwm` themes**: `default` (official `share/autostart`), `nord`, `gruvbox`, `dracula`, `solarized`, `amber`, `monochrome`.
-- **`fakeNotionWM` themes** (official `look_*.lua`): `newviolet` (default), `brownsteel`, `clean`, `cleanios`, `cleanviolet`, `dusky`, `greenlight`, `greyviolet`, `ios`, `paper`, `simpleblue`.
+- **Persistence**: `hlwm_user_prefs_v1` (`desktopBg`, `bgWallpaper`, `hlwmTheme`, `fnwmTheme`, `dynamicThemeSource`). `desktopBg` defaults to `on` on Linux, `off` on Windows and macOS; `bgWallpaper` defaults to `off`; `dynamicThemeSource` defaults to `auto` (wallpaper with OS accent fallback).
+- **`herbstluftwm` themes**: `default` (official `share/autostart`), `nord`, `gruvbox`, `dracula`, `solarized`, `amber`, `monochrome`, `dynamic`.
+- **`fakeNotionWM` themes** (official `look_*.lua` + `dynamic`): `newviolet` (default), `brownsteel`, `clean`, `cleanios`, `cleanviolet`, `dusky`, `greenlight`, `greyviolet`, `ios`, `paper`, `simpleblue`, `dynamic`.
 - **Wallpaper notes**: macOS uses transparent `NSWindow` at `kCGDesktopWindowLevel + 1`; Windows uses `TransparencyKey` chroma-key on `DesktopBgForm` (keeping GDI bars/headers opaque); Linux uses transparent `ARGB8888` `Layer::Background` (requires a Wayland wallpaper daemon such as `swaybg`, `swww`, `wbg`, or `hyprpaper`).
 
 ### Clickable HUD & Mouse Gestures

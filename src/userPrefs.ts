@@ -8,8 +8,9 @@ import {
 } from './config';
 import { isLinux } from './platform';
 import { STATE } from './state';
-import { isValidFnwmTheme, isValidHlwmTheme } from './themes';
+import { isValidDynamicThemeSource, isValidFnwmTheme, isValidHlwmTheme } from './themes';
 import type {
+  DynamicThemeSource,
   FloatPlacementMode,
   FnwmThemeName,
   HeaderType,
@@ -37,6 +38,7 @@ interface StoredUserPrefs {
   bgWallpaper?: boolean;
   hlwmTheme?: HlwmThemeName;
   fnwmTheme?: FnwmThemeName;
+  dynamicThemeSource?: DynamicThemeSource;
   headerType?: HeaderType;
   headerTypeExplicit?: boolean;
   titleWhen?: TitleWhen;
@@ -248,6 +250,7 @@ export function saveUserPrefs(): void {
     bgWallpaper: STATE.bgWallpaper,
     hlwmTheme: STATE.hlwmTheme,
     fnwmTheme: STATE.fnwmTheme,
+    dynamicThemeSource: STATE.dynamicThemeSource,
     headerType: STATE.headerType,
     headerTypeExplicit: STATE.headerTypeExplicit,
     titleWhen: STATE.titleWhen,
@@ -302,6 +305,9 @@ export function loadUserPrefs(): void {
     }
     if (isValidFnwmTheme(stored.fnwmTheme)) {
       STATE.fnwmTheme = stored.fnwmTheme;
+    }
+    if (isValidDynamicThemeSource(stored.dynamicThemeSource)) {
+      STATE.dynamicThemeSource = stored.dynamicThemeSource;
     }
     if (typeof stored.headerTypeExplicit === 'boolean') {
       STATE.headerTypeExplicit = stored.headerTypeExplicit;
@@ -412,6 +418,10 @@ export function resetUserPrefs(): void {
   STATE.shellHistory = [];
   STATE.hudVisible = true;
   STATE.desktopBg = isLinux();
+  STATE.bgWallpaper = false;
+  STATE.hlwmTheme = 'default';
+  STATE.fnwmTheme = 'newviolet';
+  STATE.dynamicThemeSource = 'auto';
   STATE.headerTypeExplicit = false;
   STATE.headerType = STATE.desktopBg ? 'top_bar_active' : 'hud_bar';
   STATE.titleWhen = 'always';

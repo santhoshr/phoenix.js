@@ -133,11 +133,14 @@ import {
 } from './state';
 import { getLeafFrames, normalizeFrameTabsAndScroll } from './tree';
 import { saveUserPrefs } from './userPrefs';
+import { refreshDynamicTheme, syncDynamicThemePoller } from './dynamicTheme';
 import {
+  DYNAMIC_THEME_SOURCES,
   FNWM_THEMES,
   FNWM_THEME_NAMES,
   HLWM_THEMES,
   HLWM_THEME_NAMES,
+  isValidDynamicThemeSource,
   isValidFnwmTheme,
   isValidHlwmTheme,
 } from './themes';
@@ -2101,14 +2104,40 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
   },
   {
     name: 'theme',
-    options: '<name|next|prev|default>',
+    options: '<name|dynamic|next|prev|default>',
     defaultKeys: 'none',
-    desc: 'Switch desktop_bg color theme for active mode (hlwm: default/nord/gruvbox/dracula/solarized/amber/monochrome; fnwm: official look_* themes)',
+    desc: 'Switch desktop_bg color theme for active mode (hlwm: default/nord/gruvbox/dracula/solarized/amber/monochrome/dynamic; fnwm: official look_* themes + dynamic)',
     resolve: (arg) => {
-      const raw = (arg || '').trim().toLowerCase();
-      const cleaned = raw.startsWith('look_') ? raw.slice(5) : raw;
+      const tokens = (arg || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+      const first = tokens[0] || '';
+      const second = tokens[1] || '';
+      const cleaned = first.startsWith('look_') ? first.slice(5) : first;
       return () => {
         const isNotion = STATE.fakeNotionWM;
+        if (cleaned === 'dynamic' || cleaned === 'auto') {
+          if (second) {
+            if (isValidDynamicThemeSource(second)) {
+              STATE.dynamicThemeSource = second;
+            } else {
+              notifyToast(
+                `Unknown dynamic source "${second}" (${DYNAMIC_THEME_SOURCES.join('|')})`,
+                2.0
+              );
+              return;
+            }
+          }
+          if (isNotion) STATE.fnwmTheme = 'dynamic';
+          else STATE.hlwmTheme = 'dynamic';
+          saveUserPrefs();
+          syncDynamicThemePoller(renderPersistentHUD);
+          refreshDynamicTheme({ reason: 'cmd', force: true, onUpdate: renderPersistentHUD });
+          renderPersistentHUD();
+          notifyToast(
+            `${isNotion ? 'fnwm' : 'hlwm'} theme: dynamic (${STATE.dynamicThemeSource})`,
+            1.4
+          );
+          return;
+        }
         if (isNotion) {
           const list = FNWM_THEME_NAMES;
           let target = STATE.fnwmTheme;
@@ -2123,13 +2152,21 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
           } else if (isValidFnwmTheme(cleaned)) {
             target = cleaned;
           } else {
-            notifyToast(`Unknown fnwm theme "${raw}" (${list.join(', ')})`, 2.0);
+            notifyToast(`Unknown fnwm theme "${first}" (${list.join(', ')})`, 2.0);
             return;
           }
           STATE.fnwmTheme = target;
           saveUserPrefs();
+          syncDynamicThemePoller(renderPersistentHUD);
+          if (target === 'dynamic') {
+            refreshDynamicTheme({ reason: 'cmd', force: true, onUpdate: renderPersistentHUD });
+          }
           renderPersistentHUD();
-          notifyToast(`fnwm theme: look_${target} (${FNWM_THEMES[target].origin})`, 1.3);
+          const label =
+            target === 'dynamic'
+              ? `dynamic (${STATE.dynamicThemeSource})`
+              : `look_${target} (${FNWM_THEMES[target].origin})`;
+          notifyToast(`fnwm theme: ${label}`, 1.3);
         } else {
           const list = HLWM_THEME_NAMES;
           let target = STATE.hlwmTheme;
@@ -2139,19 +2176,66 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
           } else if (cleaned === 'prev') {
             const idx = list.indexOf(STATE.hlwmTheme);
             target = list[(idx - 1 + list.length) % list.length];
-          } else if (cleaned === 'default' || cleaned === 'reset' || cleaned === 'official' || cleaned === 'autostart' || cleaned === 'green') {
+          } else if (
+            cleaned === 'default' ||
+            cleaned === 'reset' ||
+            cleaned === 'official' ||
+            cleaned === 'autostart' ||
+            cleaned === 'green'
+          ) {
             target = 'default';
           } else if (isValidHlwmTheme(cleaned)) {
             target = cleaned;
           } else {
-            notifyToast(`Unknown hlwm theme "${raw}" (${list.join(', ')})`, 2.0);
+            notifyToast(`Unknown hlwm theme "${first}" (${list.join(', ')})`, 2.0);
             return;
           }
           STATE.hlwmTheme = target;
           saveUserPrefs();
+          syncDynamicThemePoller(renderPersistentHUD);
+          if (target === 'dynamic') {
+            refreshDynamicTheme({ reason: 'cmd', force: true, onUpdate: renderPersistentHUD });
+          }
           renderPersistentHUD();
-          notifyToast(`hlwm theme: ${target} (${HLWM_THEMES[target].origin})`, 1.3);
+          const label =
+            target === 'dynamic'
+              ? `dynamic (${STATE.dynamicThemeSource})`
+              : `${target} (${HLWM_THEMES[target].origin})`;
+          notifyToast(`hlwm theme: ${label}`, 1.3);
         }
+      };
+    },
+  },
+  {
+    name: 'dynamic_theme',
+    options: '<auto|accent|wallpaper|window>',
+    defaultKeys: 'none',
+    desc: 'Configure dynamic theme accent source (default auto = wallpaper with OS accent fallback)',
+    resolve: (arg) => {
+      const raw = (arg || '').trim().toLowerCase();
+      return () => {
+        if (!raw) {
+          notifyToast(
+            `dynamic_theme: ${STATE.dynamicThemeSource} (options: ${DYNAMIC_THEME_SOURCES.join('|')})`,
+            1.6
+          );
+          return;
+        }
+        if (!isValidDynamicThemeSource(raw)) {
+          notifyToast(
+            `Unknown dynamic_theme source "${raw}" (${DYNAMIC_THEME_SOURCES.join('|')})`,
+            2.0
+          );
+          return;
+        }
+        STATE.dynamicThemeSource = raw;
+        if (STATE.fakeNotionWM) STATE.fnwmTheme = 'dynamic';
+        else STATE.hlwmTheme = 'dynamic';
+        saveUserPrefs();
+        syncDynamicThemePoller(renderPersistentHUD);
+        refreshDynamicTheme({ reason: 'cmd', force: true, onUpdate: renderPersistentHUD });
+        renderPersistentHUD();
+        notifyToast(`dynamic_theme: ${raw} (active)`, 1.4);
       };
     },
   },

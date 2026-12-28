@@ -1,13 +1,22 @@
-import type { FnwmThemeName, HlwmThemeName, LiveHudThemePayload } from './types/wm';
+import type { DynamicThemeSource, FnwmThemeName, HlwmThemeName, LiveHudThemePayload } from './types/wm';
+
+export type StaticHlwmThemeName = Exclude<HlwmThemeName, 'dynamic'>;
+export type StaticFnwmThemeName = Exclude<FnwmThemeName, 'dynamic'>;
 
 export interface ThemeMeta<T extends string> {
   name: T;
-  origin: 'official' | 'synthesized';
+  origin: 'official' | 'synthesized' | 'dynamic';
   desc: string;
   palette: LiveHudThemePayload;
 }
 
-export const HLWM_THEMES: Record<HlwmThemeName, ThemeMeta<HlwmThemeName>> = {
+export const DYNAMIC_THEME_SOURCES: DynamicThemeSource[] = ['auto', 'accent', 'wallpaper', 'window'];
+
+export function isValidDynamicThemeSource(v: unknown): v is DynamicThemeSource {
+  return v === 'auto' || v === 'accent' || v === 'wallpaper' || v === 'window';
+}
+
+export const HLWM_THEMES: Record<StaticHlwmThemeName, ThemeMeta<StaticHlwmThemeName>> = {
   default: {
     name: 'default',
     origin: 'official',
@@ -283,7 +292,7 @@ export const HLWM_THEMES: Record<HlwmThemeName, ThemeMeta<HlwmThemeName>> = {
   },
 };
 
-export const FNWM_THEMES: Record<FnwmThemeName, ThemeMeta<FnwmThemeName>> = {
+export const FNWM_THEMES: Record<StaticFnwmThemeName, ThemeMeta<StaticFnwmThemeName>> = {
   newviolet: {
     name: 'newviolet',
     origin: 'official',
@@ -770,24 +779,310 @@ export const FNWM_THEMES: Record<FnwmThemeName, ThemeMeta<FnwmThemeName>> = {
   },
 };
 
-export const HLWM_THEME_NAMES = Object.keys(HLWM_THEMES) as HlwmThemeName[];
-export const FNWM_THEME_NAMES = Object.keys(FNWM_THEMES) as FnwmThemeName[];
+export const HLWM_THEME_NAMES: HlwmThemeName[] = [
+  ...(Object.keys(HLWM_THEMES) as StaticHlwmThemeName[]),
+  'dynamic',
+];
+export const FNWM_THEME_NAMES: FnwmThemeName[] = [
+  ...(Object.keys(FNWM_THEMES) as StaticFnwmThemeName[]),
+  'dynamic',
+];
 
 export function isValidHlwmTheme(v: unknown): v is HlwmThemeName {
-  return typeof v === 'string' && Object.prototype.hasOwnProperty.call(HLWM_THEMES, v);
+  return v === 'dynamic' || (typeof v === 'string' && Object.prototype.hasOwnProperty.call(HLWM_THEMES, v));
 }
 
 export function isValidFnwmTheme(v: unknown): v is FnwmThemeName {
-  return typeof v === 'string' && Object.prototype.hasOwnProperty.call(FNWM_THEMES, v);
+  return v === 'dynamic' || (typeof v === 'string' && Object.prototype.hasOwnProperty.call(FNWM_THEMES, v));
+}
+
+function clamp01(v: number): number {
+  return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+
+function hexByte(v: number): string {
+  const n = Math.max(0, Math.min(255, Math.round(v)));
+  return n < 16 ? '0' + n.toString(16) : n.toString(16);
+}
+
+export function parseRgbHex(raw: string | null | undefined): [number, number, number] | null {
+  if (!raw) return null;
+  const s = raw.trim().replace(/^#/, '');
+  const rgb = s.length === 8 ? s.slice(0, 6) : s;
+  if (!/^[0-9a-fA-F]{6}$/.test(rgb)) return null;
+  const n = parseInt(rgb, 16);
+  return [(n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff];
+}
+
+function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
+  const rf = r / 255;
+  const gf = g / 255;
+  const bf = b / 255;
+  const max = Math.max(rf, gf, bf);
+  const min = Math.min(rf, gf, bf);
+  const l = (max + min) / 2;
+  if (max === min) return [0, 0, l];
+  const d = max - min;
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h = 0;
+  if (max === rf) h = (gf - bf) / d + (gf < bf ? 6 : 0);
+  else if (max === gf) h = (bf - rf) / d + 2;
+  else h = (rf - gf) / d + 4;
+  return [h / 6, s, l];
+}
+
+function hslToRgb(h: number, s: number, l: number): [number, number, number] {
+  const hh = ((h % 1) + 1) % 1;
+  const ss = clamp01(s);
+  const ll = clamp01(l);
+  if (ss === 0) {
+    const v = Math.round(ll * 255);
+    return [v, v, v];
+  }
+  const q = ll < 0.5 ? ll * (1 + ss) : ll + ss - ll * ss;
+  const p = 2 * ll - q;
+  const hue2rgb = (t: number): number => {
+    let tt = t;
+    if (tt < 0) tt += 1;
+    if (tt > 1) tt -= 1;
+    if (tt < 1 / 6) return p + (q - p) * 6 * tt;
+    if (tt < 1 / 2) return q;
+    if (tt < 2 / 3) return p + (q - p) * (2 / 3 - tt) * 6;
+    return p;
+  };
+  return [
+    Math.round(hue2rgb(hh + 1 / 3) * 255),
+    Math.round(hue2rgb(hh) * 255),
+    Math.round(hue2rgb(hh - 1 / 3) * 255),
+  ];
+}
+
+function hslHex(h: number, s: number, l: number, alpha = 0xff): string {
+  const [r, g, b] = hslToRgb(h, s, l);
+  return `#${hexByte(r)}${hexByte(g)}${hexByte(b)}${hexByte(alpha)}`;
+}
+
+function relativeLuminance(r: number, g: number, b: number): number {
+  const lin = (c: number): number => {
+    const v = c / 255;
+    return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+
+function contrastFgHex(h: number, s: number, l: number): string {
+  const [r, g, b] = hslToRgb(h, s, l);
+  return relativeLuminance(r, g, b) > 0.38 ? '#111111ff' : '#ffffffff';
+}
+
+/**
+ * Generates a cohesive, WCAG-legible `hlwm` or `fnwm` theme palette from a single
+ * sampled accent seed (`#RRGGBB`) and light/dark polarity.
+ */
+export function generateDynamicPalette(
+  seedHex: string,
+  isDark: boolean,
+  isNotion: boolean
+): LiveHudThemePayload {
+  const parsed = parseRgbHex(seedHex) || (isNotion ? [0x66, 0x66, 0x99] : [0x34, 0x5f, 0x0c]);
+  const [h, rawS, rawL] = rgbToHsl(parsed[0], parsed[1], parsed[2]);
+  const normHex = `#${hexByte(parsed[0])}${hexByte(parsed[1])}${hexByte(parsed[2])}`;
+  const themeKey = `dynamic:${normHex}:${isDark ? 'd' : 'l'}`;
+
+  // Normalize accent saturation/lightness so very dark or neon samples stay harmonious
+  const accS = rawS < 0.08 ? rawS : clamp01(Math.max(0.28, Math.min(0.74, rawS)));
+  const accL = isDark
+    ? clamp01(Math.max(0.32, Math.min(0.56, rawL)))
+    : clamp01(Math.max(0.34, Math.min(0.58, rawL)));
+  const neutS = Math.min(0.18, accS * 0.35);
+
+  if (isNotion) {
+    const activeMid = hslHex(h, accS, accL);
+    const activeHi = hslHex(h, Math.min(1, accS * 0.9), Math.min(0.9, accL + 0.18));
+    const activeLo = hslHex(h, accS, Math.max(0.08, accL - 0.18));
+    const activeFg = contrastFgHex(h, accS, accL);
+
+    if (isDark) {
+      return {
+        name: themeKey,
+        desktopBg: hslHex(h, neutS, 0.12),
+        frameBg: hslHex(h, neutS, 0.08),
+        barBg: hslHex(h, neutS, 0.11),
+        tagActiveBg: activeMid,
+        tagActiveFg: activeFg,
+        tagUrgentBg: '#901010ff',
+        tagVisibleBg: hslHex(h, accS * 0.55, 0.34),
+        tagVisibleFg: '#e8e8f2ff',
+        tagOccupiedFg: '#f0f0f6ff',
+        tagEmptyFg: hslHex(h, neutS, 0.52),
+        sepFg: activeMid,
+        titleFg: '#ececf4ff',
+        dateMidFg: hslHex(h, neutS, 0.60),
+        activeHi,
+        activeMid,
+        activeLo,
+        activeFg,
+        normalHi: hslHex(h, neutS, 0.36),
+        normalMid: hslHex(h, neutS, 0.24),
+        normalLo: hslHex(h, neutS, 0.12),
+        tabActInactBg: hslHex(h, neutS * 1.1, 0.25),
+        tabActInactHi: hslHex(h, neutS * 1.1, 0.38),
+        tabActInactLo: hslHex(h, neutS * 1.1, 0.15),
+        tabActInactFg: '#d0d0deff',
+        tabUnfActBg: hslHex(h, neutS * 1.15, 0.29),
+        tabUnfActHi: hslHex(h, neutS * 1.15, 0.42),
+        tabUnfActLo: hslHex(h, neutS * 1.15, 0.17),
+        tabUnfActFg: '#e4e4f0ff',
+        tabUnfInactBg: hslHex(h, neutS, 0.17),
+        tabUnfInactHi: hslHex(h, neutS, 0.27),
+        tabUnfInactLo: hslHex(h, neutS, 0.10),
+        tabUnfInactFg: hslHex(h, neutS, 0.58),
+        tabEmptyActBg: hslHex(h, accS * 0.5, 0.32),
+        urgentTabSelBg: '#b03030ff',
+        urgentTabUnselBg: '#901010ff',
+        urgentTabBorder: '#c04040ff',
+      };
+    }
+
+    // Light Notion palette
+    return {
+      name: themeKey,
+      desktopBg: hslHex(h, neutS, 0.86),
+      frameBg: hslHex(h, neutS, 0.92),
+      barBg: hslHex(h, neutS, 0.84),
+      tagActiveBg: activeMid,
+      tagActiveFg: activeFg,
+      tagUrgentBg: '#b02020ff',
+      tagVisibleBg: hslHex(h, accS * 0.45, 0.72),
+      tagVisibleFg: '#141414ff',
+      tagOccupiedFg: '#181818ff',
+      tagEmptyFg: hslHex(h, neutS, 0.46),
+      sepFg: activeMid,
+      titleFg: '#18181cff',
+      dateMidFg: hslHex(h, neutS, 0.40),
+      activeHi,
+      activeMid,
+      activeLo,
+      activeFg,
+      normalHi: hslHex(h, neutS, 0.96),
+      normalMid: hslHex(h, neutS, 0.78),
+      normalLo: hslHex(h, neutS, 0.56),
+      tabActInactBg: hslHex(h, neutS, 0.76),
+      tabActInactHi: hslHex(h, neutS, 0.90),
+      tabActInactLo: hslHex(h, neutS, 0.58),
+      tabActInactFg: '#1c1c20ff',
+      tabUnfActBg: hslHex(h, neutS, 0.72),
+      tabUnfActHi: hslHex(h, neutS, 0.86),
+      tabUnfActLo: hslHex(h, neutS, 0.54),
+      tabUnfActFg: '#18181cff',
+      tabUnfInactBg: hslHex(h, neutS, 0.82),
+      tabUnfInactHi: hslHex(h, neutS, 0.94),
+      tabUnfInactLo: hslHex(h, neutS, 0.64),
+      tabUnfInactFg: '#44444cff',
+      tabEmptyActBg: hslHex(h, accS * 0.4, 0.74),
+      urgentTabSelBg: '#b03030ff',
+      urgentTabUnselBg: '#901010ff',
+      urgentTabBorder: '#c04040ff',
+    };
+  }
+
+  // herbstluftwm dynamic palette
+  const decActiveBg = hslHex(h, accS, accL);
+  const decActiveFg = contrastFgHex(h, accS, accL);
+  const decActiveOuter = hslHex(h, Math.min(1, accS * 0.75), isDark ? Math.min(0.82, accL + 0.22) : Math.max(0.18, accL - 0.18));
+  const visL = isDark ? 0.62 : 0.72;
+  const visBg = hslHex(h, Math.min(0.5, accS * 0.6), visL);
+  const visFg = contrastFgHex(h, Math.min(0.5, accS * 0.6), visL);
+
+  if (isDark) {
+    return {
+      name: themeKey,
+      desktopBg: hslHex(h, Math.min(0.42, accS * 0.65), 0.24),
+      barBg: hslHex(h, neutS * 0.8, 0.08),
+      tagActiveBg: decActiveBg,
+      tagActiveFg: decActiveFg,
+      tagUrgentBg: '#d6156cff',
+      tagVisibleBg: visBg,
+      tagVisibleFg: visFg,
+      tagOccupiedFg: '#f2f2f2ff',
+      tagEmptyFg: '#a8a8a8ff',
+      sepFg: decActiveBg,
+      titleFg: '#efefefff',
+      dateMidFg: '#969696ff',
+      outerActive: hslHex(h, neutS, 0.16, 0xcc),
+      innerActive: hslHex(h, accS, accL, 0xaa),
+      outerNormal: hslHex(h, neutS, 0.08, 0xcc),
+      innerNormal: hslHex(h, neutS, 0.34, 0xaa),
+      outerUrgent: '#9a65b0ee',
+      innerUrgent: '#7811a1dd',
+      decActiveBg,
+      decActiveOuter,
+      decActiveFg,
+      decActTabBg: hslHex(h, accS * 0.85, Math.max(0.16, accL - 0.10)),
+      decActTabOuter: hslHex(h, accS * 0.6, Math.min(0.75, accL + 0.14)),
+      decActTabFg: '#c4c4c4ff',
+      decNormalBg: hslHex(h, neutS, 0.20),
+      decNormalOuter: hslHex(h, neutS, 0.38),
+      decNormalFg: '#909090ff',
+      decNormTabBg: hslHex(h, neutS, 0.13),
+      decUrgentBg: '#7811a1ff',
+      decUrgentOuter: '#9a65b0ff',
+      decMarkDim: visBg,
+    };
+  }
+
+  // Light hlwm palette
+  return {
+    name: themeKey,
+    desktopBg: hslHex(h, Math.min(0.32, accS * 0.5), 0.78),
+    barBg: hslHex(h, neutS, 0.90),
+    tagActiveBg: decActiveBg,
+    tagActiveFg: decActiveFg,
+    tagUrgentBg: '#d6156cff',
+    tagVisibleBg: visBg,
+    tagVisibleFg: visFg,
+    tagOccupiedFg: '#161616ff',
+    tagEmptyFg: '#666666ff',
+    sepFg: decActiveBg,
+    titleFg: '#181818ff',
+    dateMidFg: '#585858ff',
+    outerActive: hslHex(h, neutS, 0.45, 0xcc),
+    innerActive: hslHex(h, accS, accL, 0xaa),
+    outerNormal: hslHex(h, neutS, 0.55, 0xcc),
+    innerNormal: hslHex(h, neutS, 0.70, 0xaa),
+    outerUrgent: '#9a65b0ee',
+    innerUrgent: '#7811a1dd',
+    decActiveBg,
+    decActiveOuter,
+    decActiveFg,
+    decActTabBg: hslHex(h, accS * 0.5, 0.74),
+    decActTabOuter: hslHex(h, accS * 0.5, 0.56),
+    decActTabFg: '#222222ff',
+    decNormalBg: hslHex(h, neutS, 0.80),
+    decNormalOuter: hslHex(h, neutS, 0.58),
+    decNormalFg: '#444444ff',
+    decNormTabBg: hslHex(h, neutS, 0.86),
+    decUrgentBg: '#7811a1ff',
+    decUrgentOuter: '#9a65b0ff',
+    decMarkDim: visBg,
+  };
 }
 
 export function resolveActiveThemePalette(
   isNotion: boolean,
   hlwmName: HlwmThemeName,
-  fnwmName: FnwmThemeName
+  fnwmName: FnwmThemeName,
+  dynamicSeedHex?: string,
+  dynamicIsDark = true
 ): LiveHudThemePayload {
   if (isNotion) {
+    if (fnwmName === 'dynamic') {
+      return generateDynamicPalette(dynamicSeedHex || '#666699', dynamicIsDark, true);
+    }
     return (FNWM_THEMES[fnwmName] || FNWM_THEMES.newviolet).palette;
+  }
+  if (hlwmName === 'dynamic') {
+    return generateDynamicPalette(dynamicSeedHex || '#345f0c', dynamicIsDark, false);
   }
   return (HLWM_THEMES[hlwmName] || HLWM_THEMES.default).palette;
 }

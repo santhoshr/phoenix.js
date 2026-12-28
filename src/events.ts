@@ -1,4 +1,5 @@
 import { getActiveContextWindow } from './actions';
+import { refreshDynamicTheme } from './dynamicTheme';
 import { renderFrameTabBars, renderPersistentHUD, syncMacDesktopBgDaemon } from './hud';
 import { dlog, fmtCtx, fmtRect, fmtWin } from './debug';
 import { isNonMac, registerBeforeQuitHook } from './platform';
@@ -871,6 +872,7 @@ export function registerEvents(): void {
 
   Event.on('appDidActivate', (app: App) => {
     if (STATE.wmPaused || !app) return;
+    refreshDynamicTheme({ reason: 'focus', app, onUpdate: renderPersistentHUD });
     if (STATE.promptModal || STATE.helpOpen || STATE.helpSearchModal) {
       try {
         if (app.bundleIdentifier() !== 'org.khirviko.Phoenix') {
@@ -1206,6 +1208,7 @@ export function registerEvents(): void {
 
   Event.on('windowDidFocus', (win: Window) => {
     if (STATE.wmPaused || !win) return;
+    refreshDynamicTheme({ reason: 'focus', win, onUpdate: renderPersistentHUD });
     if (STATE.promptModal || STATE.helpOpen || STATE.helpSearchModal) {
       try {
         const app = win.app();

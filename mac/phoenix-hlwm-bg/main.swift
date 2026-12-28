@@ -10,6 +10,7 @@ struct DaemonConfig {
     var pidFilePath: String = "/tmp/phoenix-hlwm-bg.pid"
     var watchPhoenix: Bool = true
     var sendPayload: String? = nil
+    var sampleAccentArgs: [String]? = nil
 }
 
 func parseArgs() -> DaemonConfig {
@@ -42,6 +43,10 @@ func parseArgs() -> DaemonConfig {
                 i += 1
                 cfg.sendPayload = args[i]
             }
+        case "--sample-accent":
+            cfg.sampleAccentArgs = Array(args.dropFirst(i + 1))
+            i = args.count
+            continue
         case "-h", "--help":
             print("""
             phoenix-hlwm-bg — Native macOS herbstluftwm desktop background & panel.sh top bar
@@ -345,6 +350,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 let config = parseArgs()
+
+// Fast-path: sample dynamic accent color and exit
+if let sampleArgs = config.sampleAccentArgs {
+    exit(AccentSampler.runCLI(args: sampleArgs))
+}
 
 // Fast-path: send a single JSON snapshot over Unix socket without initializing AppKit
 if let payload = config.sendPayload {
