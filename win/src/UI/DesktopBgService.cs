@@ -121,6 +121,8 @@ public sealed class LiveHudTheme
     [JsonPropertyName("sepFg")] public string? SepFg { get; set; }
     [JsonPropertyName("titleFg")] public string? TitleFg { get; set; }
     [JsonPropertyName("dateMidFg")] public string? DateMidFg { get; set; }
+    [JsonPropertyName("panelBtnBg")] public string? PanelBtnBg { get; set; }
+    [JsonPropertyName("panelBtnFg")] public string? PanelBtnFg { get; set; }
     [JsonPropertyName("outerActive")] public string? OuterActive { get; set; }
     [JsonPropertyName("innerActive")] public string? InnerActive { get; set; }
     [JsonPropertyName("outerNormal")] public string? OuterNormal { get; set; }

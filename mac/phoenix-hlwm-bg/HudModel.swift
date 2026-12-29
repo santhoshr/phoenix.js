@@ -121,6 +121,8 @@ struct LiveHudTheme: Codable, Equatable {
     var sepFg: String?
     var titleFg: String?
     var dateMidFg: String?
+    var panelBtnBg: String?
+    var panelBtnFg: String?
     var outerActive: String?
     var innerActive: String?
     var outerNormal: String?
@@ -466,16 +468,20 @@ extension NSColor {
             notionTabEmptyActBg = parseHex(t?.tabEmptyActBg, fallback: srgbHex(0x48, 0x48, 0x6c, 0xff))
             notionBarBg = parseHex(t?.barBg, fallback: srgbHex(0x1c, 0x1c, 0x22, 0xff))
             notionTagActiveBg = parseHex(t?.tagActiveBg, fallback: srgbHex(0x66, 0x66, 0x99, 0xff))
+            notionTagActiveFg = parseHex(t?.tagActiveFg, fallback: srgbHex(0xff, 0xff, 0xff, 0xff))
             notionTagUrgentBg = parseHex(t?.tagUrgentBg, fallback: srgbHex(0x90, 0x10, 0x10, 0xff))
             notionUrgentTabSelBg = parseHex(t?.urgentTabSelBg, fallback: srgbHex(0xb0, 0x30, 0x30, 0xff))
             notionUrgentTabUnselBg = parseHex(t?.urgentTabUnselBg, fallback: srgbHex(0x90, 0x10, 0x10, 0xff))
             notionUrgentTabBorder = parseHex(t?.urgentTabBorder, fallback: srgbHex(0xc0, 0x40, 0x40, 0xff))
             notionTagVisibleBg = parseHex(t?.tagVisibleBg, fallback: srgbHex(0x48, 0x48, 0x68, 0xff))
             notionTagVisibleFg = parseHex(t?.tagVisibleFg, fallback: srgbHex(0xe0, 0xe0, 0xf0, 0xff))
+            notionTagOccupiedFg = parseHex(t?.tagOccupiedFg, fallback: srgbHex(0xff, 0xff, 0xff, 0xff))
             notionTagEmptyFg = parseHex(t?.tagEmptyFg, fallback: srgbHex(0x7a, 0x7a, 0x8c, 0xff))
             notionSepFg = parseHex(t?.sepFg, fallback: srgbHex(0x66, 0x66, 0x99, 0xff))
             notionTitleFg = parseHex(t?.titleFg, fallback: srgbHex(0xe8, 0xe8, 0xf4, 0xff))
             notionDateMidFg = parseHex(t?.dateMidFg, fallback: srgbHex(0x88, 0x88, 0xa0, 0xff))
+            notionPanelBtnBg = parseHex(t?.panelBtnBg, fallback: srgbHex(0x28, 0x28, 0x3e, 0xff))
+            notionPanelBtnFg = parseHex(t?.panelBtnFg, fallback: notionDateMidFg)
         } else {
             hlwmDesktopBg = parseHex(t?.desktopBg, fallback: srgbHex(0x5a, 0x8e, 0x3a, 0xff))
             hlwmOuterActive = parseHex(t?.outerActive, fallback: srgbHex(0x22, 0x22, 0x22, 0xcc))
@@ -486,6 +492,7 @@ extension NSColor {
             hlwmInnerUrgent = parseHex(t?.innerUrgent, fallback: srgbHex(0x78, 0x11, 0xa1, 0xdd))
             hlwmBarBg = parseHex(t?.barBg, fallback: srgbHex(0x10, 0x10, 0x10, 0xff))
             hlwmTagActiveBg = parseHex(t?.tagActiveBg, fallback: srgbHex(0x34, 0x5f, 0x0c, 0xff))
+            hlwmTagActiveFg = parseHex(t?.tagActiveFg, fallback: srgbHex(0xff, 0xff, 0xff, 0xff))
             hlwmTagUrgentBg = parseHex(t?.tagUrgentBg, fallback: srgbHex(0xd6, 0x15, 0x6c, 0xff))
             hlwmTagVisibleBg = parseHex(t?.tagVisibleBg, fallback: srgbHex(0x9c, 0xa6, 0x68, 0xff))
             hlwmTagVisibleFg = parseHex(t?.tagVisibleFg, fallback: srgbHex(0x14, 0x14, 0x14, 0xff))
@@ -494,6 +501,8 @@ extension NSColor {
             hlwmSepFg = parseHex(t?.sepFg, fallback: srgbHex(0x34, 0x5f, 0x0c, 0xff))
             hlwmTitleFg = parseHex(t?.titleFg, fallback: srgbHex(0xef, 0xef, 0xef, 0xff))
             hlwmDateMidFg = parseHex(t?.dateMidFg, fallback: srgbHex(0x90, 0x90, 0x90, 0xff))
+            hlwmPanelBtnBg = parseHex(t?.panelBtnBg, fallback: srgbHex(0x24, 0x24, 0x24, 0xff))
+            hlwmPanelBtnFg = parseHex(t?.panelBtnFg, fallback: hlwmDateMidFg)
             hlwmDecActiveBg = parseHex(t?.decActiveBg, fallback: srgbHex(0x34, 0x5f, 0x0c, 0xff))
             hlwmDecActiveOuter = parseHex(t?.decActiveOuter, fallback: srgbHex(0x78, 0x91, 0x61, 0xff))
             hlwmDecActiveFg = parseHex(t?.decActiveFg, fallback: srgbHex(0xff, 0xff, 0xff, 0xff))
@@ -520,6 +529,7 @@ extension NSColor {
 
     static var hlwmBarBg = NSColor.srgbHex(0x10, 0x10, 0x10, 0xff)
     static var hlwmTagActiveBg = NSColor.srgbHex(0x34, 0x5f, 0x0c, 0xff)
+    static var hlwmTagActiveFg = NSColor.srgbHex(0xff, 0xff, 0xff, 0xff)
     static var hlwmTagUrgentBg = NSColor.srgbHex(0xd6, 0x15, 0x6c, 0xff)
     static var hlwmTagVisibleBg = NSColor.srgbHex(0x9c, 0xa6, 0x68, 0xff)
     static var hlwmTagVisibleFg = NSColor.srgbHex(0x14, 0x14, 0x14, 0xff)
@@ -528,6 +538,8 @@ extension NSColor {
     static var hlwmSepFg = NSColor.srgbHex(0x34, 0x5f, 0x0c, 0xff)
     static var hlwmTitleFg = NSColor.srgbHex(0xef, 0xef, 0xef, 0xff)
     static var hlwmDateMidFg = NSColor.srgbHex(0x90, 0x90, 0x90, 0xff)
+    static var hlwmPanelBtnBg = NSColor.srgbHex(0x24, 0x24, 0x24, 0xff)
+    static var hlwmPanelBtnFg = NSColor.srgbHex(0x90, 0x90, 0x90, 0xff)
 
     // herbstluftwm share/autostart client decoration & tabbed_max title bar palette
     static var hlwmDecActiveBg = NSColor.srgbHex(0x34, 0x5f, 0x0c, 0xff)
@@ -571,16 +583,20 @@ extension NSColor {
 
     static var notionBarBg = NSColor.srgbHex(0x1c, 0x1c, 0x22, 0xff)
     static var notionTagActiveBg = NSColor.srgbHex(0x66, 0x66, 0x99, 0xff)
+    static var notionTagActiveFg = NSColor.srgbHex(0xff, 0xff, 0xff, 0xff)
     static var notionTagUrgentBg = NSColor.srgbHex(0x90, 0x10, 0x10, 0xff)
     static var notionUrgentTabSelBg = NSColor.srgbHex(0xb0, 0x30, 0x30, 0xff)
     static var notionUrgentTabUnselBg = NSColor.srgbHex(0x90, 0x10, 0x10, 0xff)
     static var notionUrgentTabBorder = NSColor.srgbHex(0xc0, 0x40, 0x40, 0xff)
     static var notionTagVisibleBg = NSColor.srgbHex(0x48, 0x48, 0x68, 0xff)
     static var notionTagVisibleFg = NSColor.srgbHex(0xe0, 0xe0, 0xf0, 0xff)
+    static var notionTagOccupiedFg = NSColor.srgbHex(0xff, 0xff, 0xff, 0xff)
     static var notionTagEmptyFg = NSColor.srgbHex(0x7a, 0x7a, 0x8c, 0xff)
     static var notionSepFg = NSColor.srgbHex(0x66, 0x66, 0x99, 0xff)
     static var notionTitleFg = NSColor.srgbHex(0xe8, 0xe8, 0xf4, 0xff)
     static var notionDateMidFg = NSColor.srgbHex(0x88, 0x88, 0xa0, 0xff)
+    static var notionPanelBtnBg = NSColor.srgbHex(0x28, 0x28, 0x3e, 0xff)
+    static var notionPanelBtnFg = NSColor.srgbHex(0x88, 0x88, 0xa0, 0xff)
 }
 
 extension NSScreen {

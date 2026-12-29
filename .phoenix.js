@@ -1918,9 +1918,59 @@ tell application "System Events" to tell appearance preferences to get dark mode
     };
     return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
   }
+  function contrastRatio(rgb1, rgb2) {
+    const l1 = relativeLuminance(rgb1[0], rgb1[1], rgb1[2]);
+    const l2 = relativeLuminance(rgb2[0], rgb2[1], rgb2[2]);
+    const hi = Math.max(l1, l2);
+    const lo = Math.min(l1, l2);
+    return (hi + 0.05) / (lo + 0.05);
+  }
+  function bestContrastFg(bgRgb, lightHex = "#ffffffff", darkHex = "#111111ff") {
+    const lightRgb = parseRgbHex(lightHex) || [255, 255, 255];
+    const darkRgb = parseRgbHex(darkHex) || [17, 17, 17];
+    return contrastRatio(bgRgb, darkRgb) >= contrastRatio(bgRgb, lightRgb) ? darkHex : lightHex;
+  }
   function contrastFgHex(h, s, l) {
-    const [r, g, b] = hslToRgb(h, s, l);
-    return relativeLuminance(r, g, b) > 0.38 ? "#111111ff" : "#ffffffff";
+    return bestContrastFg(hslToRgb(h, s, l));
+  }
+  function withBarButtonColors(palette) {
+    const barRgb = parseRgbHex(palette.barBg) || [16, 16, 16];
+    const [bh, bs, bl] = rgbToHsl(barRgb[0], barRgb[1], barRgb[2]);
+    const barLum = relativeLuminance(barRgb[0], barRgb[1], barRgb[2]);
+    let btnL;
+    if (barLum < 0.22) {
+      btnL = clamp01(Math.max(0.15, Math.min(0.3, bl + 0.09)));
+    } else if (bl > 0.55) {
+      btnL = clamp01(Math.max(0.62, Math.min(0.82, bl - 0.12)));
+    } else {
+      btnL = clamp01(Math.max(0.28, bl - 0.1));
+    }
+    const panelBtnBg = palette.panelBtnBg || hslHex(bh, Math.min(0.32, bs * 0.9), btnL);
+    const btnRgb = parseRgbHex(panelBtnBg) || barRgb;
+    let panelBtnFg = palette.panelBtnFg;
+    if (!panelBtnFg) {
+      const dateRgb = parseRgbHex(palette.dateMidFg);
+      const titleRgb = parseRgbHex(palette.titleFg);
+      if (dateRgb && contrastRatio(btnRgb, dateRgb) >= 4.5) {
+        panelBtnFg = palette.dateMidFg;
+      } else if (titleRgb && contrastRatio(btnRgb, titleRgb) >= 4.5) {
+        panelBtnFg = palette.titleFg;
+      } else {
+        panelBtnFg = bestContrastFg(btnRgb, "#f0f0f0ff", "#141414ff");
+      }
+    }
+    let tagActiveFg = palette.tagActiveFg;
+    const actBgRgb = parseRgbHex(palette.tagActiveBg);
+    const actFgRgb = parseRgbHex(tagActiveFg);
+    if (actBgRgb && (!actFgRgb || contrastRatio(actBgRgb, actFgRgb) < 4.5)) {
+      tagActiveFg = bestContrastFg(actBgRgb, "#ffffffff", "#111111ff");
+    }
+    return {
+      ...palette,
+      tagActiveFg,
+      panelBtnBg,
+      panelBtnFg
+    };
   }
   function generateDynamicPalette(seedHex, isDark, isNotion) {
     const parsed = parseRgbHex(seedHex) || (isNotion ? [102, 102, 153] : [52, 95, 12]);
@@ -2094,16 +2144,19 @@ tell application "System Events" to tell appearance preferences to get dark mode
     };
   }
   function resolveActiveThemePalette(isNotion, hlwmName, fnwmName, dynamicSeedHex, dynamicIsDark = true) {
+    let base;
     if (isNotion) {
       if (fnwmName === "dynamic") {
-        return generateDynamicPalette(dynamicSeedHex || "#666699", dynamicIsDark, true);
+        base = generateDynamicPalette(dynamicSeedHex || "#666699", dynamicIsDark, true);
+      } else {
+        base = (FNWM_THEMES[fnwmName] || FNWM_THEMES.newviolet).palette;
       }
-      return (FNWM_THEMES[fnwmName] || FNWM_THEMES.newviolet).palette;
+    } else if (hlwmName === "dynamic") {
+      base = generateDynamicPalette(dynamicSeedHex || "#345f0c", dynamicIsDark, false);
+    } else {
+      base = (HLWM_THEMES[hlwmName] || HLWM_THEMES.default).palette;
     }
-    if (hlwmName === "dynamic") {
-      return generateDynamicPalette(dynamicSeedHex || "#345f0c", dynamicIsDark, false);
-    }
-    return (HLWM_THEMES[hlwmName] || HLWM_THEMES.default).palette;
+    return withBarButtonColors(base);
   }
 
   // src/dynamicTheme.ts
@@ -4402,7 +4455,7 @@ else:
       sessionHeaderQueued = true;
       const mode = STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm";
       chunk = `
-===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-28 19:00"} =====
+===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-29 06:42"} =====
 ` + chunk;
     }
     const script = [
@@ -26402,7 +26455,7 @@ ${pct}${padLine}`;
     const tSyncMs = Date.now() - tSync0;
     const tPostSyncScheduled = Date.now();
     STATE.startupDebugLog = [
-      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-28 19:00"}`,
+      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-29 06:42"}`,
       `scriptLoad=${tScriptMs}ms (registerEvents=${tEvMs}ms, registerKeys=${tKeyMs}ms)`,
       `firstTimerDelay=${tFirstTimerDelayMs}ms (expected ~50ms) | syncExistingWindows=${tSyncMs}ms`,
       syncReport

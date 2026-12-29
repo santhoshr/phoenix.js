@@ -54,6 +54,8 @@ export interface LiveHudThemePayload {
   sepFg: string;
   titleFg: string;
   dateMidFg: string;
+  panelBtnBg?: string;
+  panelBtnFg?: string;
   outerActive?: string;
   innerActive?: string;
   outerNormal?: string;

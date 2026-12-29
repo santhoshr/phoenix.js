@@ -263,13 +263,17 @@ final class TopBarView: NSView {
 
         let barBg: NSColor = isNotion ? .notionBarBg : .hlwmBarBg
         let activeTagBg: NSColor = isNotion ? .notionTagActiveBg : .hlwmTagActiveBg
+        let activeTagFg: NSColor = isNotion ? .notionTagActiveFg : .hlwmTagActiveFg
         let urgentTagBg: NSColor = isNotion ? .notionTagUrgentBg : .hlwmTagUrgentBg
         let visibleTagBg: NSColor = isNotion ? .notionTagVisibleBg : .hlwmTagVisibleBg
         let visibleTagFg: NSColor = isNotion ? .notionTagVisibleFg : .hlwmTagVisibleFg
+        let occupiedTagFg: NSColor = isNotion ? .notionTagOccupiedFg : .hlwmTagOccupiedFg
         let emptyTagFg: NSColor = isNotion ? .notionTagEmptyFg : .hlwmTagEmptyFg
         let sepFg: NSColor = isNotion ? .notionSepFg : .hlwmSepFg
         let titleFg: NSColor = isNotion ? .notionTitleFg : .hlwmTitleFg
         let dateMidFg: NSColor = isNotion ? .notionDateMidFg : .hlwmDateMidFg
+        let panelBtnBg: NSColor = isNotion ? .notionPanelBtnBg : .hlwmPanelBtnBg
+        let panelBtnFg: NSColor = isNotion ? .notionPanelBtnFg : .hlwmPanelBtnFg
 
         ctx.setFillColor(barBg.cgColor)
         ctx.fill(bounds)
@@ -339,17 +343,17 @@ final class TopBarView: NSView {
                 if w.isActive {
                     ctx.setFillColor(activeTagBg.cgColor)
                     ctx.fill(CGRect(x: cursorX, y: contentY, width: pillW, height: contentH))
-                    drawText(label, x: cursorX + padX, y: wsTextY, color: .hlwmTagOccupiedFg)
+                    drawText(label, x: cursorX + padX, y: wsTextY, color: activeTagFg)
                 } else if w.isUrgent {
                     ctx.setFillColor(urgentTagBg.cgColor)
                     ctx.fill(CGRect(x: cursorX, y: contentY, width: pillW, height: contentH))
-                    drawText(label, x: cursorX + padX, y: wsTextY, color: .hlwmTagOccupiedFg)
+                    drawText(label, x: cursorX + padX, y: wsTextY, color: .white)
                 } else if w.isVisible {
                     ctx.setFillColor(visibleTagBg.cgColor)
                     ctx.fill(CGRect(x: cursorX, y: contentY, width: pillW, height: contentH))
                     drawText(label, x: cursorX + padX, y: wsTextY, color: visibleTagFg)
                 } else {
-                    let fg: NSColor = w.safeCount > 0 ? .hlwmTagOccupiedFg : emptyTagFg
+                    let fg: NSColor = w.safeCount > 0 ? occupiedTagFg : emptyTagFg
                     drawText(label, x: cursorX + padX, y: wsTextY, color: fg)
                 }
                 hitRegions.append(HitRegion(rect: CGRect(x: cursorX, y: contentY, width: pillW, height: contentH), kind: "ws", wsIndex: w.index))
@@ -409,9 +413,7 @@ final class TopBarView: NSView {
             var badgeRight = rightLimitX
             let badgePad: CGFloat = 4.0
             let badgeGap: CGFloat = 3.0
-            let panelBg: CGColor = isNotion
-                ? NSColor.srgbHex(0x28, 0x28, 0x3e).cgColor
-                : NSColor.srgbHex(0x24, 0x24, 0x24).cgColor
+            let panelBg: CGColor = panelBtnBg.cgColor
 
             func drawBadge(_ text: String, _ badgeId: String, highlight: Bool) {
                 let tw = measure(text).width
@@ -422,7 +424,7 @@ final class TopBarView: NSView {
                     ctx.setFillColor(activeTagBg.cgColor)
                     ctx.fill(CGRect(x: bx, y: contentY, width: bw, height: contentH))
                 }
-                drawText(text, x: bx + badgePad, y: wsTextY, color: highlight ? .hlwmTagOccupiedFg : dateMidFg)
+                drawText(text, x: bx + badgePad, y: wsTextY, color: highlight ? activeTagFg : dateMidFg)
                 hitRegions.append(HitRegion(rect: CGRect(x: bx, y: contentY, width: bw, height: contentH), kind: "badge", badge: badgeId))
                 badgeRight = bx - badgeGap
             }
@@ -434,7 +436,7 @@ final class TopBarView: NSView {
                 guard bx > cursorX + 4.0 else { return }
                 ctx.setFillColor(highlight ? activeTagBg.cgColor : panelBg)
                 ctx.fill(CGRect(x: bx, y: contentY + 1.0, width: bw, height: max(1.0, contentH - 2.0)))
-                drawText(text, x: bx + badgePad, y: wsTextY, color: highlight ? .hlwmTagOccupiedFg : dateMidFg)
+                drawText(text, x: bx + badgePad, y: wsTextY, color: highlight ? activeTagFg : panelBtnFg)
                 hitRegions.append(HitRegion(rect: CGRect(x: bx, y: contentY, width: bw, height: contentH), kind: "panel", badge: panelId))
                 badgeRight = bx - badgeGap
             }
@@ -642,25 +644,25 @@ final class TopBarView: NSView {
                         bg = NSColor.notionActiveMid.cgColor
                         hi = NSColor.notionActiveHi.cgColor
                         lo = NSColor.notionActiveLo.cgColor
-                        fg = NSColor.white
+                        fg = .notionActiveFg
                         segFont = tabBoldFont
                     } else if isGroupActive {
                         bg = NSColor.notionTabActInactBg.cgColor
                         hi = NSColor.notionTabActInactHi.cgColor
                         lo = NSColor.notionTabActInactLo.cgColor
-                        fg = NSColor.srgbHex(0xc8, 0xc8, 0xdc)
+                        fg = .notionTabActInactFg
                         segFont = tabFont
                     } else if isSel {
                         bg = NSColor.notionTabUnfActBg.cgColor
                         hi = NSColor.notionTabUnfActHi.cgColor
                         lo = NSColor.notionTabUnfActLo.cgColor
-                        fg = NSColor.srgbHex(0xe0, 0xe0, 0xf0)
+                        fg = .notionTabUnfActFg
                         segFont = tabFont
                     } else {
                         bg = NSColor.notionTabUnfInactBg.cgColor
                         hi = NSColor.notionTabUnfInactHi.cgColor
                         lo = NSColor.notionTabUnfInactLo.cgColor
-                        fg = NSColor.srgbHex(0x8a, 0x8a, 0x9e)
+                        fg = .notionTabUnfInactFg
                         segFont = tabFont
                     }
                 } else {
@@ -672,27 +674,27 @@ final class TopBarView: NSView {
                         segFont = isSel ? tabBoldFont : tabFont
                     } else if isGroupActive && isSel {
                         bg = NSColor.hlwmTagActiveBg.cgColor
-                        hi = NSColor.srgbHex(0x5d, 0x9e, 0x1c).cgColor
-                        lo = NSColor.srgbHex(0x1a, 0x32, 0x05).cgColor
-                        fg = NSColor.white
+                        hi = NSColor.hlwmDecActiveOuter.cgColor
+                        lo = NSColor.hlwmDecActTabBg.cgColor
+                        fg = .hlwmTagActiveFg
                         segFont = tabBoldFont
                     } else if isGroupActive {
-                        bg = NSColor.srgbHex(0x26, 0x26, 0x26).cgColor
-                        hi = NSColor.srgbHex(0x42, 0x42, 0x42).cgColor
-                        lo = NSColor.srgbHex(0x12, 0x12, 0x12).cgColor
-                        fg = NSColor.srgbHex(0xd8, 0xd8, 0xd8)
+                        bg = NSColor.hlwmDecNormalBg.cgColor
+                        hi = NSColor.hlwmDecNormalOuter.cgColor
+                        lo = NSColor.hlwmDecNormTabBg.cgColor
+                        fg = .hlwmDecNormalFg
                         segFont = tabFont
                     } else if isSel {
                         bg = NSColor.hlwmTagVisibleBg.cgColor
-                        hi = NSColor.srgbHex(0xc0, 0xca, 0x90).cgColor
-                        lo = NSColor.srgbHex(0x52, 0x59, 0x30).cgColor
+                        hi = NSColor.hlwmDecActiveOuter.cgColor
+                        lo = NSColor.hlwmDecNormalBg.cgColor
                         fg = .hlwmTagVisibleFg
                         segFont = tabFont
                     } else {
-                        bg = NSColor.srgbHex(0x1c, 0x1c, 0x1c).cgColor
-                        hi = NSColor.srgbHex(0x32, 0x32, 0x32).cgColor
-                        lo = NSColor.srgbHex(0x0d, 0x0d, 0x0d).cgColor
-                        fg = .hlwmTagEmptyFg
+                        bg = NSColor.hlwmDecNormTabBg.cgColor
+                        hi = NSColor.hlwmDecNormalOuter.cgColor
+                        lo = NSColor.hlwmBarBg.cgColor
+                        fg = .hlwmDecNormalFg
                         segFont = tabFont
                     }
                 }
@@ -975,31 +977,31 @@ final class TopBarView: NSView {
                 bg = NSColor.notionTabUnfInactBg.cgColor
                 hi = NSColor.notionTabUnfInactHi.cgColor
                 lo = NSColor.notionTabUnfInactLo.cgColor
-                fg = NSColor.srgbHex(0x8a, 0x8a, 0x9e)
+                fg = .notionTabUnfInactFg
                 segFont = tabFont
             } else if groupActive && isSel {
                 bg = NSColor.notionActiveMid.cgColor
                 hi = NSColor.notionActiveHi.cgColor
                 lo = NSColor.notionActiveLo.cgColor
-                fg = NSColor.white
+                fg = .notionActiveFg
                 segFont = tabBoldFont
             } else if groupActive {
                 bg = NSColor.notionTabActInactBg.cgColor
                 hi = NSColor.notionTabActInactHi.cgColor
                 lo = NSColor.notionTabActInactLo.cgColor
-                fg = NSColor.srgbHex(0xc8, 0xc8, 0xdc)
+                fg = .notionTabActInactFg
                 segFont = tabFont
             } else if isSel {
                 bg = NSColor.notionTabUnfActBg.cgColor
                 hi = NSColor.notionTabUnfActHi.cgColor
                 lo = NSColor.notionTabUnfActLo.cgColor
-                fg = NSColor.srgbHex(0xe0, 0xe0, 0xf0)
+                fg = .notionTabUnfActFg
                 segFont = tabFont
             } else {
                 bg = NSColor.notionTabUnfInactBg.cgColor
                 hi = NSColor.notionTabUnfInactHi.cgColor
                 lo = NSColor.notionTabUnfInactLo.cgColor
-                fg = NSColor.srgbHex(0x8a, 0x8a, 0x9e)
+                fg = .notionTabUnfInactFg
                 segFont = tabFont
             }
             drawBeveledBox(ctx: ctx, rect: segRect, fill: bg, hi: hi, lo: lo, bevel: borderT)

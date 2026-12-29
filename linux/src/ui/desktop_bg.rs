@@ -210,6 +210,10 @@ pub struct LiveHudTheme {
     pub title_fg: Option<String>,
     #[serde(rename = "dateMidFg", default)]
     pub date_mid_fg: Option<String>,
+    #[serde(rename = "panelBtnBg", default)]
+    pub panel_btn_bg: Option<String>,
+    #[serde(rename = "panelBtnFg", default)]
+    pub panel_btn_fg: Option<String>,
     // hlwm
     #[serde(rename = "innerActive", default)]
     pub inner_active: Option<String>,
@@ -2218,11 +2222,14 @@ impl TopBarRenderer {
                 let mut badge_right = right_limit_x;
                 let badge_pad = (4.0 * scale).round();
                 let badge_gap = (3.0 * scale).round();
-                let panel_bg = if is_notion {
-                    Color::from_rgba8(0x28, 0x28, 0x3e, 0xff)
-                } else {
-                    Color::from_rgba8(0x24, 0x24, 0x24, 0xff)
-                };
+                let panel_bg = theme_skia(
+                    th.and_then(|t| t.panel_btn_bg.as_deref()),
+                    if is_notion { (0x28, 0x28, 0x3e, 0xff) } else { (0x24, 0x24, 0x24, 0xff) },
+                );
+                let panel_fg = theme_text(
+                    th.and_then(|t| t.panel_btn_fg.as_deref()),
+                    if is_notion { (0x88, 0x88, 0xa0) } else { (0x90, 0x90, 0x90) },
+                );
 
                 let mut draw_badge = |text: &str, badge_id: &'static str, highlight: bool| {
                     let tw = self.measure_text_width(text, font_size, line_h);
@@ -2242,7 +2249,7 @@ impl TopBarRenderer {
                         font_size,
                         line_h,
                         if highlight {
-                            TextColor::rgb(0xff, 0xff, 0xff)
+                            active_tag_fg
                         } else {
                             date_mid_fg
                         },
@@ -2298,9 +2305,9 @@ impl TopBarRenderer {
                         font_size,
                         line_h,
                         if highlight {
-                            TextColor::rgb(0xff, 0xff, 0xff)
+                            active_tag_fg
                         } else {
-                            date_mid_fg
+                            panel_fg
                         },
                     );
                     self.push_hit(

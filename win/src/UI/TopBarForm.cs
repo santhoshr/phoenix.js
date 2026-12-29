@@ -41,6 +41,7 @@ public sealed class TopBarForm : Form
 
     private static Color BarBg = Color.FromArgb(0xFF, 0x10, 0x10, 0x10);
     private static readonly SolidBrush HlwmActiveTagBrush = new(Color.FromArgb(0xFF, 0x34, 0x5F, 0x0C));
+    private static Color HlwmActiveTagFg = Color.FromArgb(0xFF, 0xFF, 0xFF, 0xFF);
     private static readonly SolidBrush HlwmUrgentTagBrush = new(Color.FromArgb(0xFF, 0xD6, 0x15, 0x6C));
     private static readonly SolidBrush HlwmVisibleTagBrush = new(Color.FromArgb(0xFF, 0x9C, 0xA6, 0x68));
     private static Color VisibleTagFg = Color.FromArgb(0xFF, 0x14, 0x14, 0x14);
@@ -49,17 +50,23 @@ public sealed class TopBarForm : Form
     private static Color SepGreen = Color.FromArgb(0xFF, 0x34, 0x5F, 0x0C);
     private static Color TitleFg = Color.FromArgb(0xFF, 0xEF, 0xEF, 0xEF);
     private static Color DateMidFg = Color.FromArgb(0xFF, 0x90, 0x90, 0x90);
+    private static readonly SolidBrush HlwmPanelBtnBrush = new(Color.FromArgb(0xFF, 0x24, 0x24, 0x24));
+    private static Color HlwmPanelBtnFg = Color.FromArgb(0xFF, 0x90, 0x90, 0x90);
 
     // NotionWM look_* top bar palette (used ONLY when mode == "notion")
     private static Color NotionBarBg = Color.FromArgb(0xFF, 0x1C, 0x1C, 0x22);
     private static readonly SolidBrush NotionActiveTagBrush = new(Color.FromArgb(0xFF, 0x66, 0x66, 0x99));
+    private static Color NotionActiveTagFg = Color.FromArgb(0xFF, 0xFF, 0xFF, 0xFF);
     private static readonly SolidBrush NotionUrgentTagBrush = new(Color.FromArgb(0xFF, 0x90, 0x10, 0x10));
     private static readonly SolidBrush NotionVisibleTagBrush = new(Color.FromArgb(0xFF, 0x48, 0x48, 0x68));
     private static Color NotionVisibleTagFg = Color.FromArgb(0xFF, 0xE0, 0xE0, 0xF0);
+    private static Color NotionOccupiedTagFg = Color.FromArgb(0xFF, 0xFF, 0xFF, 0xFF);
     private static Color NotionEmptyTagFg = Color.FromArgb(0xFF, 0x7A, 0x7A, 0x8C);
     private static Color NotionSepFg = Color.FromArgb(0xFF, 0x66, 0x66, 0x99);
     private static Color NotionTitleFg = Color.FromArgb(0xFF, 0xE8, 0xE8, 0xF4);
     private static Color NotionDateMidFg = Color.FromArgb(0xFF, 0x88, 0x88, 0xA0);
+    private static readonly SolidBrush NotionPanelBtnBrush = new(Color.FromArgb(0xFF, 0x28, 0x28, 0x3E));
+    private static Color NotionPanelBtnFg = Color.FromArgb(0xFF, 0x88, 0x88, 0xA0);
 
     private static readonly SolidBrush NotionTabActInactBrush = new(Color.FromArgb(0xFF, 0x3F, 0x3F, 0x52));
     private static readonly SolidBrush NotionTabActInactHiBrush = new(Color.FromArgb(0xFF, 0x5C, 0x5C, 0x78));
@@ -103,13 +110,17 @@ public sealed class TopBarForm : Form
         {
             NotionBarBg = LiveHudTheme.ParseHex(t?.BarBg, Color.FromArgb(0xFF, 0x1C, 0x1C, 0x22));
             NotionActiveTagBrush.Color = LiveHudTheme.ParseHex(t?.TagActiveBg, Color.FromArgb(0xFF, 0x66, 0x66, 0x99));
+            NotionActiveTagFg = LiveHudTheme.ParseHex(t?.TagActiveFg, Color.White);
             NotionUrgentTagBrush.Color = LiveHudTheme.ParseHex(t?.TagUrgentBg, Color.FromArgb(0xFF, 0x90, 0x10, 0x10));
             NotionVisibleTagBrush.Color = LiveHudTheme.ParseHex(t?.TagVisibleBg, Color.FromArgb(0xFF, 0x48, 0x48, 0x68));
             NotionVisibleTagFg = LiveHudTheme.ParseHex(t?.TagVisibleFg, Color.FromArgb(0xFF, 0xE0, 0xE0, 0xF0));
+            NotionOccupiedTagFg = LiveHudTheme.ParseHex(t?.TagOccupiedFg, Color.White);
             NotionEmptyTagFg = LiveHudTheme.ParseHex(t?.TagEmptyFg, Color.FromArgb(0xFF, 0x7A, 0x7A, 0x8C));
             NotionSepFg = LiveHudTheme.ParseHex(t?.SepFg, Color.FromArgb(0xFF, 0x66, 0x66, 0x99));
             NotionTitleFg = LiveHudTheme.ParseHex(t?.TitleFg, Color.FromArgb(0xFF, 0xE8, 0xE8, 0xF4));
             NotionDateMidFg = LiveHudTheme.ParseHex(t?.DateMidFg, Color.FromArgb(0xFF, 0x88, 0x88, 0xA0));
+            NotionPanelBtnBrush.Color = LiveHudTheme.ParseHex(t?.PanelBtnBg, Color.FromArgb(0xFF, 0x28, 0x28, 0x3E));
+            NotionPanelBtnFg = LiveHudTheme.ParseHex(t?.PanelBtnFg, NotionDateMidFg);
             NotionActiveHiBrush.Color = LiveHudTheme.ParseHex(t?.ActiveHi, Color.FromArgb(0xFF, 0x99, 0x99, 0xCC));
             NotionActiveLoBrush.Color = LiveHudTheme.ParseHex(t?.ActiveLo, Color.FromArgb(0xFF, 0x33, 0x33, 0x66));
             NotionTabActInactBrush.Color = LiveHudTheme.ParseHex(t?.TabActInactBg, Color.FromArgb(0xFF, 0x3F, 0x3F, 0x52));
@@ -131,6 +142,7 @@ public sealed class TopBarForm : Form
         {
             BarBg = LiveHudTheme.ParseHex(t?.BarBg, Color.FromArgb(0xFF, 0x10, 0x10, 0x10));
             HlwmActiveTagBrush.Color = LiveHudTheme.ParseHex(t?.TagActiveBg, Color.FromArgb(0xFF, 0x34, 0x5F, 0x0C));
+            HlwmActiveTagFg = LiveHudTheme.ParseHex(t?.TagActiveFg, Color.White);
             HlwmUrgentTagBrush.Color = LiveHudTheme.ParseHex(t?.TagUrgentBg, Color.FromArgb(0xFF, 0xD6, 0x15, 0x6C));
             HlwmVisibleTagBrush.Color = LiveHudTheme.ParseHex(t?.TagVisibleBg, Color.FromArgb(0xFF, 0x9C, 0xA6, 0x68));
             VisibleTagFg = LiveHudTheme.ParseHex(t?.TagVisibleFg, Color.FromArgb(0xFF, 0x14, 0x14, 0x14));
@@ -139,6 +151,8 @@ public sealed class TopBarForm : Form
             SepGreen = LiveHudTheme.ParseHex(t?.SepFg, Color.FromArgb(0xFF, 0x34, 0x5F, 0x0C));
             TitleFg = LiveHudTheme.ParseHex(t?.TitleFg, Color.FromArgb(0xFF, 0xEF, 0xEF, 0xEF));
             DateMidFg = LiveHudTheme.ParseHex(t?.DateMidFg, Color.FromArgb(0xFF, 0x90, 0x90, 0x90));
+            HlwmPanelBtnBrush.Color = LiveHudTheme.ParseHex(t?.PanelBtnBg, Color.FromArgb(0xFF, 0x24, 0x24, 0x24));
+            HlwmPanelBtnFg = LiveHudTheme.ParseHex(t?.PanelBtnFg, DateMidFg);
             HlwmActiveHiBrush.Color = LiveHudTheme.ParseHex(t?.DecActiveOuter, Color.FromArgb(0xFF, 0x5D, 0x9E, 0x1C));
             HlwmActiveLoBrush.Color = LiveHudTheme.ParseHex(t?.DecActTabBg, Color.FromArgb(0xFF, 0x1A, 0x32, 0x05));
         }
@@ -523,13 +537,17 @@ public sealed class TopBarForm : Form
 
         var barBg = isNotion ? NotionBarBg : BarBg;
         var activeBrush = isNotion ? NotionActiveTagBrush : HlwmActiveTagBrush;
+        var activeTagFg = isNotion ? NotionActiveTagFg : HlwmActiveTagFg;
         var urgentBrush = isNotion ? NotionUrgentTagBrush : HlwmUrgentTagBrush;
         var visibleBrush = isNotion ? NotionVisibleTagBrush : HlwmVisibleTagBrush;
         var visibleTagFg = isNotion ? NotionVisibleTagFg : VisibleTagFg;
+        var occupiedTagFg = isNotion ? NotionOccupiedTagFg : OccupiedTagFg;
         var emptyTagFg = isNotion ? NotionEmptyTagFg : EmptyTagFg;
         var sepColor = isNotion ? NotionSepFg : SepGreen;
         var titleFg = isNotion ? NotionTitleFg : TitleFg;
         var dateMidFg = isNotion ? NotionDateMidFg : DateMidFg;
+        var panelBtnBrush = isNotion ? NotionPanelBtnBrush : HlwmPanelBtnBrush;
+        var panelBtnFg = isNotion ? NotionPanelBtnFg : HlwmPanelBtnFg;
 
         _hitRegions.Clear();
         g.Clear(barBg);
@@ -617,12 +635,12 @@ public sealed class TopBarForm : Form
                 if (w.Active)
                 {
                     g.FillRectangle(activeBrush, cursorX, contentY, pillW, contentH);
-                    DrawSegment(g, label, cursorX + padX, textW, OccupiedTagFg, contentY, contentH);
+                    DrawSegment(g, label, cursorX + padX, textW, activeTagFg, contentY, contentH);
                 }
                 else if (w.Urgent)
                 {
                     g.FillRectangle(urgentBrush, cursorX, contentY, pillW, contentH);
-                    DrawSegment(g, label, cursorX + padX, textW, OccupiedTagFg, contentY, contentH);
+                    DrawSegment(g, label, cursorX + padX, textW, Color.White, contentY, contentH);
                 }
                 else if (w.Visible)
                 {
@@ -631,7 +649,7 @@ public sealed class TopBarForm : Form
                 }
                 else
                 {
-                    var fg = w.Count > 0 ? OccupiedTagFg : emptyTagFg;
+                    var fg = w.Count > 0 ? occupiedTagFg : emptyTagFg;
                     DrawSegment(g, label, cursorX + padX, textW, fg, contentY, contentH);
                 }
                 _hitRegions.Add(new HitRegion(new Rectangle(cursorX, contentY, pillW, contentH), "ws", WsIndex: w.Index));
@@ -677,10 +695,6 @@ public sealed class TopBarForm : Form
             int badgeRight = rightLimitX;
             int badgePad = (int)Math.Round(4.0f * scale);
             int badgeGap = (int)Math.Round(3.0f * scale);
-            using var panelBrush = new SolidBrush(isNotion
-                ? Color.FromArgb(0x28, 0x28, 0x3E)
-                : Color.FromArgb(0x24, 0x24, 0x24));
-
             void DrawBadge(string text, string badgeId, bool highlight)
             {
                 int tw = MeasureWidth(g, text);
@@ -691,7 +705,7 @@ public sealed class TopBarForm : Form
                 {
                     g.FillRectangle(activeBrush, bx, contentY, bw, contentH);
                 }
-                DrawSegment(g, text, bx + badgePad, tw, highlight ? OccupiedTagFg : dateMidFg, contentY, contentH);
+                DrawSegment(g, text, bx + badgePad, tw, highlight ? activeTagFg : dateMidFg, contentY, contentH);
                 _hitRegions.Add(new HitRegion(new Rectangle(bx, contentY, bw, contentH), "badge", Badge: badgeId));
                 badgeRight = bx - badgeGap;
             }
@@ -702,8 +716,8 @@ public sealed class TopBarForm : Form
                 int bw = tw + badgePad * 2;
                 int bx = badgeRight - bw;
                 if (bx <= cursorX + 4) return;
-                g.FillRectangle(highlight ? activeBrush : panelBrush, bx, contentY + 1, bw, Math.Max(1, contentH - 2));
-                DrawSegment(g, text, bx + badgePad, tw, highlight ? OccupiedTagFg : dateMidFg, contentY, contentH);
+                g.FillRectangle(highlight ? activeBrush : panelBtnBrush, bx, contentY + 1, bw, Math.Max(1, contentH - 2));
+                DrawSegment(g, text, bx + badgePad, tw, highlight ? activeTagFg : panelBtnFg, contentY, contentH);
                 _hitRegions.Add(new HitRegion(new Rectangle(bx, contentY, bw, contentH), "panel", Badge: panelId));
                 badgeRight = bx - badgeGap;
             }

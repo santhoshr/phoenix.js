@@ -870,9 +870,73 @@ function relativeLuminance(r: number, g: number, b: number): number {
   return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
 }
 
+function contrastRatio(rgb1: [number, number, number], rgb2: [number, number, number]): number {
+  const l1 = relativeLuminance(rgb1[0], rgb1[1], rgb1[2]);
+  const l2 = relativeLuminance(rgb2[0], rgb2[1], rgb2[2]);
+  const hi = Math.max(l1, l2);
+  const lo = Math.min(l1, l2);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+function bestContrastFg(
+  bgRgb: [number, number, number],
+  lightHex = '#ffffffff',
+  darkHex = '#111111ff'
+): string {
+  const lightRgb = parseRgbHex(lightHex) || [255, 255, 255];
+  const darkRgb = parseRgbHex(darkHex) || [17, 17, 17];
+  return contrastRatio(bgRgb, darkRgb) >= contrastRatio(bgRgb, lightRgb) ? darkHex : lightHex;
+}
+
 function contrastFgHex(h: number, s: number, l: number): string {
-  const [r, g, b] = hslToRgb(h, s, l);
-  return relativeLuminance(r, g, b) > 0.38 ? '#111111ff' : '#ffffffff';
+  return bestContrastFg(hslToRgb(h, s, l));
+}
+
+function withBarButtonColors(palette: LiveHudThemePayload): LiveHudThemePayload {
+  const barRgb = parseRgbHex(palette.barBg) || [0x10, 0x10, 0x10];
+  const [bh, bs, bl] = rgbToHsl(barRgb[0], barRgb[1], barRgb[2]);
+  const barLum = relativeLuminance(barRgb[0], barRgb[1], barRgb[2]);
+
+  // Derive panel button fill from barBg: lifted slightly on dark bars, recessed on light/mid bars
+  let btnL: number;
+  if (barLum < 0.22) {
+    btnL = clamp01(Math.max(0.15, Math.min(0.30, bl + 0.09)));
+  } else if (bl > 0.55) {
+    btnL = clamp01(Math.max(0.62, Math.min(0.82, bl - 0.12)));
+  } else {
+    btnL = clamp01(Math.max(0.28, bl - 0.10));
+  }
+  const panelBtnBg = palette.panelBtnBg || hslHex(bh, Math.min(0.32, bs * 0.9), btnL);
+  const btnRgb = parseRgbHex(panelBtnBg) || barRgb;
+
+  // Guarantee WCAG AA (>= 4.5:1) legibility for bar panel button labels
+  let panelBtnFg = palette.panelBtnFg;
+  if (!panelBtnFg) {
+    const dateRgb = parseRgbHex(palette.dateMidFg);
+    const titleRgb = parseRgbHex(palette.titleFg);
+    if (dateRgb && contrastRatio(btnRgb, dateRgb) >= 4.5) {
+      panelBtnFg = palette.dateMidFg;
+    } else if (titleRgb && contrastRatio(btnRgb, titleRgb) >= 4.5) {
+      panelBtnFg = palette.titleFg;
+    } else {
+      panelBtnFg = bestContrastFg(btnRgb, '#f0f0f0ff', '#141414ff');
+    }
+  }
+
+  // Also ensure active tag / highlighted button foreground has >= 4.5:1 contrast against tagActiveBg
+  let tagActiveFg = palette.tagActiveFg;
+  const actBgRgb = parseRgbHex(palette.tagActiveBg);
+  const actFgRgb = parseRgbHex(tagActiveFg);
+  if (actBgRgb && (!actFgRgb || contrastRatio(actBgRgb, actFgRgb) < 4.5)) {
+    tagActiveFg = bestContrastFg(actBgRgb, '#ffffffff', '#111111ff');
+  }
+
+  return {
+    ...palette,
+    tagActiveFg,
+    panelBtnBg,
+    panelBtnFg,
+  };
 }
 
 /**
@@ -1075,14 +1139,17 @@ export function resolveActiveThemePalette(
   dynamicSeedHex?: string,
   dynamicIsDark = true
 ): LiveHudThemePayload {
+  let base: LiveHudThemePayload;
   if (isNotion) {
     if (fnwmName === 'dynamic') {
-      return generateDynamicPalette(dynamicSeedHex || '#666699', dynamicIsDark, true);
+      base = generateDynamicPalette(dynamicSeedHex || '#666699', dynamicIsDark, true);
+    } else {
+      base = (FNWM_THEMES[fnwmName] || FNWM_THEMES.newviolet).palette;
     }
-    return (FNWM_THEMES[fnwmName] || FNWM_THEMES.newviolet).palette;
+  } else if (hlwmName === 'dynamic') {
+    base = generateDynamicPalette(dynamicSeedHex || '#345f0c', dynamicIsDark, false);
+  } else {
+    base = (HLWM_THEMES[hlwmName] || HLWM_THEMES.default).palette;
   }
-  if (hlwmName === 'dynamic') {
-    return generateDynamicPalette(dynamicSeedHex || '#345f0c', dynamicIsDark, false);
-  }
-  return (HLWM_THEMES[hlwmName] || HLWM_THEMES.default).palette;
+  return withBarButtonColors(base);
 }
