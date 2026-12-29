@@ -1317,10 +1317,18 @@ function layoutWorkspaceInBounds(
             height: Math.round(bounds.height * 0.66),
           };
         }
-      } else if (!wasParked && !opts.forceResize) {
+      } else if (!wasParked && !STATE.shaded.has(h)) {
         try {
           const live = win.frame();
-          if (live && live.width >= 100 && live.height >= 60) {
+          if (
+            live &&
+            live.width >= 100 &&
+            live.height >= 60 &&
+            (!opts.forceResize ||
+              (meta.lastAppliedRect &&
+                rectAlmostEqual(meta.lastAppliedRect, meta.floatRect, 3) &&
+                !rectAlmostEqual(live, meta.lastAppliedRect, 3)))
+          ) {
             meta.floatRect = { ...live };
           }
         } catch (e) {}
@@ -1620,12 +1628,31 @@ export function applyLayout(screen?: Screen, options?: ApplyLayoutOptions): void
               };
             }
           };
+          const syncSpLiveFloatRect = (h: number, meta: WindowMeta, wasParked: boolean, hadFloatRect: boolean): void => {
+            if (!hadFloatRect || wasParked || STATE.shaded.has(h) || !meta.floatRect || !meta.win) return;
+            try {
+              const live = meta.win.frame();
+              if (
+                live &&
+                live.width >= 100 &&
+                live.height >= 60 &&
+                (!opts.forceResize ||
+                  (meta.lastAppliedRect &&
+                    rectAlmostEqual(meta.lastAppliedRect, meta.floatRect, 3) &&
+                    !rectAlmostEqual(live, meta.lastAppliedRect, 3)))
+              ) {
+                meta.floatRect = { ...live };
+              }
+            } catch (e) {}
+          };
           for (const h of allSpHashes) {
             if (h === preferredSpHash) continue;
             const meta = STATE.windows[h];
             if (!meta || !meta.win) continue;
             const wasParked = unparkWindow(h);
+            const hadFloatRect = Boolean(meta.floatRect && meta.floatRect.width >= 100 && meta.floatRect.height >= 60);
             ensureSpFloatRect(meta, wasParked, false);
+            syncSpLiveFloatRect(h, meta, wasParked, hadFloatRect);
             const targetRect = getWindowTargetRect(h, meta.floatRect!);
             if (wasParked || opts.forceResize || !meta.lastAppliedRect) {
               applyWindowFrameIfNeeded(meta, targetRect, Boolean(opts.forceResize), wasParked);
@@ -1638,7 +1665,9 @@ export function applyLayout(screen?: Screen, options?: ApplyLayoutOptions): void
             const meta = STATE.windows[preferredSpHash];
             if (meta && meta.win) {
               const wasParked = unparkWindow(preferredSpHash);
+              const hadFloatRect = Boolean(meta.floatRect && meta.floatRect.width >= 100 && meta.floatRect.height >= 60);
               ensureSpFloatRect(meta, wasParked, true);
+              syncSpLiveFloatRect(preferredSpHash, meta, wasParked, hadFloatRect);
               const targetRect = getWindowTargetRect(preferredSpHash, meta.floatRect!);
               if (wasParked || opts.forceResize || !meta.lastAppliedRect) {
                 applyWindowFrameIfNeeded(meta, targetRect, Boolean(opts.forceResize), wasParked);

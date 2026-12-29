@@ -1431,7 +1431,40 @@ export function registerEvents(): void {
     }
     if (STATE.parked.has(h) || STATE.shaded.has(h)) return;
     const loc = findWindowLocation(h);
-    if (!loc || loc.type !== 'floating_frame') return;
+    if (!loc) return;
+    if (loc.type !== 'floating_frame') {
+      const isFreeFloat =
+        loc.type === 'floating' ||
+        (loc.type === 'workspace' && Boolean(loc.workspace.floating) && !loc.workspace.zoomed) ||
+        (loc.type === 'scratchpad' &&
+          Boolean(loc.screenState.scratchpad.floating) &&
+          !loc.screenState.scratchpad.zoomed);
+      if (!isFreeFloat) return;
+      const meta = STATE.windows[h];
+      if (!meta) return;
+      try {
+        const live = win.frame();
+        if (!live || live.width < 100 || live.height < 60) return;
+        const prev = meta.lastAppliedRect || meta.floatRect;
+        const sizeChanged =
+          isResize ||
+          !prev ||
+          Math.abs(live.width - prev.width) > 3 ||
+          Math.abs(live.height - prev.height) > 3;
+        if (sizeChanged) {
+          meta.floatMaxH = null;
+          meta.floatMaxV = null;
+        }
+        meta.floatRect = { ...live };
+        meta.lastAppliedRect = { ...live };
+        const scr =
+          loc.type === 'floating'
+            ? win.screen() || currentScreen()
+            : Screen.all().find((s) => s.identifier() === loc.screenState.screenId) || currentScreen();
+        if (scr) renderFrameTabBars(scr);
+      } catch (e) {}
+      return;
+    }
     const ff = loc.frame;
     if (ff.tabs[ff.activeTab] !== h) return;
     const isPseudo = STATE.pseudotiled.has(h);

@@ -4455,7 +4455,7 @@ else:
       sessionHeaderQueued = true;
       const mode = STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm";
       chunk = `
-===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-29 07:49"} =====
+===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-29 14:37"} =====
 ` + chunk;
     }
     const script = [
@@ -10106,10 +10106,10 @@ else:
               height: Math.round(bounds.height * 0.66)
             };
           }
-        } else if (!wasParked && !opts.forceResize) {
+        } else if (!wasParked && !STATE.shaded.has(h)) {
           try {
             const live = win.frame();
-            if (live && live.width >= 100 && live.height >= 60) {
+            if (live && live.width >= 100 && live.height >= 60 && (!opts.forceResize || meta.lastAppliedRect && rectAlmostEqual(meta.lastAppliedRect, meta.floatRect, 3) && !rectAlmostEqual(live, meta.lastAppliedRect, 3))) {
               meta.floatRect = { ...live };
             }
           } catch (e) {
@@ -10362,12 +10362,24 @@ else:
                 };
               }
             };
+            const syncSpLiveFloatRect = (h, meta, wasParked, hadFloatRect) => {
+              if (!hadFloatRect || wasParked || STATE.shaded.has(h) || !meta.floatRect || !meta.win) return;
+              try {
+                const live = meta.win.frame();
+                if (live && live.width >= 100 && live.height >= 60 && (!opts.forceResize || meta.lastAppliedRect && rectAlmostEqual(meta.lastAppliedRect, meta.floatRect, 3) && !rectAlmostEqual(live, meta.lastAppliedRect, 3))) {
+                  meta.floatRect = { ...live };
+                }
+              } catch (e) {
+              }
+            };
             for (const h of allSpHashes) {
               if (h === preferredSpHash) continue;
               const meta = STATE.windows[h];
               if (!meta || !meta.win) continue;
               const wasParked = unparkWindow(h);
+              const hadFloatRect = Boolean(meta.floatRect && meta.floatRect.width >= 100 && meta.floatRect.height >= 60);
               ensureSpFloatRect(meta, wasParked, false);
+              syncSpLiveFloatRect(h, meta, wasParked, hadFloatRect);
               const targetRect = getWindowTargetRect(h, meta.floatRect);
               if (wasParked || opts.forceResize || !meta.lastAppliedRect) {
                 applyWindowFrameIfNeeded(meta, targetRect, Boolean(opts.forceResize), wasParked);
@@ -10380,7 +10392,9 @@ else:
               const meta = STATE.windows[preferredSpHash];
               if (meta && meta.win) {
                 const wasParked = unparkWindow(preferredSpHash);
+                const hadFloatRect = Boolean(meta.floatRect && meta.floatRect.width >= 100 && meta.floatRect.height >= 60);
                 ensureSpFloatRect(meta, wasParked, true);
+                syncSpLiveFloatRect(preferredSpHash, meta, wasParked, hadFloatRect);
                 const targetRect = getWindowTargetRect(preferredSpHash, meta.floatRect);
                 if (wasParked || opts.forceResize || !meta.lastAppliedRect) {
                   applyWindowFrameIfNeeded(meta, targetRect, Boolean(opts.forceResize), wasParked);
@@ -25652,7 +25666,29 @@ ${pct}${padLine}`;
       }
       if (STATE.parked.has(h) || STATE.shaded.has(h)) return;
       const loc = findWindowLocation(h);
-      if (!loc || loc.type !== "floating_frame") return;
+      if (!loc) return;
+      if (loc.type !== "floating_frame") {
+        const isFreeFloat = loc.type === "floating" || loc.type === "workspace" && Boolean(loc.workspace.floating) && !loc.workspace.zoomed || loc.type === "scratchpad" && Boolean(loc.screenState.scratchpad.floating) && !loc.screenState.scratchpad.zoomed;
+        if (!isFreeFloat) return;
+        const meta2 = STATE.windows[h];
+        if (!meta2) return;
+        try {
+          const live = win.frame();
+          if (!live || live.width < 100 || live.height < 60) return;
+          const prev = meta2.lastAppliedRect || meta2.floatRect;
+          const sizeChanged = isResize || !prev || Math.abs(live.width - prev.width) > 3 || Math.abs(live.height - prev.height) > 3;
+          if (sizeChanged) {
+            meta2.floatMaxH = null;
+            meta2.floatMaxV = null;
+          }
+          meta2.floatRect = { ...live };
+          meta2.lastAppliedRect = { ...live };
+          const scr = loc.type === "floating" ? win.screen() || currentScreen() : Screen.all().find((s) => s.identifier() === loc.screenState.screenId) || currentScreen();
+          if (scr) renderFrameTabBars(scr);
+        } catch (e) {
+        }
+        return;
+      }
       const ff = loc.frame;
       if (ff.tabs[ff.activeTab] !== h) return;
       const isPseudo = STATE.pseudotiled.has(h);
@@ -26904,7 +26940,7 @@ ${pct}${padLine}`;
     const tSyncMs = Date.now() - tSync0;
     const tPostSyncScheduled = Date.now();
     STATE.startupDebugLog = [
-      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-29 07:49"}`,
+      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-29 14:37"}`,
       `scriptLoad=${tScriptMs}ms (registerEvents=${tEvMs}ms, registerKeys=${tKeyMs}ms)`,
       `firstTimerDelay=${tFirstTimerDelayMs}ms (expected ~50ms) | syncExistingWindows=${tSyncMs}ms`,
       syncReport
