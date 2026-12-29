@@ -4455,7 +4455,7 @@ else:
       sessionHeaderQueued = true;
       const mode = STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm";
       chunk = `
-===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-29 14:37"} =====
+===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-29 20:35"} =====
 ` + chunk;
     }
     const script = [
@@ -18174,6 +18174,7 @@ else:
     bindKey("t", MOD, () => toggleTagFocusedWindow(), "tag");
     bindKey("t", ALTMOD, () => clearAllTags(), "clear-tags");
     bindKey("n", MOD, () => attachTaggedWindowsToActiveFrame(), "attach-tags");
+    bindKey("delete", MOD, () => hlwmCloseOrKill(), "close-or-kill");
   }
   function registerNotionWMKeybindings() {
     for (let i = 1; i <= 9; i++) {
@@ -18307,16 +18308,6 @@ else:
     bindNavKey(".", MOD, () => cycleWorkspace(1), "cycle-ws next");
     bindNavKey(",", MOD, () => cycleWorkspace(-1), "cycle-ws prev");
     bindNavKey("i", MOD, () => jumpToNextUrgent(), "jump-urgent");
-    bindNavKey(
-      "delete",
-      MOD,
-      () => {
-        if (cycleVirtualMonitorsOnScreen(1)) return;
-        const scr = currentScreen();
-        if (scr) focusScreen(scr.next());
-      },
-      "cycle-monitor next"
-    );
     bindKey("z", MOD, () => toggleShadeFocusedWindow(), "shade");
   }
   function registerFakeNotionWMKeybindings() {
@@ -18559,7 +18550,7 @@ else:
     },
     {
       name: "close-or-kill",
-      defaultKeys: "none",
+      defaultKeys: "META+Backspace",
       desc: "Polite close on presses 1-2; force-kill app on 3rd press within 3s",
       resolve: () => () => hlwmCloseOrKill()
     },
@@ -19085,8 +19076,7 @@ else:
     {
       name: "cycle-monitor",
       options: "<next|prev>",
-      defaultKeys: "META+Esc/Delete (next), ALTMETA+Esc (prev)",
-      fakeNotionKeys: "META+Esc (next), ALTMETA+Esc (prev)",
+      defaultKeys: "META+Esc (next), ALTMETA+Esc (prev)",
       desc: "Focus next / previous monitor (Virtual Monitor or physical display)",
       resolve: (arg) => {
         const step = resolveStepArg(arg);
@@ -26940,7 +26930,7 @@ ${pct}${padLine}`;
     const tSyncMs = Date.now() - tSync0;
     const tPostSyncScheduled = Date.now();
     STATE.startupDebugLog = [
-      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-29 14:37"}`,
+      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-29 20:35"}`,
       `scriptLoad=${tScriptMs}ms (registerEvents=${tEvMs}ms, registerKeys=${tKeyMs}ms)`,
       `firstTimerDelay=${tFirstTimerDelayMs}ms (expected ~50ms) | syncExistingWindows=${tSyncMs}ms`,
       syncReport

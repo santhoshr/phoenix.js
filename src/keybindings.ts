@@ -606,10 +606,11 @@ function registerSharedKeybindings(): void {
     'tab-bars'
   );
 
-  // Tags (work in both modes)
+  // Tags & smart close (work in both modes)
   bindKey('t', MOD, () => toggleTagFocusedWindow(), 'tag');
   bindKey('t', ALTMOD, () => clearAllTags(), 'clear-tags');
   bindKey('n', MOD, () => attachTaggedWindowsToActiveFrame(), 'attach-tags');
+  bindKey('delete', MOD, () => hlwmCloseOrKill(), 'close-or-kill');
 }
 
 function registerNotionWMKeybindings(): void {
@@ -780,16 +781,6 @@ function registerHerbstluftWMKeybindings(): void {
   bindNavKey('.', MOD, () => cycleWorkspace(1), 'cycle-ws next');
   bindNavKey(',', MOD, () => cycleWorkspace(-1), 'cycle-ws prev');
   bindNavKey('i', MOD, () => jumpToNextUrgent(), 'jump-urgent');
-  bindNavKey(
-    'delete',
-    MOD,
-    () => {
-      if (cycleVirtualMonitorsOnScreen(1)) return;
-      const scr = currentScreen();
-      if (scr) focusScreen(scr.next());
-    },
-    'cycle-monitor next'
-  );
 
   bindKey('z', MOD, () => toggleShadeFocusedWindow(), 'shade');
 }
@@ -1076,7 +1067,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
   },
   {
     name: 'close-or-kill',
-    defaultKeys: 'none',
+    defaultKeys: 'META+Backspace',
     desc: 'Polite close on presses 1-2; force-kill app on 3rd press within 3s',
     resolve: () => () => hlwmCloseOrKill(),
   },
@@ -1602,8 +1593,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
   {
     name: 'cycle-monitor',
     options: '<next|prev>',
-    defaultKeys: 'META+Esc/Delete (next), ALTMETA+Esc (prev)',
-    fakeNotionKeys: 'META+Esc (next), ALTMETA+Esc (prev)',
+    defaultKeys: 'META+Esc (next), ALTMETA+Esc (prev)',
     desc: 'Focus next / previous monitor (Virtual Monitor or physical display)',
     resolve: (arg) => {
       const step = resolveStepArg(arg);

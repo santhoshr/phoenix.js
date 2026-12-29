@@ -2327,6 +2327,7 @@ export const HELP_KEYBINDING_LINES: string[] = [
   'META+Return            : Launch / focus terminal emulator',
   'META+L / ALTMETA+L     : Lock screen / screensaver / Force re-apply layout (nudge)',
   'META+C / ALTMETA+C     : Close current window / Terminate app owning window',
+  'META+Backspace         : Close focused window (3rd press within 3s force-kills app)',
   'META+/ / ALTMETA+.     : Searchable help & <space> commands / Repeat last executed action',
 ];
 
@@ -2342,6 +2343,7 @@ export const HLWM_HELP_KEYBINDING_LINES: string[] = [
   'META+Space             : Cycle frame layout (vertical -> horizontal -> max -> grid)',
   'META+Tab / ALTMETA+Tab : Cycle all windows forward / backward in current workspace',
   'META+C / ALTMETA+C     : Cycle within current layer (frame tabs / floats) / Close focused window',
+  'META+Backspace         : Close focused window (3rd press within 3s force-kills app)',
   'META+F / ALTMETA+F     : Toggle tmux-style Workspace Zoom / Toggle native full-screen',
   'CTRL+META+F            : Toggle client window floating ↔ tiled',
   'META+P / ALTMETA+P     : Toggle client pseudotile / Cycle frame pseudotile (on->off->toggle)',
@@ -2352,7 +2354,7 @@ export const HLWM_HELP_KEYBINDING_LINES: string[] = [
   'META+1..0 / ALTMETA+1..0: Switch to Workspace 1..10 / Move focused window to Workspace 1..10',
   'META+. / META+,        : Cycle next / previous non-empty workspace & full-screen apps',
   'META+` / ALTMETA+`     : Cycle next / previous non-empty workspace & full-screen apps',
-  'META+Backspace / Esc   : Focus next / previous monitor (also META+F1..F3)',
+  'META+Esc / ALTMETA+Esc : Focus next / previous monitor (also META+F1..F3)',
   'META+F5 / ALTMETA+F5   : Restore layouts only / Save ALL (layouts, VMs, floating & window map)',
   'META+F6 / ALTMETA+F6   : Place open windows into saved frames / Save common user prefs',
   'META+F7                : Launch closed apps + place into saved frames',

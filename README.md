@@ -199,7 +199,7 @@ Default bindings in `herbstluftwm` mode. Press `META + /` for a live, searchable
 | :--- | :--- |
 | `close-or-remove` | Close focused window; if frame is already empty, remove frame. |
 | `close-and-remove` | Close focused window and remove frame if it becomes empty. |
-| `close-or-kill` | Polite close on presses 1–2; force-terminate on press 3. |
+| `close-or-kill` (`META + Backspace`) | Polite close on presses 1–2; force-terminate on press 3. |
 | `zen` | Toggle distraction-free mode (hides HUD, tab bars, gaps; zooms active window). |
 | `expose` | Flatten workspace frames into a single `grid` frame and back. |
 
