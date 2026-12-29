@@ -17,7 +17,7 @@ Manual tiling, tabbed, scratchpad, and Virtual Monitor window manager modeled af
 9. [Window & Workspace Rules](#9-window--workspace-rules)
 10. [Persistence & Snapshots](#10-persistence--snapshots)
 11. [Customization & Keys Configuration](#11-customization--keys-configuration)
-12. [Live Desktop Background & Status Bar (`desktop_bg`)](#12-live-desktop-background--status-bar-desktop_bg)
+12. [Live Desktop Background & Status Bar (`desktop-bg`)](#12-live-desktop-background--status-bar-desktop-bg)
 13. [Platform Notes & Troubleshooting](#13-platform-notes--troubleshooting)
 
 ---
@@ -93,7 +93,7 @@ Workspace / Scratchpad
 ### Modes (`F11`)
 
 - **`META + F11` (`herbstluftwm`, default)**: Single root frame (`vertical`), directional `HJKL` focus/shift, `u`/`o` splits, `Space` layout cycle.
-- **`ALTMETA + F11` (`fakeNotionWM`)**: 1/2 vertical split with `max` frames, NotionWM keys (`META + Tab` / `ALTMETA + Tab` left/right or top-level, `META + W` / `ALTMETA + W` down/up sub-level, `META + I` / `ALTMETA + I` split columns/rows moving active window to new frame, `META + O` jump urgent, `META + A/S/D/F` tabs, `META + .`/`,` tab cycle, `META + X` / `ALTMETA + X` (`B`) remove/create root frame, `ALTMETA + N` pull client), and `look_newviolet` styling when `desktop_bg` is enabled.
+- **`ALTMETA + F11` (`fakeNotionWM`)**: 1/2 vertical split with `max` frames, NotionWM keys (`META + Tab` / `ALTMETA + Tab` left/right or top-level, `META + W` / `ALTMETA + W` down/up sub-level, `META + I` / `ALTMETA + I` split columns/rows moving active window to new frame, `META + O` jump urgent, `META + A/S/D/F` tabs, `META + .`/`,` tab cycle, `META + X` / `ALTMETA + X` (`B`) remove/create root frame, `ALTMETA + N` pull client), and `look_newviolet` styling when `desktop-bg` is enabled.
 
 Both modes share preferences and rules while keeping separate session snapshots.
 
@@ -155,7 +155,7 @@ Default bindings in `herbstluftwm` mode. Press `META + /` for a live, searchable
 | `CTRL + META + F8` | Monitor Layout Designer (draft visual editor for VMs, gap, padding) |
 | `META + F9` / `ALTMETA + F9` | Workspace Menu (`cr`, `rm` 11+, rename) / Reset workspace or Scratchpad |
 | `CTRL + ALTMETA + K` | App / Window Goto Shortcuts |
-| `ALTMETA + .` / `CTRL + META + .` | Repeat last mutating action (`repeat_last`) / last navigation (`repeat_nav`) |
+| `ALTMETA + .` / `CTRL + META + .` | Repeat last mutating action (`repeat-last`) / last navigation (`repeat-nav`) |
 | `ALTMETA + F5` | Save session snapshot |
 | `META + F5` / `F6` / `F7` | Restore layouts / place open windows / launch & place closed apps |
 | `META + B` / `ALTMETA + U` | Toggle floating Tab Bars / toggle Corner HUD |
@@ -167,7 +167,7 @@ Default bindings in `herbstluftwm` mode. Press `META + /` for a live, searchable
 
 ## 5. Frames, Splits & Tree Operations
 
-### Frame Layouts (`META + Space` or `set_layout`)
+### Frame Layouts (`META + Space` or `set-layout`)
 
 - `vertical` — stack top-to-bottom.
 - `horizontal` — tile left-to-right.
@@ -181,13 +181,13 @@ Default bindings in `herbstluftwm` mode. Press `META + /` for a live, searchable
 | `rotate` | Rotate workspace split tree 90° clockwise. |
 | `mirror <h\|v\|both>` | Flip split tree horizontally, vertically, or both. |
 | `transpose` | Flip every split axis (`v` ↔ `h`) in place without reordering leaves. |
-| `flip_ratio [stay\|jump]` | Invert active split ratio (`ratio` → `1 - ratio`); `jump` moves focus to opposite child. |
-| `swap_sides [stay\|jump]` | Swap active split subtrees while keeping ratio. |
-| `root_ratio <cycle\|50\|67\|33\|10..90>` | Cycle or set root split ratio percentage. |
-| `layout_preset <full\|half\|third\|middle\|3col>` | Apply split template preserving open windows. |
-| `split_focus <left\|right\|top\|bottom>` | Split in direction, focus, and arm the new empty frame. |
-| `fast_strip <top\|bottom>` | Create 20% top or bottom strip across workspace. |
-| `focus_edge <dir>` / `shift_edge <dir>` | Jump focus or shift active window to outermost frame on edge. |
+| `flip-ratio [stay\|jump]` | Invert active split ratio (`ratio` → `1 - ratio`); `jump` moves focus to opposite child. |
+| `swap-sides [stay\|jump]` | Swap active split subtrees while keeping ratio. |
+| `root-ratio <cycle\|50\|67\|33\|10..90>` | Cycle or set root split ratio percentage. |
+| `layout-preset <full\|half\|third\|middle\|3col>` | Apply split template preserving open windows. |
+| `split-focus <left\|right\|top\|bottom>` | Split in direction, focus, and arm the new empty frame. |
+| `fast-strip <top\|bottom>` | Create 20% top or bottom strip across workspace. |
+| `focus-edge <dir>` / `shift-edge <dir>` | Jump focus or shift active window to outermost frame on edge. |
 
 ### Cross-Monitor Directional Focus
 
@@ -197,9 +197,9 @@ Default bindings in `herbstluftwm` mode. Press `META + /` for a live, searchable
 
 | Command | Effect |
 | :--- | :--- |
-| `close_or_remove` | Close focused window; if frame is already empty, remove frame. |
-| `close_and_remove` | Close focused window and remove frame if it becomes empty. |
-| `close_or_kill` | Polite close on presses 1–2; force-terminate on press 3. |
+| `close-or-remove` | Close focused window; if frame is already empty, remove frame. |
+| `close-and-remove` | Close focused window and remove frame if it becomes empty. |
+| `close-or-kill` | Polite close on presses 1–2; force-terminate on press 3. |
 | `zen` | Toggle distraction-free mode (hides HUD, tab bars, gaps; zooms active window). |
 | `expose` | Flatten workspace frames into a single `grid` frame and back. |
 
@@ -212,9 +212,9 @@ Default bindings in `herbstluftwm` mode. Press `META + /` for a live, searchable
 - **Base (`1–10`)**: Fixed slots; renaming preserves `WS #:`.
 - **Dynamic (`11+`)**: `META + F9` → `cr [name]` creates; `rm [#|name]` removes and moves windows to WS 1.
 - **Workspace commands**:
-  - `move_ws_follow <next|prev|1..20>` — move focused window and follow (skips workspaces already shown on VMs).
-  - `merge_tag <src> [dst]` — move all windows from `<src>` to `[dst]` (default: active workspace).
-  - `exec_on_tag <ws|sp> <app_or_cmd>` — one-shot launch onto workspace or Scratchpad (`sp`).
+  - `move-ws-follow <next|prev|1..20>` — move focused window and follow (skips workspaces already shown on VMs).
+  - `merge-tag <src> [dst]` — move all windows from `<src>` to `[dst]` (default: active workspace).
+  - `exec-on-tag <ws|sp> <app_or_cmd>` — one-shot launch onto workspace or Scratchpad (`sp`).
 
 ### Scratchpad (`META + S`, `ALTMETA + Space`)
 
@@ -224,10 +224,10 @@ Default bindings in `herbstluftwm` mode. Press `META + /` for a live, searchable
 
 ### Floating, Pseudotile & Minimize
 
-- **Client float (`CTRL + META + F`)**: Scopes window to floating layer of its workspace/Scratchpad. `floating_focused` toggles focus between floating and tiled layers.
+- **Client float (`CTRL + META + F`)**: Scopes window to floating layer of its workspace/Scratchpad. `floating-focused` toggles focus between floating and tiled layers.
 - **Workspace float (`ALTMETA + S`)**: Toggles workspace between tiled and `FLOAT-WS`.
 - **Pseudotile (`META + P`)**: Keeps window in its frame using preferred size (`floatRect` / rule `size-p` / 65% tile).
-- **Minimize (`ALTMETA + M` / `CTRL + META + M`)**: Parks window and reclaims tile space. Restore LIFO (`unminimize`), FIFO (`unminimize_fifo`), or by query (`META + G`).
+- **Minimize (`ALTMETA + M` / `CTRL + META + M`)**: Parks window and reclaims tile space. Restore LIFO (`unminimize`), FIFO (`unminimize-fifo`), or by query (`META + G`).
 
 ---
 
@@ -251,8 +251,8 @@ Virtual Monitors split one physical display into independent tiling surfaces, ea
 
 - `dualhead` — toggle 50/50 Physical + `VM1` split.
 - `floatmon` — toggle full-screen sticky floating overlay monitor.
-- `vm_preset <cycle|1|2|3>` — switch 1-, 2- (50/50), or 3-monitor layouts.
-- `shift_to_monitor <next|prev|0..N>` — move focused window directly to another monitor.
+- `vm-preset <cycle|1|2|3>` — switch 1-, 2- (50/50), or 3-monitor layouts.
+- `shift-to-monitor <next|prev|0..N>` — move focused window directly to another monitor.
 
 ### Monitor Layout Designer (`CTRL + META + F8`)
 
@@ -280,23 +280,23 @@ Runs any action in `KEYBIND_ACTIONS` or built-in command, with Tab completion an
 
 - `gap <toggle|+|-|0..40>` — toggle, step ±2px, or set global gap (`CONFIG.GAP`, auto-saved).
 - `pad <all|v h|t v b|t r b l [barT [barB]]|edge [+/-]px|focus|clear>` — set per-monitor edge padding and optional WS bar top/bottom extension (`barT`, `barB`, or `edge` = `bar_top`/`bar_bottom`, 0..200px; `header_top`/`header_bottom` also accepted). `barT` and `barB` extend the WS bar height above/below its content strip and allocate `barT + barB` in addition to existing padding/bar reservation (e.g. `pad 18 0 0 0 18 0`, `pad 0 0 0 0 0 18`, `pad 18 0 0 0 9 9` to keep clicks away from auto-hidden macOS menubar or Windows taskbar). Auto-saved per physical screen in `physicalPads`; sets `vm.pad` when focused on a VM.
-- `header_type [<top_bar_active[_msplit]|top_bar_floating_above[_msplit]|top_bar_floating_below[_msplit]|top_bar_overwrite[_msplit]|msplit|ws_bar|hud_bar|auto>]` — set tab header placement (auto-saved; bare `header_type` reports current value). The `_msplit` variant (or `header_type <type> msplit`, or bare `header_type msplit` to toggle on the active `top_bar_*` mode) renders top-row splits and floats in the top bar while keeping clickable per-frame tab headers on each split below top.
-- `header_pad [<top [bottom]>|top [+/-]px|bottom [+/-]px|clear]` — set `fakeNotionWM` tab header and top header strip top/bottom padding (0..200px, auto-saved per physical screen in `physicalPads`; bare `header_pad` reports current `HT`/`HB`). Extends `top_bar_active`, `top_bar_overwrite`, `top_bar_floating_above`, and `top_bar_floating_below` (and their `_msplit` variants) above/below their content rows and reserves top clearance (`top`) + below-strip spacing (`bottom`) for tiled frame tab strips and `hud_bar` headers (e.g. `header_pad 18` or `header_pad 18 4` to keep clicks clear of auto-hidden macOS menubar). `bottom` spacing also applies below `herbstluftwm` `desktop_bg` title bars.
-- `title_when [<always|multiple_tabs|one_tab|never|toggle>]` — set when `herbstluftwm` client title/tab bars render on `desktop_bg` (default `always`, auto-saved; bare `title_when` reports current value; `META + B` toggles between `never` and active setting when `desktop_bg` is on). `always`: per-window `20px` title bar above every tiled client in `vertical`/`horizontal`/`grid` (hugging pseudotiled client rects) and shared `tabbed_max` bar on `max` frames (empty frames show frame rims only); `multiple_tabs`: `max` frames with `>= 2` windows; `one_tab`: `max` frames with `>= 1` window; `never`: off.
-- `float_placement [<client|cascade|toggle>]` — set floating layer geometry mode (default `client`, auto-saved; bare `float_placement` toggles). `client` (`none`/`keep`/`off`): keeps each window's client-requested size and position without resizing or cascading (matching `herbstluftwm`). `cascade` (`auto`/`on`): cascades newly floated windows at `62-72%` bounds with `+28px` step offset.
+- `header-type [<top_bar_active[_msplit]|top_bar_floating_above[_msplit]|top_bar_floating_below[_msplit]|top_bar_overwrite[_msplit]|msplit|ws_bar|hud_bar|auto>]` — set tab header placement (auto-saved; bare `header-type` reports current value). The `_msplit` variant (or `header-type <type> msplit`, or bare `header-type msplit` to toggle on the active `top_bar_*` mode) renders top-row splits and floats in the top bar while keeping clickable per-frame tab headers on each split below top.
+- `header-pad [<top [bottom]>|top [+/-]px|bottom [+/-]px|clear]` — set `fakeNotionWM` tab header and top header strip top/bottom padding (0..200px, auto-saved per physical screen in `physicalPads`; bare `header-pad` reports current `HT`/`HB`). Extends `top_bar_active`, `top_bar_overwrite`, `top_bar_floating_above`, and `top_bar_floating_below` (and their `_msplit` variants) above/below their content rows and reserves top clearance (`top`) + below-strip spacing (`bottom`) for tiled frame tab strips and `hud_bar` headers (e.g. `header-pad 18` or `header-pad 18 4` to keep clicks clear of auto-hidden macOS menubar). `bottom` spacing also applies below `herbstluftwm` `desktop-bg` title bars.
+- `title-when [<always|multiple_tabs|one_tab|never|toggle>]` — set when `herbstluftwm` client title/tab bars render on `desktop-bg` (default `always`, auto-saved; bare `title-when` reports current value; `META + B` toggles between `never` and active setting when `desktop-bg` is on). `always`: per-window `20px` title bar above every tiled client in `vertical`/`horizontal`/`grid` (hugging pseudotiled client rects) and shared `tabbed_max` bar on `max` frames (empty frames show frame rims only); `multiple_tabs`: `max` frames with `>= 2` windows; `one_tab`: `max` frames with `>= 1` window; `never`: off.
+- `float-placement [<client|cascade|toggle>]` — set floating layer geometry mode (default `client`, auto-saved; bare `float-placement` toggles). `client` (`none`/`keep`/`off`): keeps each window's client-requested size and position without resizing or cascading (matching `herbstluftwm`). `cascade` (`auto`/`on`): cascades newly floated windows at `62-72%` bounds with `+28px` step offset.
 - `spawn <command>` — execute shell command asynchronously (`sh -c` / `cmd.exe /c`).
-- `desktop_bg <toggle|on|off>` — toggle live desktop background & status bar (Section 12).
-- `wallpaper [<on|off|toggle>]` — toggle transparent desktop wallpaper passthrough on `desktop_bg` (default `off`, auto-saved; bare `wallpaper` toggles). Exposes the real OS desktop wallpaper behind frames while keeping bars, headers, frame rims, and title/tab strips opaque. On Linux/Wayland, run any wallpaper daemon (`swaybg`, `swww`, `wbg`, `hyprpaper`).
-- `theme [<name|dynamic [auto|accent|wallpaper|window]|next|prev|default>]` — switch active `desktop_bg` color theme for the current WM mode (auto-saved per mode; bare `theme` cycles; `look_` prefix accepted in `fakeNotionWM`; `theme dark|light|toggle` / `system_theme` still switches OS dark/light mode).
+- `desktop-bg <toggle|on|off>` — toggle live desktop background & status bar (Section 12).
+- `wallpaper [<on|off|toggle>]` — toggle transparent desktop wallpaper passthrough on `desktop-bg` (default `off`, auto-saved; bare `wallpaper` toggles). Exposes the real OS desktop wallpaper behind frames while keeping bars, headers, frame rims, and title/tab strips opaque. On Linux/Wayland, run any wallpaper daemon (`swaybg`, `swww`, `wbg`, `hyprpaper`).
+- `theme [<name|dynamic [auto|accent|wallpaper|window]|next|prev|default>]` — switch active `desktop-bg` color theme for the current WM mode (auto-saved per mode; bare `theme` cycles; `look_` prefix accepted in `fakeNotionWM`; `theme dark|light|toggle` / `system-theme` still switches OS dark/light mode).
   - `herbstluftwm`: `default` (official `share/autostart`: `#5A8E3A`/`#345F0C`), `nord`, `gruvbox`, `dracula`, `solarized`, `amber`, `monochrome`, `dynamic`.
   - `fakeNotionWM` (all 11 official `look_*.lua` palettes + `dynamic`): `newviolet` (default), `brownsteel`, `clean`, `cleanios`, `cleanviolet`, `dusky`, `greenlight`, `greyviolet`, `ios`, `paper`, `simpleblue`, `dynamic`.
-- `dynamic_theme [<auto|accent|wallpaper|window>]` — set accent source for `theme dynamic` (default `auto`, auto-saved; activating selects `dynamic` theme for the current mode).
+- `dynamic-theme [<auto|accent|wallpaper|window>]` — set accent source for `theme dynamic` (default `auto`, auto-saved; activating selects `dynamic` theme for the current mode).
   - `auto` (default): desktop wallpaper dominant color with OS accent fallback + OS dark/light polarity (zero permissions on macOS/Windows).
   - `accent`: OS system accent color (`NSColor.controlAccentColor` / Windows DWM `AccentColor` / Linux `gsettings`).
   - `wallpaper`: dominant color from current desktop wallpaper (`ScreenCaptureKit` / `NSWorkspace.desktopImageURL` / Windows `WallPaper` / Linux `swww` or `$PHOENIX_WALLPAPER`).
   - `window`: live content-band sample of focused window (throttled; macOS uses `ScreenCaptureKit` and requires Screen Recording permission, Windows uses `CopyFromScreen`, Linux uses `grim`).
-- `demand_auto_jump <none|all|activate|spawn|title|+flag|-flag>` — auto-jump immediately to demanding windows matching selected flags (default `activate`, auto-saved; supports multiple flags e.g. `demand_auto_jump activate spawn` or `+title`).
-- `wm_mode <hlwm|fakenotion>` — switch WM mode.
+- `demand-auto-jump <none|all|activate|spawn|title|+flag|-flag>` — auto-jump immediately to demanding windows matching selected flags (default `activate`, auto-saved; supports multiple flags e.g. `demand-auto-jump activate spawn` or `+title`).
+- `wm-mode <hlwm|fakenotion>` — switch WM mode.
 - `kb` / `keybind` and `ukb` / `unkeybind` — manage key overrides (Section 11).
 - `meta` — remap `META` / `ALTMETA` (Section 11).
 - `rule` / `unrule` / `apply` / `unapply` / `autoapply` — manage rules (Section 9).
@@ -309,8 +309,8 @@ Runs any action in `KEYBIND_ACTIONS` or built-in command, with Tab completion an
 
 ### Repeat Commands
 
-- `ALTMETA + .` (`repeat_last`): repeats last mutating action.
-- `CTRL + META + .` (`repeat_nav`): repeats last navigation action.
+- `ALTMETA + .` (`repeat-last`): repeats last mutating action.
+- `CTRL + META + .` (`repeat-nav`): repeats last navigation action.
 - HUD bottom status line displays `<last_nav> | <last_action>`.
 
 ---
@@ -492,7 +492,7 @@ kb reset                                  # Clear all overrides
 ```
 
 Common bindable actions (full catalog via Tab completion in `ALTMETA + /` or `KEYBIND_ACTIONS` in `src/keybindings.ts`):
-`focus`, `shift`, `resize`, `split`, `explode`, `remove`, `close_or_remove`, `close_and_remove`, `close_or_kill`, `rotate`, `transpose`, `flip_ratio`, `swap_sides`, `mirror`, `set_layout`, `cycle_layout`, `layout_preset`, `root_ratio`, `fast_strip`, `gap`, `pad`, `header_pad`, `title_when`, `float_placement`, `wallpaper`, `theme`, `dynamic_theme`, `zoom`, `fullscreen`, `float`, `workspace_float`, `pseudotile`, `shade`, `minimize`, `unminimize`, `unminimize_fifo`, `zen`, `expose`, `scratchpad`, `scratchpad_move`, `use_ws`, `move_ws`, `move_ws_follow`, `merge_tag`, `cycle_ws`, `cycle_monitor`, `dualhead`, `floatmon`, `vm_preset`, `shift_to_monitor`, `spawn`, `terminal`, `shell`, `rule`, `unrule`, `exec_on_tag`, `repeat_last`, `repeat_nav`, `pause`, `passthrough`, `wm_mode`, `reload`, `quit`.
+`focus`, `shift`, `resize`, `split`, `explode`, `remove`, `close-or-remove`, `close-and-remove`, `close-or-kill`, `rotate`, `transpose`, `flip-ratio`, `swap-sides`, `mirror`, `set-layout`, `cycle-layout`, `layout-preset`, `root-ratio`, `fast-strip`, `gap`, `pad`, `header-pad`, `title-when`, `float-placement`, `wallpaper`, `theme`, `dynamic-theme`, `zoom`, `fullscreen`, `float`, `float-restore`, `tile-restore`, `geom-tile-restore`, `workspace-float`, `workspace-float-restore`, `workspace-tile-restore`, `pseudotile`, `shade`, `minimize`, `unminimize`, `unminimize-fifo`, `zen`, `expose`, `scratchpad`, `scratchpad-move`, `use-ws`, `move-ws`, `move-ws-follow`, `merge-tag`, `cycle-ws`, `cycle-monitor`, `dualhead`, `floatmon`, `vm-preset`, `shift-to-monitor`, `spawn`, `terminal`, `shell`, `rule`, `unrule`, `exec-on-tag`, `repeat-last`, `repeat-nav`, `pause`, `passthrough`, `wm-mode`, `reload`, `quit`.
 
 ### Per-App Key Disabling & Exemptions (`keys_inactive` / `keys_panel_enable`)
 
@@ -506,7 +506,7 @@ Disable WM hotkeys automatically while matching windows are focused via `rule` (
   - `all` (or bare `keys_panel_enable`): keep all interactive panels active during `keys_inactive`.
   - `off`: no exemptions.
   - `<item1>,<item2>,...`: comma-separated panel names, key groups, and/or key specs (`meta-h`, `a-l`).
-  - Panel names: `help`, `command` (`cmd`, `command_panel`), `rules` (`rule`, `rules_panel`), `goto`, `pull`, `send` (`send_ws`), `vm` (`vm_menu`), `ws` (`ws_menu`), `keybind` (`kb`, `window_keybind`), `shell`.
+  - Panel names: `help`, `command` (`cmd`, `command-panel`), `rules` (`rule`, `rules-panel`), `goto`, `pull`, `send` (`send-ws`), `vm` (`vm-menu`), `ws` (`ws-menu`), `keybind` (`kb`, `window-keybind`), `shell`.
   - Key groups (accepted in both `keys_inactive` and `keys_panel_enable`; track `meta` remaps and `kb` overrides):
     - `nav` (`focus`): directional focus (`META + H/J/K/L`, `META + Arrows`)
     - `split`: frame splits (`META + U/O` in `hlwm`; `META/ALTMETA + I` in `fnwm`)
@@ -550,26 +550,26 @@ To change compile-time defaults before building (`./build.sh`):
 
 ---
 
-## 12. Live Desktop Background & Status Bar (`desktop_bg`)
+## 12. Live Desktop Background & Status Bar (`desktop-bg`)
 
 Renders a live desktop backdrop and `18px` status bar directly from `.phoenix.js` (`Phoenix.publishHud`, zero WM policy in native host code):
 
-- **`herbstluftwm` mode (`META + F11`)**: `#5A8E3A` backdrop, `1px` outer + `5px` inner hollow frame rims (`focused_if_multiple`), `20px` `herbstluftwm` client title/tab bars (`#345F0C`/`#789161` active, `#2B4F0A`/`#6C8257` active-frame inactive tab, `#323232`/`#606060` normal, `#1F1F1F` normal-frame inactive tab, `#7811A1`/`#9A65B0` urgent; per-window above each tile in `vertical`/`horizontal`/`grid`, shared `tabbed_max` bar on `max` frames, rim-only empty frames; controlled by `title_when`), and `18px` `#101010` `panel.sh` **top** bar (workspace tags `#`/`+`/`:`/`.`, active title, momentary float/SP overlay tabs, `HH:MM, YYYY-MM-DD`). Active/unfocused window borders on Linux: `#345F0Cef` / `#323232dd`.
+- **`herbstluftwm` mode (`META + F11`)**: `#5A8E3A` backdrop, `1px` outer + `5px` inner hollow frame rims (`focused_if_multiple`), `20px` `herbstluftwm` client title/tab bars (`#345F0C`/`#789161` active, `#2B4F0A`/`#6C8257` active-frame inactive tab, `#323232`/`#606060` normal, `#1F1F1F` normal-frame inactive tab, `#7811A1`/`#9A65B0` urgent; per-window above each tile in `vertical`/`horizontal`/`grid`, shared `tabbed_max` bar on `max` frames, rim-only empty frames; controlled by `title-when`), and `18px` `#101010` `panel.sh` **top** bar (workspace tags `#`/`+`/`:`/`.`, active title, momentary float/SP overlay tabs, `HH:MM, YYYY-MM-DD`). Active/unfocused window borders on Linux: `#345F0Cef` / `#323232dd`.
 - **`fakeNotionWM` mode (`ALTMETA + F11`)**: `#1C1C22` `look_newviolet` backdrop, beveled segmented per-frame tab strips (`20px` reserved above clients), `18px` `#1C1C22` **bottom** bar (`bottom: 18` auto-reserved), floating tab bar for visible Scratchpad, and `#666699ff` / `#3f3f52dd` window borders on Linux.
 
 ### Toggling, Wallpaper & Themes
 
 ```text
-desktop_bg on       # Enable backdrop, tab strips, and status bar (auto-starts daemon on macOS)
-desktop_bg off      # Hide surfaces (stops daemon on macOS)
-desktop_bg toggle   # Toggle on/off
+desktop-bg on       # Enable backdrop, tab strips, and status bar (auto-starts daemon on macOS)
+desktop-bg off      # Hide surfaces (stops daemon on macOS)
+desktop-bg toggle   # Toggle on/off
 
 wallpaper on        # Transparent desktop backdrop (OS wallpaper shows through; bars/headers stay opaque)
 wallpaper off       # Solid theme backdrop color (default)
 wallpaper toggle    # Toggle wallpaper passthrough
 
 theme <name>        # Switch active mode theme (dynamic|next|prev|default also supported)
-dynamic_theme <src> # Dynamic accent source: auto (default), accent, wallpaper, window
+dynamic-theme <src> # Dynamic accent source: auto (default), accent, wallpaper, window
 ```
 
 - **Persistence**: `hlwm_user_prefs_v1` (`desktopBg`, `bgWallpaper`, `hlwmTheme`, `fnwmTheme`, `dynamicThemeSource`). `desktopBg` defaults to `on` on Linux, `off` on Windows and macOS; `bgWallpaper` defaults to `off`; `dynamicThemeSource` defaults to `auto` (wallpaper with OS accent fallback).
@@ -579,7 +579,7 @@ dynamic_theme <src> # Dynamic accent source: auto (default), accent, wallpaper, 
 
 ### Clickable HUD & Mouse Gestures
 
-Available when `desktop_bg on` is enabled (macOS, Windows, Linux).
+Available when `desktop-bg on` is enabled (macOS, Windows, Linux).
 
 **Click gestures**
 
@@ -656,7 +656,7 @@ dotnet publish win\PhoenixWin.csproj -c Release -r win-x64 --self-contained fals
 .\win\bin\Debug\net10.0-windows\phoenix-win.exe
 ```
 
-Enable at runtime via `ALTMETA + /` → `desktop_bg on`.
+Enable at runtime via `ALTMETA + /` → `desktop-bg on`.
 
 ### macOS (`phoenix-hlwm-bg` for `Phoenix.app`)
 
@@ -667,7 +667,7 @@ npm run build
 ./mac/build.sh --install    # Builds and installs to ~/.local/bin/phoenix-hlwm-bg
 ```
 
-- **Automatic**: With `phoenix-hlwm-bg` on `$PATH` (or `~/.local/bin`), `ALTMETA + /` → `desktop_bg on` launches the daemon and `desktop_bg off` stops it; it also exits automatically when `Phoenix.app` quits.
+- **Automatic**: With `phoenix-hlwm-bg` on `$PATH` (or `~/.local/bin`), `ALTMETA + /` → `desktop-bg on` launches the daemon and `desktop-bg off` stops it; it also exits automatically when `Phoenix.app` quits.
 - **Manual / flags**: `./mac/build/phoenix-hlwm-bg [--bar|--no-bar] [--no-phoenix-watch]` (`--no-bar` keeps only background frames/tab strips below the macOS menu bar).
 
 ---
@@ -679,6 +679,12 @@ npm run build
 - **macOS — Startup latency**: Run `debug` in `ALTMETA + /` (`Enter` copies timing). JS load takes ~20ms; multi-second delays stem from Phoenix `PHAXObserver` attaching to unresponsive/App-Nap apps.
 - **Linux — HiDPI & VT switching**: Pass `--scale <factor>` (`phoenix-river --scale 1.5` or `./run_river.sh --scale 1.5`) so scale re-applies across VT switches and `Xft.dpi` syncs for XWayland. `run_river.sh` sets `XKB_DEFAULT_OPTIONS=srvrkeys:none` so `CTRL + META + F-keys` reach `phoenix-river` instead of switching TTYs (`sudo chvt <N>` switches manually if needed). `quit` invokes `river_window_manager_v1.exit_session()`.
 - **Windows — Logging & recovery**: Pass `--debug` to `phoenix-win.exe` for verbose `phoenix-win.log` diagnostics under `%APPDATA%\phoenix-win\`. Parked windows are tracked in a crash-recovery ledger and restored on startup if `phoenix-win` terminates uncleanly.
+- **In-session window restore**:
+  - `float-restore`: Floats the focused tiled window back to its pre-WM `initialRect`, or refloats an already-floating window back to its `initialRect` (same geometry as `restore.sh` / `restore.cmd`).
+  - `tile-restore`: Returns the focused floating window back to its saved `returnPlacement` tiled frame (or active tiled frame).
+  - `geom-tile-restore`: Clears shade/pseudotile on the focused tiled window and re-applies its exact tiled frame geometry.
+  - `workspace-float-restore`: Switches the active workspace (or focused Scratchpad) to floating mode (`ws.floating = true`) and restores every window in it to its pre-WM `initialRect`.
+  - `workspace-tile-restore`: Switches the active workspace (or focused Scratchpad) back to tiling mode (`ws.floating = false`) and re-tiles all its floating frames and per-client floating windows.
 - **Exit restore**: On first registration each window's pre-WM `x, y, width, height` is recorded (`initialRect`) and persisted to `hlwm_window_restore_ledger_v1` in host storage (`active: true`). `quit`, `Event willTerminate`, Windows tray Exit, and `phoenix-river` SIGINT/SIGTERM restore every tracked window (parked, shaded, WM-minimized included) to that rect, clamped to connected screens, then set `active: false`. `phoenix-win` additionally keeps `%APPDATA%\phoenix-win\window_restore_ledger.json` (native Win32 rects) and replays it on next startup after a crash. Reload preserves the original rects.
 - **`restore.sh` / `restore.cmd`**: Standalone, no Phoenix process required. Reads the ledger from disk, restores matched windows (by pid+title, app+title, single-window app), and rescues unmatched parked (corner sliver, `<= -10000`) or shaded windows to the main screen.
   - `./restore.sh [--stop] [--dry-run|-n] [--storage <path>] [-v]` — macOS: JXA via System Events (terminal needs Accessibility); storage `~/Library/Application Support/Phoenix/storage.json`. Linux: `phoenix-river --restore` under River, else `wmctrl` on X11; storage `$XDG_CONFIG_HOME/phoenix-river/storage.json`.

@@ -103,7 +103,7 @@ function sanitizeKeyOverrides(raw: unknown): KeyOverrideEntry[] {
       toMods: Array.isArray(ov.toMods) ? [...ov.toMods] : undefined,
       fromRaw: typeof ov.fromRaw === 'string' ? ov.fromRaw : undefined,
       toRaw: typeof ov.toRaw === 'string' ? ov.toRaw : undefined,
-      action: typeof ov.action === 'string' ? ov.action : undefined,
+      action: typeof ov.action === 'string' ? ov.action.replace(/_/g, '-') : undefined,
       actionArg: typeof ov.actionArg === 'string' ? ov.actionArg : undefined,
     }));
 }

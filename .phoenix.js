@@ -2610,7 +2610,7 @@ else:
       toMods: Array.isArray(ov.toMods) ? [...ov.toMods] : void 0,
       fromRaw: typeof ov.fromRaw === "string" ? ov.fromRaw : void 0,
       toRaw: typeof ov.toRaw === "string" ? ov.toRaw : void 0,
-      action: typeof ov.action === "string" ? ov.action : void 0,
+      action: typeof ov.action === "string" ? ov.action.replace(/_/g, "-") : void 0,
       actionArg: typeof ov.actionArg === "string" ? ov.actionArg : void 0
     }));
   }
@@ -4455,7 +4455,7 @@ else:
       sessionHeaderQueued = true;
       const mode = STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm";
       chunk = `
-===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-29 06:42"} =====
+===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-29 07:49"} =====
 ` + chunk;
     }
     const script = [
@@ -12127,6 +12127,230 @@ else:
       notifyToast(`${ws.name}: Floating mode (tag floating)`, 1.2);
     }
   }
+  function hlwmWorkspaceFloatRestore() {
+    const scr = currentScreen();
+    const ss = getScreenState(scr);
+    if (!scr || !ss) return;
+    const restoreHashToOriginal = (h, applyImmediately) => {
+      const meta = STATE.windows[h];
+      if (!meta || !meta.win) return null;
+      STATE.shaded.delete(h);
+      meta.floatMaxH = null;
+      meta.floatMaxV = null;
+      meta.pseudoFloatRect = null;
+      const preferredScreenId = meta.lastPlacement?.screenId || scr.identifier();
+      const targetRect = clampRestoreRectToConnectedScreens(
+        meta.initialRect || meta.floatRect,
+        preferredScreenId,
+        scr
+      );
+      meta.floatRect = { ...targetRect };
+      meta.lastAppliedRect = null;
+      if (applyImmediately) {
+        try {
+          unparkWindow(h);
+          meta.win.setFrame(targetRect);
+          meta.lastAppliedRect = { ...targetRect };
+        } catch (e) {
+        }
+      }
+      return targetRect;
+    };
+    if (ss.scratchpad.visible && ss.scratchpad.focused) {
+      const sp = ss.scratchpad;
+      sp.floating = true;
+      sp.zoomed = false;
+      const handled2 = /* @__PURE__ */ new Set();
+      for (const f of getLeafFrames(sp.root)) {
+        for (const h of f.tabs) {
+          if (handled2.has(h)) continue;
+          if (restoreHashToOriginal(h, false)) handled2.add(h);
+        }
+      }
+      for (const ff of getContainerFloatingFrames(sp)) {
+        let activeRect = null;
+        for (let i = 0; i < ff.tabs.length; i++) {
+          const h = ff.tabs[i];
+          const r = restoreHashToOriginal(h, false);
+          if (r) {
+            handled2.add(h);
+            if (i === ff.activeTab || !activeRect) activeRect = r;
+          }
+        }
+        if (activeRect) {
+          ff.floatRect = { ...activeRect };
+          ff.floatMaxH = null;
+          ff.floatMaxV = null;
+        }
+      }
+      for (const h of Array.from(STATE.floating)) {
+        if (handled2.has(h)) continue;
+        const lp = STATE.windows[h]?.lastPlacement;
+        if (lp && lp.isScratchpad && (!lp.screenId || lp.screenId === ss.screenId)) {
+          if (restoreHashToOriginal(h, true)) handled2.add(h);
+        }
+      }
+      dlog("float", () => `FLOAT-SP restore (${handled2.size} windows)`);
+      applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+      notifyToast(`Scratchpad: Floating + restored ${handled2.size} window(s)`, 1.4);
+      return;
+    }
+    const ws = getActiveWorkspace(ss);
+    ws.floating = true;
+    ws.zoomed = false;
+    const handled = /* @__PURE__ */ new Set();
+    for (const f of getLeafFrames(ws.root)) {
+      for (const h of f.tabs) {
+        if (handled.has(h)) continue;
+        if (restoreHashToOriginal(h, false)) {
+          if (STATE.windows[h]) {
+            STATE.windows[h].returnPlacement = {
+              screenId: ss.screenId,
+              isScratchpad: false,
+              wsIndex: ws.index,
+              frameId: f.id
+            };
+          }
+          handled.add(h);
+        }
+      }
+    }
+    for (const ff of getContainerFloatingFrames(ws)) {
+      let activeRect = null;
+      for (let i = 0; i < ff.tabs.length; i++) {
+        const h = ff.tabs[i];
+        const r = restoreHashToOriginal(h, false);
+        if (r) {
+          handled.add(h);
+          if (STATE.fakeNotionWM && STATE.windows[h]) {
+            STATE.windows[h].pseudoFloatRect = { ...r };
+          }
+          if (i === ff.activeTab || !activeRect) activeRect = r;
+        }
+      }
+      if (activeRect) {
+        ff.floatRect = { ...activeRect };
+        ff.floatMaxH = null;
+        ff.floatMaxV = null;
+      }
+    }
+    for (const h of Array.from(STATE.floating)) {
+      if (handled.has(h)) continue;
+      const lp = STATE.windows[h]?.lastPlacement;
+      if (lp && !lp.isScratchpad && (!lp.screenId || lp.screenId === ss.screenId) && lp.wsIndex === ws.index) {
+        if (restoreHashToOriginal(h, true)) handled.add(h);
+      }
+    }
+    if (STATE.fakeNotionWM) {
+      const beforeCount = getContainerFloatingFrames(ws).length;
+      convertFloatingContainerTabsToFrames(ws, getEffectivePhysicalBounds(ss, scr.flippedVisibleFrame(), scr));
+      const ffList = getContainerFloatingFrames(ws);
+      for (let i = beforeCount; i < ffList.length; i++) {
+        const ff = ffList[i];
+        const ah = ff.tabs[ff.activeTab] ?? ff.tabs[0];
+        const orig = ah ? STATE.windows[ah]?.floatRect : null;
+        if (orig) {
+          ff.floatRect = { ...orig };
+          if (STATE.windows[ah]) STATE.windows[ah].pseudoFloatRect = { ...orig };
+        }
+      }
+    }
+    dlog("float", () => `FLOAT-WS restore ${ws.name} (${handled.size} windows)`);
+    applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+    notifyToast(`${ws.name}: Floating + restored ${handled.size} window(s)`, 1.4);
+  }
+  function hlwmWorkspaceTileRestore() {
+    const scr = currentScreen();
+    const ss = getScreenState(scr);
+    if (!scr || !ss) return;
+    const ctx = getActiveTreeContext(scr);
+    const owner = ctx.isScratchpad ? ctx.screenState.scratchpad : ctx.workspace;
+    if (!owner) return;
+    const resolveReturnFrame = (h) => {
+      const ret = STATE.windows[h]?.returnPlacement;
+      if (ret && ret.frameId && (!ret.screenId || ret.screenId === ctx.screenState.screenId) && (ctx.isScratchpad ? ret.isScratchpad : !ret.isScratchpad && Boolean(ctx.workspace && ret.wsIndex === ctx.workspace.index))) {
+        const found = findFrameById(ctx.root, ret.frameId);
+        if (found) return found;
+      }
+      return findFrameById(ctx.root, ctx.activeFrameId) || getLeafFrames(ctx.root)[0] || null;
+    };
+    let tiledCount = 0;
+    for (const f of getLeafFrames(owner.root)) {
+      for (const h of f.tabs) {
+        const meta = STATE.windows[h];
+        if (!meta || !meta.win) continue;
+        if (owner.floating) {
+          try {
+            const live = meta.win.frame();
+            if (live && live.width >= 100 && live.height >= 60) {
+              meta.floatRect = { ...live };
+            }
+          } catch (e) {
+          }
+        }
+        STATE.shaded.delete(h);
+        STATE.pseudotiled.delete(h);
+        meta.floatMaxH = null;
+        meta.floatMaxV = null;
+        meta.pseudoFloatRect = null;
+        meta.lastAppliedRect = null;
+        tiledCount += 1;
+      }
+    }
+    const ffList = [...getContainerFloatingFrames(owner)];
+    for (const ff of ffList) {
+      const hashes = [...ff.tabs];
+      for (const h of hashes) {
+        const meta = STATE.windows[h];
+        if (!meta || !meta.win) continue;
+        const dest = resolveReturnFrame(h);
+        if (!dest) continue;
+        STATE.shaded.delete(h);
+        STATE.pseudotiled.delete(h);
+        meta.floatMaxH = null;
+        meta.floatMaxV = null;
+        meta.pseudoFloatRect = null;
+        meta.lastAppliedRect = null;
+        attachWindowToFrame(meta.win, dest);
+        meta.returnPlacement = null;
+        tiledCount += 1;
+      }
+    }
+    if (owner.floatingFrames) {
+      owner.floatingFrames = owner.floatingFrames.filter((ff) => ff.tabs.length > 0);
+    }
+    for (const h of Array.from(STATE.floating)) {
+      const meta = STATE.windows[h];
+      if (!meta || !meta.win) continue;
+      const lp = meta.lastPlacement;
+      const matchesContainer = ctx.isScratchpad ? Boolean(lp && lp.isScratchpad && (!lp.screenId || lp.screenId === ss.screenId)) : Boolean(
+        lp && !lp.isScratchpad && (!lp.screenId || lp.screenId === ss.screenId) && ctx.workspace && lp.wsIndex === ctx.workspace.index
+      );
+      if (!matchesContainer) continue;
+      const dest = resolveReturnFrame(h);
+      if (!dest) continue;
+      STATE.shaded.delete(h);
+      STATE.pseudotiled.delete(h);
+      meta.floatMaxH = null;
+      meta.floatMaxV = null;
+      meta.pseudoFloatRect = null;
+      meta.lastAppliedRect = null;
+      attachWindowToFrame(meta.win, dest);
+      meta.returnPlacement = null;
+      tiledCount += 1;
+    }
+    owner.floating = false;
+    owner.activeFloatingFrameId = null;
+    dlog(
+      "float",
+      () => `workspace_tile_restore (${ctx.isScratchpad ? "Scratchpad" : ctx.workspace?.name || "WS"}, ${tiledCount} windows)`
+    );
+    applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+    notifyToast(
+      `${ctx.isScratchpad ? "Scratchpad" : ctx.workspace?.name || "Workspace"}: Tiling restored (${tiledCount})`,
+      1.3
+    );
+  }
   function getFocusedFloatingWindow() {
     try {
       if (STATE.armedEmptyFrame) return null;
@@ -16041,6 +16265,201 @@ else:
       notifyToast(`Floating ${getWindowShortName(h).slice(0, 18)} (${ff.id})`, 1.1);
     }
   }
+  function restoreWindowToOriginalSize() {
+    const win = getActiveContextWindow();
+    if (!win) return;
+    const h = registerWindow(win);
+    if (!h) return;
+    const meta = STATE.windows[h];
+    if (!meta) return;
+    const scr = win.screen() || currentScreen();
+    if (!scr) return;
+    const preferredScreenId = meta.lastPlacement?.screenId || scr.identifier();
+    const targetRect = clampRestoreRectToConnectedScreens(
+      meta.initialRect || meta.floatRect,
+      preferredScreenId,
+      scr
+    );
+    STATE.shaded.delete(h);
+    meta.floatMaxH = null;
+    meta.floatMaxV = null;
+    meta.pseudoFloatRect = null;
+    const shortName = getWindowShortName(h).slice(0, 18);
+    const sizeLabel = `${targetRect.width}x${targetRect.height}`;
+    dlog(
+      "float",
+      () => `float-restore #${h} (${STATE.floating.has(h) ? "refloat" : "float"}) -> ${sizeLabel} ${fmtWin(win)}`
+    );
+    if (STATE.floating.has(h)) {
+      if (STATE.fakeNotionWM) {
+        const ffLoc = findWindowLocation(h);
+        if (ffLoc && ffLoc.type === "floating_frame") {
+          ffLoc.frame.floatRect = { ...targetRect };
+          ffLoc.frame.floatMaxH = null;
+          ffLoc.frame.floatMaxV = null;
+          meta.floatRect = { ...targetRect };
+          meta.pseudoFloatRect = { ...targetRect };
+          meta.lastAppliedRect = null;
+          recordWindowFocus(h);
+          applyLayout(scr, { forceResize: true, raiseActive: true, focusActive: true });
+          notifyToast(`Restored ${shortName} (${sizeLabel})`, 1.2);
+          return;
+        }
+      }
+      meta.floatRect = { ...targetRect };
+      meta.lastAppliedRect = { ...targetRect };
+      recordWindowFocus(h);
+      try {
+        win.setFrame(targetRect);
+        win.raise();
+      } catch (e) {
+      }
+      applyLayout(scr, { forceResize: false, raiseActive: true, focusActive: true });
+      notifyToast(`Restored ${shortName} (${sizeLabel})`, 1.2);
+      return;
+    }
+    const ctx = getActiveTreeContext(scr);
+    const preLoc = findWindowLocation(h);
+    const isFloatingCtx = ctx.isScratchpad ? Boolean(ctx.screenState.scratchpad.floating) : Boolean(ctx.workspace && ctx.workspace.floating);
+    if (!STATE.fakeNotionWM && isFloatingCtx) {
+      meta.floatRect = { ...targetRect };
+      meta.lastAppliedRect = null;
+      recordWindowFocus(h);
+      try {
+        win.setFrame(targetRect);
+        win.raise();
+      } catch (e) {
+      }
+      applyLayout(scr, { forceResize: true, raiseActive: true, focusActive: true });
+      notifyToast(`Restored ${shortName} (${sizeLabel})`, 1.2);
+      return;
+    }
+    if (!STATE.fakeNotionWM) {
+      const returnPlacement2 = preLoc && preLoc.type === "workspace" ? {
+        screenId: preLoc.screenState.screenId,
+        isScratchpad: false,
+        wsIndex: preLoc.workspace.index,
+        frameId: preLoc.frame.id
+      } : preLoc && preLoc.type === "scratchpad" ? {
+        screenId: preLoc.screenState.screenId,
+        isScratchpad: true,
+        wsIndex: preLoc.screenState.activeWsIndex,
+        frameId: preLoc.frame.id
+      } : null;
+      detachWindowEverywhere(h);
+      STATE.floating.add(h);
+      const ss = getScreenState(scr);
+      const vm = ss ? getFocusedVirtualMonitor(ss) : null;
+      const isSp = Boolean(ss && ss.scratchpad.visible && ss.scratchpad.focused);
+      const wsIndex = vm ? vm.wsIndex : ss ? ss.activeWsIndex : 0;
+      if (ss) {
+        meta.lastPlacement = {
+          screenId: ss.screenId,
+          isScratchpad: isSp,
+          wsIndex,
+          frameId: ""
+        };
+      }
+      meta.floatRect = { ...targetRect };
+      meta.returnPlacement = returnPlacement2;
+      meta.lastAppliedRect = { ...targetRect };
+      recordWindowFocus(h);
+      try {
+        win.setFrame(targetRect);
+        win.raise();
+      } catch (e) {
+      }
+      applyLayout(scr, { forceResize: false, raiseActive: true, focusActive: true });
+      notifyToast(`Restored ${shortName} -> float (${sizeLabel})`, 1.2);
+      return;
+    }
+    if (ctx.isScratchpad || preLoc && preLoc.type === "scratchpad") {
+      notifyToast("Scratchpad clients stay tiled in fakeNotionWM", 1.2);
+      return;
+    }
+    const returnPlacement = preLoc && preLoc.type === "workspace" ? {
+      screenId: preLoc.screenState.screenId,
+      isScratchpad: false,
+      wsIndex: preLoc.workspace.index,
+      frameId: preLoc.frame.id
+    } : null;
+    const floatFrames = ensureContextFloatingFrames(ctx);
+    const ff = createFloatingFrameNode({ ...targetRect });
+    floatFrames.push(ff);
+    attachWindowToFrame(win, ff);
+    ctx.activeFloatingFrameId = ff.id;
+    recordWindowFocus(h);
+    meta.floatRect = { ...targetRect };
+    meta.pseudoFloatRect = { ...targetRect };
+    meta.returnPlacement = returnPlacement;
+    meta.lastAppliedRect = null;
+    applyLayout(scr, { forceResize: true, raiseActive: true, focusActive: true });
+    notifyToast(`Restored ${shortName} -> ${ff.id} (${sizeLabel})`, 1.2);
+  }
+  function resolveWindowReturnFrame(ctx, h) {
+    const ret = STATE.windows[h]?.returnPlacement;
+    if (ret && ret.frameId && (!ret.screenId || ret.screenId === ctx.screenState.screenId) && (ctx.isScratchpad ? ret.isScratchpad : !ret.isScratchpad && Boolean(ctx.workspace && ret.wsIndex === ctx.workspace.index))) {
+      const found = findFrameById(ctx.root, ret.frameId);
+      if (found) return found;
+    }
+    return findFrameById(ctx.root, ctx.activeFrameId) || getLeafFrames(ctx.root)[0] || null;
+  }
+  function tileRestoreFocusedWindow() {
+    const win = getActiveContextWindow();
+    if (!win) return;
+    const h = registerWindow(win);
+    if (!h) return;
+    const meta = STATE.windows[h];
+    if (!meta) return;
+    const scr = win.screen() || currentScreen();
+    if (!scr) return;
+    if (!STATE.floating.has(h)) {
+      notifyToast("Focused window is already tiled (use geom-tile-restore to snap geometry)", 1.2);
+      return;
+    }
+    const ctx = getActiveTreeContext(scr);
+    const dest = resolveWindowReturnFrame(ctx, h);
+    if (!dest) return;
+    STATE.shaded.delete(h);
+    STATE.pseudotiled.delete(h);
+    meta.floatMaxH = null;
+    meta.floatMaxV = null;
+    meta.pseudoFloatRect = null;
+    meta.lastAppliedRect = null;
+    attachWindowToFrame(win, dest);
+    ctx.activeFrameId = dest.id;
+    ctx.activeFloatingFrameId = null;
+    meta.returnPlacement = null;
+    recordWindowFocus(h);
+    const shortName = getWindowShortName(h).slice(0, 18);
+    dlog("float", () => `tile_restore #${h} -> ${dest.id} ${fmtWin(win)}`);
+    applyLayout(scr, { forceResize: true, raiseActive: true, focusActive: true });
+    notifyToast(`Tiled ${shortName} -> ${dest.id}`, 1.2);
+  }
+  function geomTileRestoreFocusedWindow() {
+    const win = getActiveContextWindow();
+    if (!win) return;
+    const h = registerWindow(win);
+    if (!h) return;
+    const meta = STATE.windows[h];
+    if (!meta) return;
+    const scr = win.screen() || currentScreen();
+    if (!scr) return;
+    if (STATE.floating.has(h)) {
+      notifyToast("Focused window is floating (use tile-restore to tile it)", 1.2);
+      return;
+    }
+    STATE.shaded.delete(h);
+    STATE.pseudotiled.delete(h);
+    meta.floatMaxH = null;
+    meta.floatMaxV = null;
+    meta.pseudoFloatRect = null;
+    meta.lastAppliedRect = null;
+    const shortName = getWindowShortName(h).slice(0, 18);
+    dlog("float", () => `geom_tile_restore #${h} ${fmtWin(win)}`);
+    applyLayout(scr, { forceResize: true, raiseActive: true, focusActive: true });
+    notifyToast(`Restored tiled geometry: ${shortName}`, 1.1);
+  }
   function jumpToUrgentWindow(targetHash, reason, remaining, isAutoJump) {
     STATE.urgent.delete(targetHash);
     const meta = STATE.windows[targetHash];
@@ -17418,36 +17837,36 @@ else:
   var NEVER_RECORDED_CALLBACKS = /* @__PURE__ */ new WeakSet();
   var NAV_ACTION_NAMES = /* @__PURE__ */ new Set([
     "focus",
-    "focus_edge",
-    "floating_focused",
-    "cycle_all",
-    "cycle_tab",
-    "cycle_frame",
+    "focus-edge",
+    "floating-focused",
+    "cycle-all",
+    "cycle-tab",
+    "cycle-frame",
     "cycle",
-    "jump_urgent",
-    "notion_tab",
-    "notion_sub",
-    "focus_tab",
-    "scroll_tabs",
-    "last_win",
-    "use_ws",
-    "cycle_ws",
-    "prev_ws",
-    "cycle_monitor",
-    "focus_screen",
-    "toggle_vm"
+    "jump-urgent",
+    "notion-tab",
+    "notion-sub",
+    "focus-tab",
+    "scroll-tabs",
+    "last-win",
+    "use-ws",
+    "cycle-ws",
+    "prev-ws",
+    "cycle-monitor",
+    "focus-screen",
+    "toggle-vm"
   ]);
   var NON_REPEATABLE_ACTION_NAMES = /* @__PURE__ */ new Set([
     ...NAV_ACTION_NAMES,
     "goto",
     "help",
-    "command_panel",
-    "rules_panel",
-    "repeat_last",
-    "repeat_nav",
-    "vm_menu",
-    "ws_menu",
-    "window_keybind",
+    "command-panel",
+    "rules-panel",
+    "repeat-last",
+    "repeat-nav",
+    "vm-menu",
+    "ws-menu",
+    "window-keybind",
     "pause",
     "passthrough"
   ]);
@@ -17642,7 +18061,7 @@ else:
         const scr = currentScreen();
         if (scr) focusScreen(scr.next());
       },
-      "cycle_monitor next"
+      "cycle-monitor next"
     );
     bindNavKey(
       "escape",
@@ -17652,13 +18071,13 @@ else:
         const scr = currentScreen();
         if (scr) focusScreen(scr.previous());
       },
-      "cycle_monitor prev"
+      "cycle-monitor prev"
     );
     for (let i = 1; i <= 9; i++) {
       const wsIdx = i - 1;
-      bindNavKey(String(i), MOD, () => switchToWorkspace(wsIdx), `use_ws ${i}`);
+      bindNavKey(String(i), MOD, () => switchToWorkspace(wsIdx), `use-ws ${i}`);
     }
-    bindNavKey("0", MOD, () => switchToWorkspace(9), "use_ws 10");
+    bindNavKey("0", MOD, () => switchToWorkspace(9), "use-ws 10");
     bindNavKey(
       "f1",
       MOD,
@@ -17666,7 +18085,7 @@ else:
         const s = Screen.all()[0];
         if (s) focusScreen(s);
       },
-      "focus_screen 1"
+      "focus-screen 1"
     );
     bindNavKey(
       "f2",
@@ -17675,7 +18094,7 @@ else:
         const s = Screen.all()[1];
         if (s) focusScreen(s);
       },
-      "focus_screen 2"
+      "focus-screen 2"
     );
     bindNavKey(
       "f3",
@@ -17684,13 +18103,13 @@ else:
         const s = Screen.all()[2];
         if (s) focusScreen(s);
       },
-      "focus_screen 3"
+      "focus-screen 3"
     );
-    bindNavKey("`", MOD, () => cycleWorkspace(1), "cycle_ws next");
-    bindNavKey("`", ALTMOD, () => cycleWorkspace(-1), "cycle_ws prev");
-    bindKey("f5", MOD, () => restoreSavedLayout(false), "restore_layout");
-    bindKey("f5", ALTMOD, () => saveCurrentLayout(), "save_all");
-    bindKey("f6", MOD, () => restoreWindowAssignments(false), "restore_windows");
+    bindNavKey("`", MOD, () => cycleWorkspace(1), "cycle-ws next");
+    bindNavKey("`", ALTMOD, () => cycleWorkspace(-1), "cycle-ws prev");
+    bindKey("f5", MOD, () => restoreSavedLayout(false), "restore-layout");
+    bindKey("f5", ALTMOD, () => saveCurrentLayout(), "save-all");
+    bindKey("f6", MOD, () => restoreWindowAssignments(false), "restore-windows");
     bindKey(
       "f6",
       ALTMOD,
@@ -17701,25 +18120,25 @@ else:
           1.6
         );
       },
-      "save_prefs"
+      "save-prefs"
     );
-    bindKey("f7", MOD, () => restoreAndLaunchWindowAssignments(false), "launch_windows");
-    bindMetaMenuKey("f8", MOD, () => queryVirtualMonitor(), "vm_menu");
+    bindKey("f7", MOD, () => restoreAndLaunchWindowAssignments(false), "launch-windows");
+    bindMetaMenuKey("f8", MOD, () => queryVirtualMonitor(), "vm-menu");
     bindKey("f8", ALTMOD, () => virtualizeOrDockCurrentWorkspace(), "virtualize");
-    bindKey("f8", CTRLMOD, () => enterMonitorLayoutMode(), "monitor_layout");
-    bindMetaMenuKey("f9", MOD, () => queryWorkspace(), "ws_menu");
-    bindKey("f9", ALTMOD, () => resetCurrentWorkspaceOrScratchpad(), "reset_ws");
+    bindKey("f8", CTRLMOD, () => enterMonitorLayoutMode(), "monitor-layout");
+    bindMetaMenuKey("f9", MOD, () => queryWorkspace(), "ws-menu");
+    bindKey("f9", ALTMOD, () => resetCurrentWorkspaceOrScratchpad(), "reset-ws");
     bindKey("return", MOD, () => launchTerminal(), "terminal");
     bindMetaMenuKey("g", MOD, () => queryGoToWindow(), "goto");
     bindKey("g", ALTMOD, () => queryPullWindowToActiveFrame(), "pull");
-    bindKey("g", CTRLMOD, () => querySendWindowToWorkspace(), "send_ws");
-    bindMetaMenuKey("k", CTRLALTMOD, () => queryBindWindowKeybind(), "window_keybind");
+    bindKey("g", CTRLMOD, () => querySendWindowToWorkspace(), "send-ws");
+    bindMetaMenuKey("k", CTRLALTMOD, () => queryBindWindowKeybind(), "window-keybind");
     bindKey("m", MOD, () => queryShellCommand(), "shell");
     bindKey("/", MOD, openHelpHandler, "help");
-    bindKey("/", ALTMOD, openCommandPanelHandler, "command_panel");
-    bindKey("/", CTRLMOD, openRulesPanelHandler, "rules_panel");
-    bindKey(".", ALTMOD, repeatLastExecutedAction, "repeat_last");
-    bindKey(".", CTRLMOD, repeatLastNavAction, "repeat_nav");
+    bindKey("/", ALTMOD, openCommandPanelHandler, "command-panel");
+    bindKey("/", CTRLMOD, openRulesPanelHandler, "rules-panel");
+    bindKey(".", ALTMOD, repeatLastExecutedAction, "repeat-last");
+    bindKey(".", CTRLMOD, repeatLastNavAction, "repeat-nav");
     bindKey(
       "u",
       ALTMOD,
@@ -17736,11 +18155,11 @@ else:
       () => {
         toggleTabBarsOrHlwmTitles();
       },
-      "tab_bars"
+      "tab-bars"
     );
     bindKey("t", MOD, () => toggleTagFocusedWindow(), "tag");
-    bindKey("t", ALTMOD, () => clearAllTags(), "clear_tags");
-    bindKey("n", MOD, () => attachTaggedWindowsToActiveFrame(), "attach_tags");
+    bindKey("t", ALTMOD, () => clearAllTags(), "clear-tags");
+    bindKey("n", MOD, () => attachTaggedWindowsToActiveFrame(), "attach-tags");
   }
   function registerNotionWMKeybindings() {
     for (let i = 1; i <= 9; i++) {
@@ -17752,11 +18171,11 @@ else:
           const screens = Screen.all();
           if (screens[idx]) focusScreen(screens[idx]);
         },
-        `focus_screen ${i}`
+        `focus-screen ${i}`
       );
     }
-    bindNavKey("tab", MOD, () => notionCycleHorizontalOrTopLevel(1), "notion_tab next");
-    bindNavKey("tab", ALTMOD, () => notionCycleHorizontalOrTopLevel(-1), "notion_tab prev");
+    bindNavKey("tab", MOD, () => notionCycleHorizontalOrTopLevel(1), "notion-tab next");
+    bindNavKey("tab", ALTMOD, () => notionCycleHorizontalOrTopLevel(-1), "notion-tab prev");
     bindKey(
       "r",
       ALTMOD,
@@ -17767,7 +18186,7 @@ else:
       "raise"
     );
     bindKey("space", MOD, () => toggleScratchpad(), "scratchpad");
-    bindKey("space", ALTMOD, () => moveFocusedWindowToOrFromScratchpad(), "scratchpad_move");
+    bindKey("space", ALTMOD, () => moveFocusedWindowToOrFromScratchpad(), "scratchpad-move");
     bindKey(
       "l",
       ALTMOD,
@@ -17787,28 +18206,28 @@ else:
     bindKey("q", MOD, () => toggleNativeFullScreen(), "fullscreen");
     bindKey("z", MOD, () => toggleShadeFocusedWindow(), "shade");
     bindKey("s", ALTMOD, () => toggleShadeFocusedWindow(), "shade");
-    bindKey("r", MOD, () => enterResizeMode(), "resize_mode");
-    bindKey("h", MOD, () => toggleMaximizeFrameDirection("v"), "max_frame h");
-    bindKey("v", MOD, () => toggleMaximizeFrameDirection("h"), "max_frame v");
-    bindNavKey("a", MOD, () => switchTabInActiveFrame(0, false), "focus_tab 1");
-    bindNavKey("s", MOD, () => switchTabInActiveFrame(1, false), "focus_tab 2");
-    bindNavKey("d", MOD, () => switchTabInActiveFrame(2, false), "focus_tab 3");
-    bindNavKey("f", MOD, () => switchTabInActiveFrame(3, false), "focus_tab 4");
-    bindNavKey(".", MOD, () => switchTabInActiveFrame(1, true), "cycle_tab next");
-    bindNavKey(",", MOD, () => switchTabInActiveFrame(-1, true), "cycle_tab prev");
-    bindNavKey("]", ALTMOD, () => scrollActiveFrameTabs(1), "scroll_tabs next");
-    bindNavKey("[", ALTMOD, () => scrollActiveFrameTabs(-1), "scroll_tabs prev");
-    bindKey("]", MOD, () => moveTabInActiveFrame(1), "move_tab next");
-    bindKey("[", MOD, () => moveTabInActiveFrame(-1), "move_tab prev");
-    bindNavKey("w", MOD, () => notionCycleVerticalSubLevel(1), "notion_sub next");
-    bindNavKey("w", ALTMOD, () => notionCycleVerticalSubLevel(-1), "notion_sub prev");
+    bindKey("r", MOD, () => enterResizeMode(), "resize-mode");
+    bindKey("h", MOD, () => toggleMaximizeFrameDirection("v"), "max-frame h");
+    bindKey("v", MOD, () => toggleMaximizeFrameDirection("h"), "max-frame v");
+    bindNavKey("a", MOD, () => switchTabInActiveFrame(0, false), "focus-tab 1");
+    bindNavKey("s", MOD, () => switchTabInActiveFrame(1, false), "focus-tab 2");
+    bindNavKey("d", MOD, () => switchTabInActiveFrame(2, false), "focus-tab 3");
+    bindNavKey("f", MOD, () => switchTabInActiveFrame(3, false), "focus-tab 4");
+    bindNavKey(".", MOD, () => switchTabInActiveFrame(1, true), "cycle-tab next");
+    bindNavKey(",", MOD, () => switchTabInActiveFrame(-1, true), "cycle-tab prev");
+    bindNavKey("]", ALTMOD, () => scrollActiveFrameTabs(1), "scroll-tabs next");
+    bindNavKey("[", ALTMOD, () => scrollActiveFrameTabs(-1), "scroll-tabs prev");
+    bindKey("]", MOD, () => moveTabInActiveFrame(1), "move-tab next");
+    bindKey("[", MOD, () => moveTabInActiveFrame(-1), "move-tab prev");
+    bindNavKey("w", MOD, () => notionCycleVerticalSubLevel(1), "notion-sub next");
+    bindNavKey("w", ALTMOD, () => notionCycleVerticalSubLevel(-1), "notion-sub prev");
     bindKey("i", MOD, () => splitActiveFrame("v"), "split v");
     bindKey("i", ALTMOD, () => splitActiveFrame("h"), "split h");
     bindKey("x", MOD, () => destroyActiveFrame(), "remove");
-    bindKey("x", ALTMOD, () => createRootFrame(), "create_frame");
-    bindKey("b", ALTMOD, () => createRootFrame(), "create_frame");
+    bindKey("x", ALTMOD, () => createRootFrame(), "create-frame");
+    bindKey("b", ALTMOD, () => createRootFrame(), "create-frame");
     bindKey("n", ALTMOD, () => queryPullWindowToActiveFrame(), "pull");
-    bindNavKey("o", MOD, () => jumpToNextUrgent(), "jump_urgent");
+    bindNavKey("o", MOD, () => jumpToNextUrgent(), "jump-urgent");
     bindKey("j", MOD, () => queryShellCommand(), "shell");
     bindKey(
       "l",
@@ -17816,16 +18235,16 @@ else:
       () => {
         lockScreen();
       },
-      "lock_screen"
+      "lock-screen"
     );
     bindKey("d", ALTMOD, () => toggleFloatFocusedWindow(), "float");
   }
   function registerHerbstluftWMKeybindings() {
     for (let i = 1; i <= 9; i++) {
       const wsIdx = i - 1;
-      bindKey(String(i), ALTMOD, () => hlwmMoveFocusedWindowToWorkspace(wsIdx), `move_ws ${i}`);
+      bindKey(String(i), ALTMOD, () => hlwmMoveFocusedWindowToWorkspace(wsIdx), `move-ws ${i}`);
     }
-    bindKey("0", ALTMOD, () => hlwmMoveFocusedWindowToWorkspace(9), "move_ws 10");
+    bindKey("0", ALTMOD, () => hlwmMoveFocusedWindowToWorkspace(9), "move-ws 10");
     bindNavKey("h", MOD, () => hlwmFocusDirection("left"), "focus left");
     bindNavKey("j", MOD, () => hlwmFocusDirection("down"), "focus down");
     bindNavKey("k", MOD, () => hlwmFocusDirection("up"), "focus up");
@@ -17855,25 +18274,25 @@ else:
     bindKey("o", ALTMOD, () => hlwmSplitExplode(), "explode");
     bindKey("space", CTRLMOD, () => hlwmSplitExplode(), "explode");
     bindKey("r", MOD, () => destroyActiveFrame(), "remove");
-    bindKey("r", ALTMOD, () => enterResizeMode(), "resize_mode");
-    bindKey("space", MOD, () => hlwmCycleLayout(), "cycle_layout");
+    bindKey("r", ALTMOD, () => enterResizeMode(), "resize-mode");
+    bindKey("space", MOD, () => hlwmCycleLayout(), "cycle-layout");
     bindKey("s", MOD, () => toggleScratchpad(), "scratchpad");
-    bindKey("space", ALTMOD, () => moveFocusedWindowToOrFromScratchpad(), "scratchpad_move");
-    bindKey("s", ALTMOD, () => hlwmToggleWorkspaceFloating(), "workspace_float");
+    bindKey("space", ALTMOD, () => moveFocusedWindowToOrFromScratchpad(), "scratchpad-move");
+    bindKey("s", ALTMOD, () => hlwmToggleWorkspaceFloating(), "workspace-float");
     bindKey("f", MOD, () => hlwmToggleWorkspaceZoom(), "zoom");
     bindKey("f", ALTMOD, () => toggleNativeFullScreen(), "fullscreen");
     bindKey("f", CTRLMOD, () => toggleFloatFocusedWindow(), "float");
     bindKey("p", MOD, () => hlwmTogglePseudotile(), "pseudotile");
-    bindKey("p", ALTMOD, () => hlwmCycleFramePseudotile(), "cycle_frame_pseudotile");
+    bindKey("p", ALTMOD, () => hlwmCycleFramePseudotile(), "cycle-frame-pseudotile");
     bindKey("m", ALTMOD, () => hlwmMinimizeFocusedWindow(), "minimize");
     bindKey("m", CTRLMOD, () => hlwmUnminimizeLastWindow(), "unminimize");
-    bindNavKey("tab", MOD, () => hlwmCycleAllWindows(1), "cycle_all next");
-    bindNavKey("tab", ALTMOD, () => hlwmCycleAllWindows(-1), "cycle_all prev");
+    bindNavKey("tab", MOD, () => hlwmCycleAllWindows(1), "cycle-all next");
+    bindNavKey("tab", ALTMOD, () => hlwmCycleAllWindows(-1), "cycle-all prev");
     bindNavKey("c", MOD, () => hlwmCycle(1), "cycle next");
     bindKey("c", ALTMOD, () => closeActiveWindow(), "close");
-    bindNavKey(".", MOD, () => cycleWorkspace(1), "cycle_ws next");
-    bindNavKey(",", MOD, () => cycleWorkspace(-1), "cycle_ws prev");
-    bindNavKey("i", MOD, () => jumpToNextUrgent(), "jump_urgent");
+    bindNavKey(".", MOD, () => cycleWorkspace(1), "cycle-ws next");
+    bindNavKey(",", MOD, () => cycleWorkspace(-1), "cycle-ws prev");
+    bindNavKey("i", MOD, () => jumpToNextUrgent(), "jump-urgent");
     bindNavKey(
       "delete",
       MOD,
@@ -17882,7 +18301,7 @@ else:
         const scr = currentScreen();
         if (scr) focusScreen(scr.next());
       },
-      "cycle_monitor next"
+      "cycle-monitor next"
     );
     bindKey("z", MOD, () => toggleShadeFocusedWindow(), "shade");
   }
@@ -17907,7 +18326,7 @@ else:
     bindKey("space", CTRLMOD, () => hlwmSplitExplode(), "explode");
     bindKey("f", CTRLMOD, () => toggleFloatFocusedWindow(), "float");
     bindKey("p", MOD, () => hlwmTogglePseudotile(), "pseudotile");
-    bindKey("p", ALTMOD, () => hlwmCycleFramePseudotile(), "cycle_frame_pseudotile");
+    bindKey("p", ALTMOD, () => hlwmCycleFramePseudotile(), "cycle-frame-pseudotile");
     bindKey("m", ALTMOD, () => hlwmMinimizeFocusedWindow(), "minimize");
     bindKey("m", CTRLMOD, () => hlwmUnminimizeLastWindow(), "unminimize");
   }
@@ -18062,7 +18481,7 @@ else:
       }
     },
     {
-      name: "reset_size",
+      name: "reset-size",
       defaultKeys: "Resize Mode: =",
       desc: "Reset focused floating/pseudotile size, nearest split to 50/50, or Scratchpad/VM box",
       resolve: () => () => {
@@ -18072,7 +18491,7 @@ else:
       }
     },
     {
-      name: "float_move",
+      name: "float-move",
       options: "<left|down|up|right>",
       defaultKeys: "Resize Mode: Ctrl+HJKL/Arrows",
       desc: "Free-move (nudge) focused floating window by ~5% without snapping",
@@ -18113,19 +18532,19 @@ else:
       resolve: () => () => destroyActiveFrame()
     },
     {
-      name: "close_or_remove",
+      name: "close-or-remove",
       defaultKeys: "none",
       desc: "Close focused window, or remove active frame if empty",
       resolve: () => () => hlwmCloseOrRemove()
     },
     {
-      name: "close_and_remove",
+      name: "close-and-remove",
       defaultKeys: "none",
       desc: "Close focused window and remove its frame if it was the last window",
       resolve: () => () => hlwmCloseAndRemove()
     },
     {
-      name: "close_or_kill",
+      name: "close-or-kill",
       defaultKeys: "none",
       desc: "Polite close on presses 1-2; force-kill app on 3rd press within 3s",
       resolve: () => () => hlwmCloseOrKill()
@@ -18143,7 +18562,7 @@ else:
       resolve: () => () => hlwmTransposeTree()
     },
     {
-      name: "flip_ratio",
+      name: "flip-ratio",
       options: "<stay|jump>",
       defaultKeys: "none",
       desc: 'Invert active split ratio (67/33 <-> 33/67); pass "jump" to also focus sibling pane',
@@ -18155,7 +18574,7 @@ else:
       }
     },
     {
-      name: "swap_sides",
+      name: "swap-sides",
       options: "<stay|jump>",
       defaultKeys: "none",
       desc: 'Swap sides of active split keeping ratio; pass "jump" to also focus sibling pane',
@@ -18180,7 +18599,7 @@ else:
       }
     },
     {
-      name: "set_layout",
+      name: "set-layout",
       options: "<vertical|horizontal|max|grid>",
       defaultKeys: "none",
       desc: "Set active frame layout algorithm directly without cycling",
@@ -18194,7 +18613,7 @@ else:
       }
     },
     {
-      name: "split_focus",
+      name: "split-focus",
       options: "<left|right|top|bottom>",
       defaultKeys: "none",
       desc: "4-way split active frame and immediately focus & arm the new empty frame",
@@ -18208,7 +18627,7 @@ else:
       }
     },
     {
-      name: "focus_edge",
+      name: "focus-edge",
       options: "<left|down|up|right>",
       defaultKeys: "none",
       desc: "Jump focus directly to the outermost frame on that edge of the workspace",
@@ -18218,7 +18637,7 @@ else:
       }
     },
     {
-      name: "shift_edge",
+      name: "shift-edge",
       options: "<left|down|up|right>",
       defaultKeys: "none",
       desc: "Shift focused window directly to the outermost frame on that edge",
@@ -18228,7 +18647,7 @@ else:
       }
     },
     {
-      name: "root_ratio",
+      name: "root-ratio",
       options: "<cycle|50|67|33|10..90>",
       defaultKeys: "none",
       desc: "Cycle workspace root split ratio (50/67/33) or set exact percentage",
@@ -18240,7 +18659,7 @@ else:
       }
     },
     {
-      name: "layout_preset",
+      name: "layout-preset",
       options: "<full|half|third|middle|3col>",
       defaultKeys: "none",
       desc: "Apply named split template (full, 50/50, 25/75, 20/60/20, 33/34/33)",
@@ -18253,7 +18672,7 @@ else:
       }
     },
     {
-      name: "fast_strip",
+      name: "fast-strip",
       options: "<top|bottom>",
       defaultKeys: "none",
       desc: "Wrap workspace tree under a new root split with a 22% full-width top/bottom strip",
@@ -18294,21 +18713,21 @@ else:
       }
     },
     {
-      name: "create_frame",
+      name: "create-frame",
       defaultKeys: "none",
       fakeNotionKeys: "ALTMETA+X, ALTMETA+B",
       desc: "Stop workspace floating and enable tiling with a single root frame",
       resolve: () => () => createRootFrame()
     },
     {
-      name: "cycle_layout",
+      name: "cycle-layout",
       defaultKeys: "META+Space",
       fakeNotionKeys: "none",
       desc: "Cycle frame layout algorithm (vertical -> horizontal -> max -> grid)",
       resolve: () => () => hlwmCycleLayout()
     },
     {
-      name: "resize_mode",
+      name: "resize-mode",
       defaultKeys: "ALTMETA+R",
       fakeNotionKeys: "META+R",
       desc: "Enter interactive Resize Mode (HJKL/Arrows, = 50/50, c center, Esc exit)",
@@ -18336,14 +18755,44 @@ else:
       resolve: () => () => toggleFloatFocusedWindow()
     },
     {
-      name: "workspace_float",
+      name: "float-restore",
+      defaultKeys: "none",
+      desc: "Float or refloat focused window back to its pre-WM original size & position",
+      resolve: () => () => restoreWindowToOriginalSize()
+    },
+    {
+      name: "tile-restore",
+      defaultKeys: "none",
+      desc: "Return focused floating window back to its saved tiled frame",
+      resolve: () => () => tileRestoreFocusedWindow()
+    },
+    {
+      name: "geom-tile-restore",
+      defaultKeys: "none",
+      desc: "Clear shade/pseudotile on focused tiled window and re-apply exact tiled geometry",
+      resolve: () => () => geomTileRestoreFocusedWindow()
+    },
+    {
+      name: "workspace-float",
       defaultKeys: "ALTMETA+S",
       fakeNotionKeys: "none",
       desc: "Toggle workspace/tag floating mode (independent floating layout)",
       resolve: () => () => hlwmToggleWorkspaceFloating()
     },
     {
-      name: "floating_focused",
+      name: "workspace-float-restore",
+      defaultKeys: "none",
+      desc: "Switch workspace to floating mode and restore all its windows to pre-WM original sizes",
+      resolve: () => () => hlwmWorkspaceFloatRestore()
+    },
+    {
+      name: "workspace-tile-restore",
+      defaultKeys: "none",
+      desc: "Switch workspace back to tiling mode and re-tile all its floating windows/frames",
+      resolve: () => () => hlwmWorkspaceTileRestore()
+    },
+    {
+      name: "floating-focused",
       defaultKeys: "none",
       desc: "Toggle focus between floating layer and tiled layer in current workspace",
       resolve: () => () => hlwmToggleFloatingFocused()
@@ -18373,7 +18822,7 @@ else:
       resolve: () => () => toggleFloatMon()
     },
     {
-      name: "vm_preset",
+      name: "vm-preset",
       options: "<cycle|1|2|3>",
       defaultKeys: "none",
       desc: "Cycle ultrawide VM layouts (1: 100%, 2: 25|75, 3: 24|52|24)",
@@ -18387,7 +18836,7 @@ else:
       }
     },
     {
-      name: "shift_to_monitor",
+      name: "shift-to-monitor",
       options: "<next|prev|0..N>",
       defaultKeys: "none",
       desc: "Move focused window directly to another Virtual Monitor or display",
@@ -18401,7 +18850,7 @@ else:
       }
     },
     {
-      name: "move_ws_follow",
+      name: "move-ws-follow",
       options: "<next|prev|1..20>",
       defaultKeys: "none",
       desc: "Move focused window to adjacent WS (skipping VM-visible) or WS N and follow it",
@@ -18414,7 +18863,7 @@ else:
       }
     },
     {
-      name: "merge_tag",
+      name: "merge-tag",
       options: "<src> [dst]",
       defaultKeys: "none",
       desc: "Move all windows from workspace <src> (1..20) into [dst] (default: active WS)",
@@ -18438,7 +18887,7 @@ else:
       resolve: () => () => hlwmTogglePseudotile()
     },
     {
-      name: "cycle_frame_pseudotile",
+      name: "cycle-frame-pseudotile",
       defaultKeys: "ALTMETA+P",
       desc: "Cycle frame pseudotile (on -> off -> toggle/invert original)",
       resolve: () => () => hlwmCycleFramePseudotile()
@@ -18463,7 +18912,7 @@ else:
       resolve: () => () => hlwmUnminimizeLastWindow()
     },
     {
-      name: "unminimize_fifo",
+      name: "unminimize-fifo",
       defaultKeys: "none",
       desc: "Restore longest-minimized (oldest) window in current workspace (FIFO)",
       resolve: () => () => hlwmUnminimizeFifo()
@@ -18486,7 +18935,7 @@ else:
       }
     },
     {
-      name: "cycle_all",
+      name: "cycle-all",
       options: "<next|prev>",
       defaultKeys: "META+Tab (next), ALTMETA+Tab (prev)",
       fakeNotionKeys: "none",
@@ -18497,7 +18946,7 @@ else:
       }
     },
     {
-      name: "cycle_tab",
+      name: "cycle-tab",
       options: "<next|prev>",
       defaultKeys: "none",
       fakeNotionKeys: "META+. (next), META+, (prev)",
@@ -18508,7 +18957,7 @@ else:
       }
     },
     {
-      name: "cycle_frame",
+      name: "cycle-frame",
       options: "<next|prev>",
       defaultKeys: "none",
       desc: "Cycle focus across split frames in traversal order (wraps, frames only)",
@@ -18528,7 +18977,7 @@ else:
       }
     },
     {
-      name: "notion_tab",
+      name: "notion-tab",
       options: "<next|prev>",
       defaultKeys: "none",
       fakeNotionKeys: "META+Tab (right/top-level), ALTMETA+Tab (left/top-level)",
@@ -18539,7 +18988,7 @@ else:
       }
     },
     {
-      name: "notion_sub",
+      name: "notion-sub",
       options: "<next|prev>",
       defaultKeys: "none",
       fakeNotionKeys: "META+W (down), ALTMETA+W (up)",
@@ -18550,7 +18999,7 @@ else:
       }
     },
     {
-      name: "jump_urgent",
+      name: "jump-urgent",
       defaultKeys: "META+I",
       fakeNotionKeys: "META+O",
       desc: "Jump to next urgent/demanding window (background activate, spawn, or title change)",
@@ -18563,13 +19012,13 @@ else:
       resolve: () => () => toggleTagFocusedWindow()
     },
     {
-      name: "clear_tags",
+      name: "clear-tags",
       defaultKeys: "ALTMETA+T",
       desc: "Clear all tagged windows",
       resolve: () => () => clearAllTags()
     },
     {
-      name: "attach_tags",
+      name: "attach-tags",
       defaultKeys: "META+N",
       desc: "Attach all tagged windows into active frame",
       resolve: () => () => attachTaggedWindowsToActiveFrame()
@@ -18582,13 +19031,13 @@ else:
       resolve: () => () => toggleScratchpad()
     },
     {
-      name: "scratchpad_move",
+      name: "scratchpad-move",
       defaultKeys: "ALTMETA+Space",
       desc: "Move focused window into or out of Scratchpad",
       resolve: () => () => moveFocusedWindowToOrFromScratchpad()
     },
     {
-      name: "use_ws",
+      name: "use-ws",
       options: "<1..20>",
       defaultKeys: "META+1..9, 0",
       desc: "Switch to workspace N (repeat alternates if previous WS is 11+)",
@@ -18598,7 +19047,7 @@ else:
       }
     },
     {
-      name: "move_ws",
+      name: "move-ws",
       options: "<1..20>",
       defaultKeys: "ALTMETA+1..9, 0",
       fakeNotionKeys: "none",
@@ -18609,7 +19058,7 @@ else:
       }
     },
     {
-      name: "cycle_ws",
+      name: "cycle-ws",
       options: "<next|prev>",
       defaultKeys: "META+`/. (next), ALTMETA+`/META+, (prev)",
       fakeNotionKeys: "META+` (next), ALTMETA+` (prev)",
@@ -18620,7 +19069,7 @@ else:
       }
     },
     {
-      name: "cycle_monitor",
+      name: "cycle-monitor",
       options: "<next|prev>",
       defaultKeys: "META+Esc/Delete (next), ALTMETA+Esc (prev)",
       fakeNotionKeys: "META+Esc (next), ALTMETA+Esc (prev)",
@@ -18635,7 +19084,7 @@ else:
       }
     },
     {
-      name: "focus_screen",
+      name: "focus-screen",
       options: "<1|2|3>",
       defaultKeys: "META+F1/F2/F3",
       fakeNotionKeys: "META+F1/F2/F3, ALTMETA+1..9",
@@ -18649,7 +19098,7 @@ else:
       }
     },
     {
-      name: "vm_menu",
+      name: "vm-menu",
       defaultKeys: "META+F8",
       desc: "Open Virtual Monitor Menu (cr, size, pos, pin, bind, keybind, hide/show)",
       resolve: () => () => queryVirtualMonitor()
@@ -18661,19 +19110,19 @@ else:
       resolve: () => () => virtualizeOrDockCurrentWorkspace()
     },
     {
-      name: "monitor_layout",
+      name: "monitor-layout",
       defaultKeys: "CTRL+META+F8",
       desc: "Open HUD Monitor Layout Designer (split/swap/resize/pin/pad/gap)",
       resolve: () => () => enterMonitorLayoutMode()
     },
     {
-      name: "ws_menu",
+      name: "ws-menu",
       defaultKeys: "META+F9",
       desc: "Open Workspace Menu (switch, rename, cr/rm 11+, restore)",
       resolve: () => () => queryWorkspace()
     },
     {
-      name: "reset_ws",
+      name: "reset-ws",
       defaultKeys: "ALTMETA+F9",
       desc: "Reset current workspace (or Scratchpad when visible) to default layout",
       resolve: () => () => resetCurrentWorkspaceOrScratchpad()
@@ -18692,13 +19141,13 @@ else:
       resolve: () => () => queryPullWindowToActiveFrame()
     },
     {
-      name: "send_ws",
+      name: "send-ws",
       defaultKeys: "CTRL+META+G",
       desc: "Send focused window to workspace (by #, name, or VM name)",
       resolve: () => () => querySendWindowToWorkspace()
     },
     {
-      name: "window_keybind",
+      name: "window-keybind",
       defaultKeys: "CTRL+ALTMETA+K",
       desc: "Bind persistent vim shortcut to focus/cycle app or window class",
       resolve: () => () => queryBindWindowKeybind()
@@ -18740,13 +19189,13 @@ else:
       resolve: () => openHelpHandler
     },
     {
-      name: "command_panel",
+      name: "command-panel",
       defaultKeys: "ALTMETA+/",
       desc: "Open Command Panel (commands, WM actions, history ↑/↓, Tab completion)",
       resolve: () => openCommandPanelHandler
     },
     {
-      name: "rules_panel",
+      name: "rules-panel",
       defaultKeys: "CTRL+META+/",
       desc: "Open Window Rules & Current App Info panel (rule/unrule/apply/unapply/autoapply)",
       resolve: () => openRulesPanelHandler
@@ -18814,7 +19263,7 @@ else:
       }
     },
     {
-      name: "exec_on_tag",
+      name: "exec-on-tag",
       options: "<ws|sp> <app_or_cmd>",
       defaultKeys: "none",
       desc: "One-shot spawn an app or shell command directly onto target workspace <ws> or Scratchpad (sp)",
@@ -18838,7 +19287,7 @@ else:
       }
     },
     {
-      name: "demand_auto_jump",
+      name: "demand-auto-jump",
       options: "<none|all|activate|spawn|title|+flag|-flag>",
       defaultKeys: "none",
       desc: "Auto-jump immediately to demanding windows for selected trigger flags (default: activate)",
@@ -18917,7 +19366,7 @@ else:
       }
     },
     {
-      name: "desktop_bg",
+      name: "desktop-bg",
       options: "<toggle|on|off>",
       defaultKeys: "none",
       desc: "Toggle live herbstluftwm desktop background, top bar & live HUD publishing",
@@ -18946,7 +19395,7 @@ else:
       }
     },
     {
-      name: "header_type",
+      name: "header-type",
       options: "<top_bar_active[_msplit]|top_bar_floating_above[_msplit]|top_bar_floating_below[_msplit]|top_bar_overwrite[_msplit]|msplit|ws_bar|hud_bar|auto>",
       defaultKeys: "none",
       desc: "Tab header placement (append _msplit or pass msplit for per-frame headers on splits below top)",
@@ -19017,24 +19466,24 @@ else:
       }
     },
     {
-      name: "header_pad",
+      name: "header-pad",
       options: "<top [bottom]|top [+/-]px|bottom [+/-]px|clear>",
       defaultKeys: "none",
-      desc: "Set fakeNotionWM tab header / top header strip top & bottom padding (0..200px, e.g. header_pad 18, header_pad 18 4, header_pad clear)",
+      desc: "Set fakeNotionWM tab header / top header strip top & bottom padding (0..200px, e.g. header-pad 18, header-pad 18 4, header-pad clear)",
       resolve: (arg) => {
         const a = (arg || "").trim();
         return () => {
           if (!fnwmSetHeaderPadding(a)) {
-            notifyToast(`Invalid header_pad args: ${a}`, 1.6);
+            notifyToast(`Invalid header-pad args: ${a}`, 1.6);
           }
         };
       }
     },
     {
-      name: "title_when",
+      name: "title-when",
       options: "<always|multiple_tabs|one_tab|never|toggle>",
       defaultKeys: "none",
-      desc: "When to show herbstluftwm window title/tab bars on desktop_bg (default: always)",
+      desc: "When to show herbstluftwm window title/tab bars on desktop-bg (default: always)",
       resolve: (arg) => {
         const raw = (arg || "").trim().toLowerCase();
         const map = {
@@ -19082,7 +19531,7 @@ else:
       }
     },
     {
-      name: "float_placement",
+      name: "float-placement",
       options: "<client|cascade|toggle>",
       defaultKeys: "none",
       desc: "Floating layer geometry mode: client (keep client-requested size/position, default) or cascade (62-72% cascaded)",
@@ -19119,7 +19568,7 @@ else:
       name: "wallpaper",
       options: "<on|off|toggle>",
       defaultKeys: "none",
-      desc: "Show OS desktop wallpaper behind desktop_bg frames/bars (transparent backdrop; bars/headers unchanged)",
+      desc: "Show OS desktop wallpaper behind desktop-bg frames/bars (transparent backdrop; bars/headers unchanged)",
       resolve: (arg) => {
         const raw = (arg || "").trim().toLowerCase();
         if (raw !== "" && raw !== "toggle" && raw !== "on" && raw !== "off" && raw !== "true" && raw !== "false") {
@@ -19141,7 +19590,7 @@ else:
       name: "theme",
       options: "<name|dynamic|next|prev|default>",
       defaultKeys: "none",
-      desc: "Switch desktop_bg color theme for active mode (hlwm: default/nord/gruvbox/dracula/solarized/amber/monochrome/dynamic; fnwm: official look_* themes + dynamic)",
+      desc: "Switch desktop-bg color theme for active mode (hlwm: default/nord/gruvbox/dracula/solarized/amber/monochrome/dynamic; fnwm: official look_* themes + dynamic)",
       resolve: (arg) => {
         const tokens = (arg || "").trim().toLowerCase().split(/\s+/).filter(Boolean);
         const first = tokens[0] || "";
@@ -19230,7 +19679,7 @@ else:
       }
     },
     {
-      name: "dynamic_theme",
+      name: "dynamic-theme",
       options: "<auto|accent|wallpaper|window>",
       defaultKeys: "none",
       desc: "Configure dynamic theme accent source (default auto = wallpaper with OS accent fallback)",
@@ -19239,14 +19688,14 @@ else:
         return () => {
           if (!raw) {
             notifyToast(
-              `dynamic_theme: ${STATE.dynamicThemeSource} (options: ${DYNAMIC_THEME_SOURCES.join("|")})`,
+              `dynamic-theme: ${STATE.dynamicThemeSource} (options: ${DYNAMIC_THEME_SOURCES.join("|")})`,
               1.6
             );
             return;
           }
           if (!isValidDynamicThemeSource(raw)) {
             notifyToast(
-              `Unknown dynamic_theme source "${raw}" (${DYNAMIC_THEME_SOURCES.join("|")})`,
+              `Unknown dynamic-theme source "${raw}" (${DYNAMIC_THEME_SOURCES.join("|")})`,
               2
             );
             return;
@@ -19258,44 +19707,44 @@ else:
           syncDynamicThemePoller(renderPersistentHUD);
           refreshDynamicTheme({ reason: "cmd", force: true, onUpdate: renderPersistentHUD });
           renderPersistentHUD();
-          notifyToast(`dynamic_theme: ${raw} (active)`, 1.4);
+          notifyToast(`dynamic-theme: ${raw} (active)`, 1.4);
         };
       }
     },
     {
-      name: "tab_bars",
+      name: "tab-bars",
       defaultKeys: "META+B",
-      desc: "Toggle per-frame / per-window top Tab Bar overlays (or herbstluftwm title bars on desktop_bg)",
+      desc: "Toggle per-frame / per-window top Tab Bar overlays (or herbstluftwm title bars on desktop-bg)",
       resolve: () => () => {
         toggleTabBarsOrHlwmTitles();
       }
     },
     {
-      name: "save_all",
+      name: "save-all",
       defaultKeys: "ALTMETA+F5",
       desc: "Save ALL (layouts, VMs, padding, gaps, floatRect, window map)",
       resolve: () => () => saveCurrentLayout()
     },
     {
-      name: "restore_layout",
+      name: "restore-layout",
       defaultKeys: "META+F5",
       desc: "Restore saved workspace & VM layouts only",
       resolve: () => () => restoreSavedLayout(false)
     },
     {
-      name: "restore_windows",
+      name: "restore-windows",
       defaultKeys: "META+F6",
       desc: "Place currently open windows into saved frames",
       resolve: () => () => restoreWindowAssignments(false)
     },
     {
-      name: "launch_windows",
+      name: "launch-windows",
       defaultKeys: "META+F7",
       desc: "Launch closed apps & place into saved frames",
       resolve: () => () => restoreAndLaunchWindowAssignments(false)
     },
     {
-      name: "save_prefs",
+      name: "save-prefs",
       defaultKeys: "ALTMETA+F6",
       desc: "Save common user prefs (META/ALTMETA, keybinds, HUD/bars, gap)",
       resolve: () => () => {
@@ -19314,7 +19763,7 @@ else:
       resolve: () => () => applyLayout(currentScreen(), { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true })
     },
     {
-      name: "lock_screen",
+      name: "lock-screen",
       defaultKeys: "none",
       fakeNotionKeys: "META+L",
       desc: "Trigger screensaver or lock screen (without turning off monitor)",
@@ -19323,7 +19772,7 @@ else:
       }
     },
     {
-      name: "sleep_display",
+      name: "sleep-display",
       defaultKeys: "none",
       desc: "Put display to sleep (pmset displaysleepnow)",
       resolve: () => () => {
@@ -19331,13 +19780,13 @@ else:
       }
     },
     {
-      name: "repeat_last",
+      name: "repeat-last",
       defaultKeys: "ALTMETA+.",
       desc: "Repeat the last executed WM action (ignores navigation commands)",
       resolve: () => repeatLastExecutedAction
     },
     {
-      name: "repeat_nav",
+      name: "repeat-nav",
       defaultKeys: "CTRL+META+.",
       desc: "Repeat the last navigation / focus / workspace-switch command",
       resolve: () => repeatLastNavAction
@@ -19355,7 +19804,7 @@ else:
       resolve: () => () => toggleHotkeysPassthrough()
     },
     {
-      name: "wm_mode",
+      name: "wm-mode",
       options: "<hlwm|fakenotion>",
       defaultKeys: "META+F11 (hlwm), ALTMETA+F11 (fakenotion)",
       desc: "Switch WM mode to herbstluftwm or fakeNotionWM",
@@ -19369,7 +19818,7 @@ else:
       }
     },
     {
-      name: "focus_tab",
+      name: "focus-tab",
       options: "<1..9>",
       defaultKeys: "none",
       fakeNotionKeys: "META+A/S/D/F",
@@ -19380,7 +19829,7 @@ else:
       }
     },
     {
-      name: "move_tab",
+      name: "move-tab",
       options: "<next|prev>",
       defaultKeys: "none",
       fakeNotionKeys: "META+] (next), META+[ (prev)",
@@ -19391,7 +19840,7 @@ else:
       }
     },
     {
-      name: "scroll_tabs",
+      name: "scroll-tabs",
       options: "<next|prev>",
       defaultKeys: "none",
       fakeNotionKeys: "ALTMETA+] (next), ALTMETA+[ (prev)",
@@ -19402,7 +19851,7 @@ else:
       }
     },
     {
-      name: "max_frame",
+      name: "max-frame",
       options: "<h|v>",
       defaultKeys: "none",
       fakeNotionKeys: "META+H (h), META+V (v)",
@@ -19425,13 +19874,13 @@ else:
       }
     },
     {
-      name: "prev_ws",
+      name: "prev-ws",
       defaultKeys: "META+F9 Enter",
       desc: "Switch to previous workspace or native full-screen Space",
       resolve: () => () => switchToPreviousWorkspaceOrFullScreen()
     },
     {
-      name: "last_win",
+      name: "last-win",
       options: "<ws|other|any>",
       defaultKeys: "META+G Enter (ws) / Tab (other) / G (any)",
       desc: "Jump to last focused window in current WS, other WS, or anywhere",
@@ -19444,19 +19893,19 @@ else:
       }
     },
     {
-      name: "toggle_vm",
+      name: "toggle-vm",
       defaultKeys: "META+F8 Enter",
       desc: "Toggle focus between Physical monitor and last Virtual Monitor",
       resolve: () => () => toggleFocusBetweenPhysicalAndLastVM()
     },
     {
-      name: "restore_vms",
+      name: "restore-vms",
       defaultKeys: "none",
       desc: "Restore saved Virtual Monitors & monitor layout (Command Panel: rv)",
       resolve: () => () => restoreSavedVirtualMonitors()
     },
     {
-      name: "restore_all",
+      name: "restore-all",
       defaultKeys: "none",
       desc: "Restore ALL: layouts + VMs + launch & place apps (Command Panel: r)",
       resolve: () => () => {
@@ -21038,7 +21487,7 @@ else:
         customTab: true,
         kind: "workspace",
         renderSubPanel: buildWorkspaceMenuPanel,
-        doubleTapKeys: getActiveKeysForAction("ws_menu", "f9", CONFIG.MOD),
+        doubleTapKeys: getActiveKeysForAction("ws-menu", "f9", CONFIG.MOD),
         onDoubleTap: () => switchToPreviousWorkspaceOrFullScreen(),
         onSetup: (api) => {
           let compMatches = [];
@@ -21425,7 +21874,7 @@ else:
         customTab: true,
         kind: "vm",
         renderSubPanel: buildVirtualMonitorMenuPanel,
-        doubleTapKeys: getActiveKeysForAction("vm_menu", "f8", CONFIG.MOD),
+        doubleTapKeys: getActiveKeysForAction("vm-menu", "f8", CONFIG.MOD),
         onDoubleTap: () => toggleFocusBetweenPhysicalAndLastVM(),
         onSetup: (api) => {
           let compMatches = [];
@@ -21732,8 +22181,8 @@ else:
       }
     },
     {
-      name: "system_theme",
-      desc: "Switch system dark/light mode: system_theme [dark|light|toggle] (also: theme dark|light|toggle)",
+      name: "system-theme",
+      desc: "Switch system dark/light mode: system-theme [dark|light|toggle] (also: theme dark|light|toggle)",
       run: () => {
         setSystemTheme("toggle", (res) => {
           notifyToast(res.message, 1.8);
@@ -22033,7 +22482,7 @@ else:
             "rules",
             "goto",
             "pull",
-            "send_ws",
+            "send-ws",
             "vm",
             "ws",
             "keybind",
@@ -22378,7 +22827,7 @@ else:
       }
       return candidates;
     }
-    if (cmd === "demand_auto_jump") {
+    if (cmd === "demand-auto-jump") {
       const partial = parts.length >= 2 && !trailingSpace ? parts[parts.length - 1].toLowerCase() : "";
       const prefixTokens = parts.length >= 2 && !trailingSpace ? parts.slice(0, -1) : parts.slice();
       const prefixStr = prefixTokens.join(" ") + " ";
@@ -22666,53 +23115,53 @@ else:
     ];
   }
   var ACTION_OPTION_HELP = {
-    demand_auto_jump: {
+    "demand-auto-jump": {
       none: "Disable auto-jump; flag demanding windows in HUD only (META+I / META+O to jump)",
       off: "Alias for none; disable auto-jump",
       all: "Auto-jump on activate, spawn, and title triggers",
       activate: "Auto-jump when a parked window is activated (Cmd+Tab, Cmd+~, Exposé, Dock)",
-      spawn: "Auto-jump when a new window spawns onto a hidden workspace (rules / exec_on_tag)",
+      spawn: "Auto-jump when a new window spawns onto a hidden workspace (rules / exec-on-tag)",
       title: "Auto-jump when a hidden window changes title (e.g. unread badge / chat ping)",
-      "+activate": "Add activate trigger to current demand_auto_jump set",
-      "+spawn": "Add spawn trigger to current demand_auto_jump set",
-      "+title": "Add title trigger to current demand_auto_jump set",
-      "-activate": "Remove activate trigger from current demand_auto_jump set",
-      "-spawn": "Remove spawn trigger from current demand_auto_jump set",
-      "-title": "Remove title trigger from current demand_auto_jump set"
+      "+activate": "Add activate trigger to current demand-auto-jump set",
+      "+spawn": "Add spawn trigger to current demand-auto-jump set",
+      "+title": "Add title trigger to current demand-auto-jump set",
+      "-activate": "Remove activate trigger from current demand-auto-jump set",
+      "-spawn": "Remove spawn trigger from current demand-auto-jump set",
+      "-title": "Remove title trigger from current demand-auto-jump set"
     },
-    header_type: {
+    "header-type": {
       top_bar_active: "Full-width top bar showing only the active frame tabs",
       top_bar_active_msplit: "top_bar_active + keep per-frame tab headers on splits below top",
       top_bar_floating_above: "Centered floating top bar rendered above tiled windows",
       top_bar_floating_above_msplit: "top_bar_floating_above for top row + per-frame tab headers on splits below top",
-      top_bar_floating_below: "Centered floating top bar rendered below windows (visible on desktop_bg)",
+      top_bar_floating_below: "Centered floating top bar rendered below windows (visible on desktop-bg)",
       top_bar_floating_below_msplit: "top_bar_floating_below for top row + per-frame tab headers on splits below top",
       top_bar_overwrite: "Top bar drawn over the top edge without reserving tiling height",
       top_bar_overwrite_msplit: "top_bar_overwrite for top row + per-frame tab headers on splits below top",
       msplit: "Toggle _msplit variant on current top_bar_* header type",
       ws_bar: "Compact workspace-only status bar (no frame tab strip)",
       hud_bar: "Corner HUD overlay (no top bar)",
-      auto: "Reset to platform default (top_bar_active when desktop_bg is on, else hud_bar)"
+      auto: "Reset to platform default (top_bar_active when desktop-bg is on, else hud_bar)"
     },
-    header_pad: {
-      top: "Set or +/- adjust fnwm tab header top padding in px (0..200, e.g. header_pad top 18)",
-      bottom: "Set or +/- adjust tab header bottom padding in px (0..200, e.g. header_pad bottom 4)",
+    "header-pad": {
+      top: "Set or +/- adjust fnwm tab header top padding in px (0..200, e.g. header-pad top 18)",
+      bottom: "Set or +/- adjust tab header bottom padding in px (0..200, e.g. header-pad bottom 4)",
       clear: "Reset tab header top/bottom padding to 0"
     },
-    title_when: {
+    "title-when": {
       always: "Show title bar above every tiled window and tabbed bar on max frames (default)",
       multiple_tabs: "Show tabbed title bar only on max frames with 2 or more windows",
       one_tab: "Show title/tab bar on max frames with 1 or more windows",
-      never: "Hide herbstluftwm title bars on desktop_bg",
+      never: "Hide herbstluftwm title bars on desktop-bg",
       toggle: "Toggle herbstluftwm title bars between never and active setting"
     },
-    float_placement: {
+    "float-placement": {
       client: "Keep client-requested floating window size and position without resizing/cascading (default)",
       cascade: "Cascade newly floated windows with default 62-72% geometry and +28px offset",
       toggle: "Toggle floating placement between client and cascade"
     },
     wallpaper: {
-      on: "Show OS desktop wallpaper behind desktop_bg (transparent backdrop; bars/headers unchanged)",
+      on: "Show OS desktop wallpaper behind desktop-bg (transparent backdrop; bars/headers unchanged)",
       off: "Use solid theme desktop backdrop color (default)",
       toggle: "Toggle desktop wallpaper visibility on/off"
     },
@@ -22739,13 +23188,13 @@ else:
       simpleblue: "[fnwm official] look_simpleblue (navy / charcoal)",
       dynamic: "Dynamic accent theme (sources: auto | accent | wallpaper | window)"
     },
-    dynamic_theme: {
+    "dynamic-theme": {
       auto: "Default (1): wallpaper dominant color with OS accent fallback",
       accent: "OS system accent color + dark/light polarity (0 permissions, instant)",
       wallpaper: "Dominant color from current desktop wallpaper",
       window: "Live content-band sample of focused window (needs Screen Recording on macOS)"
     },
-    desktop_bg: {
+    "desktop-bg": {
       on: "Show solid desktop backdrop behind tiled windows",
       off: "Hide desktop backdrop (normal wallpaper)",
       toggle: "Toggle desktop backdrop on/off"
@@ -22760,54 +23209,54 @@ else:
       "+": "Increase inter-frame gap by 2px",
       "-": "Decrease inter-frame gap by 2px"
     },
-    wm_mode: {
+    "wm-mode": {
       hlwm: "herbstluftwm mode (manual splits, per-frame layouts, first-class floats)",
       fakenotion: "fakeNotionWM mode (Notion-style tabbed frames, floating frames)"
     },
-    set_layout: {
+    "set-layout": {
       vertical: "Stack clients top-to-bottom inside active frame",
       horizontal: "Tile clients left-to-right inside active frame",
       max: "Full-frame tabbed stack (parks inactive tabs off-screen)",
       grid: "2D grid of clients inside active frame"
     },
-    layout_preset: {
+    "layout-preset": {
       full: "Single full-screen root frame",
       half: "50/50 vertical split (Left | Right)",
       third: "67/33 vertical split (Main | Side)",
       middle: "3-column centered main layout (20 | 60 | 20)",
       "3col": "Equal 3-column layout (33 | 33 | 33)"
     },
-    vm_preset: {
+    "vm-preset": {
       cycle: "Cycle virtual monitor presets (1 -> 2 -> 3)",
       "1": "Single physical monitor (dock all VMs)",
       "2": "Dual-head 50/50 split (Physical | VM1)",
       "3": "Triple-column split (Physical | VM1 | VM2)"
     },
-    last_win: {
+    "last-win": {
       ws: "Jump to previously focused window in current workspace",
       other: "Jump to previously focused window in another workspace",
       any: "Jump to previously focused window across all workspaces"
     },
-    flip_ratio: {
+    "flip-ratio": {
       stay: "Keep focus on the same side after flipping split ratio",
       jump: "Follow focused content to the opposite side"
     },
-    swap_sides: {
+    "swap-sides": {
       stay: "Keep focus on the same side after swapping split children",
       jump: "Follow focused content to the opposite side"
     }
   };
   function getActionCurrentValue(name) {
     switch (name) {
-      case "demand_auto_jump": {
+      case "demand-auto-jump": {
         const active = Array.from(STATE.demandAutoJump);
         return active.length > 0 ? active.join(", ") : "none";
       }
-      case "header_type":
+      case "header-type":
         return STATE.headerType;
-      case "title_when":
+      case "title-when":
         return STATE.titleWhen;
-      case "float_placement":
+      case "float-placement":
         return STATE.floatPlacement;
       case "wallpaper":
         return STATE.bgWallpaper ? "on" : "off";
@@ -22816,19 +23265,19 @@ else:
           return STATE.fnwmTheme === "dynamic" ? `dynamic (${STATE.dynamicThemeSource})` : `look_${STATE.fnwmTheme}`;
         }
         return STATE.hlwmTheme === "dynamic" ? `dynamic (${STATE.dynamicThemeSource})` : STATE.hlwmTheme;
-      case "dynamic_theme":
+      case "dynamic-theme":
         return STATE.dynamicThemeSource;
-      case "header_pad": {
+      case "header-pad": {
         const ss = getScreenState(currentScreen());
         const ht = ss?.physicalPad?.headerTop || 0;
         const hb = ss?.physicalPad?.headerBottom || 0;
         return `HT:${ht} HB:${hb}`;
       }
-      case "desktop_bg":
+      case "desktop-bg":
         return STATE.desktopBg ? "on" : "off";
       case "hud":
         return STATE.hudVisible ? "on" : "off";
-      case "tab_bars":
+      case "tab-bars":
         return CONFIG.SHOW_FRAME_TAB_BARS ? "on" : "off";
       case "gap":
         return `${CONFIG.GAP}px`;
@@ -22891,7 +23340,7 @@ else:
         if (exactAct && act.name === exactAct.name) {
           const optMap = ACTION_OPTION_HELP[act.name];
           if (act.name === "theme" && parts.length >= 2 && (parts[1].toLowerCase() === "dynamic" || parts[1].toLowerCase() === "auto")) {
-            const dynMap = ACTION_OPTION_HELP.dynamic_theme || {};
+            const dynMap = ACTION_OPTION_HELP["dynamic-theme"] || {};
             const subTok = parts.length >= 3 ? parts[2].toLowerCase() : "";
             lines.push(`  > dynamic (current source: ${STATE.dynamicThemeSource}) :`);
             for (const [k, desc] of Object.entries(dynMap)) {
@@ -22970,11 +23419,11 @@ else:
     const eqIdx = lastTok.indexOf("=");
     const rawKey = (eqIdx >= 0 ? lastTok.slice(0, eqIdx) : lastTok).toLowerCase();
     const rawVal = eqIdx >= 0 ? lastTok.slice(eqIdx + 1).toLowerCase() : "";
-    if (rawKey === "preset" && rawVal && ACTION_OPTION_HELP.layout_preset?.[rawVal]) {
-      return `preset=${rawVal} : ${ACTION_OPTION_HELP.layout_preset[rawVal]}`;
+    if (rawKey === "preset" && rawVal && ACTION_OPTION_HELP["layout-preset"]?.[rawVal]) {
+      return `preset=${rawVal} : ${ACTION_OPTION_HELP["layout-preset"][rawVal]}`;
     }
-    if (rawKey === "layout" && rawVal && ACTION_OPTION_HELP.set_layout?.[rawVal]) {
-      return `layout=${rawVal} : ${ACTION_OPTION_HELP.set_layout[rawVal]}`;
+    if (rawKey === "layout" && rawVal && ACTION_OPTION_HELP["set-layout"]?.[rawVal]) {
+      return `layout=${rawVal} : ${ACTION_OPTION_HELP["set-layout"][rawVal]}`;
     }
     if (toks[0].toLowerCase() === "autoapply" && toks.length >= 2 && ACTION_OPTION_HELP.autoapply?.[rawKey]) {
       return `autoapply ${rawKey} : ${ACTION_OPTION_HELP.autoapply[rawKey]}`;
@@ -23165,7 +23614,7 @@ else:
       "  clear                             : Remove all window & workspace rules",
       "  Win Attrs: tag=<ws|sp> floating=on|off pseudotile=on|off pin=on|off scratchpad=on|off shade=on|off",
       "             size[-f|-p][=<WxH|%>] pos[-f|-p][=<center|top-right|x,y>] geom keys_inactive=on|off|<keys>",
-      "             keys_panel_enable=<all|off|help,command,rules,goto,pull,send_ws,vm,ws,keybind,shell> focus/switchtag/manage/once",
+      "             keys_panel_enable=<all|off|help,command,rules,goto,pull,send-ws,vm,ws,keybind,shell> focus/switchtag/manage/once",
       "  WS  Attrs: preset=<full|half|third|middle|3col> layout=<vertical|horizontal|max|grid> ratio=<10..90> floating=on|off"
     );
     return lines;
@@ -23427,8 +23876,8 @@ else:
           notifyToast(res.ok ? `[debug] ${res.message}` : `⚠ ${res.message}`, 2.2);
           return;
         }
-        if (/^(?:system_theme|theme)\s+(?:dark|light|toggle)$/i.test(cmdQuery)) {
-          const rawArg = cmdQuery.replace(/^(?:system_theme|theme)\s+/i, "").trim().toLowerCase();
+        if (/^(?:system-theme|theme)\s+(?:dark|light|toggle)$/i.test(cmdQuery)) {
+          const rawArg = cmdQuery.replace(/^(?:system-theme|theme)\s+/i, "").trim().toLowerCase();
           recordCommandHistory(cmdQuery);
           closeHelpOverlay();
           const mode = rawArg;
@@ -23437,16 +23886,16 @@ else:
               notifyToast(res.message, 1.8);
             });
           };
-          recordLastExecutedAction(`system_theme ${mode}`, runner);
+          recordLastExecutedAction(`system-theme ${mode}`, runner);
           runner();
           return;
         }
         const canonicalPaletteName = (name) => {
-          if (name === "rc") return "save_prefs";
-          if (name === "rl") return "restore_layout";
-          if (name === "rv") return "restore_vms";
-          if (name === "rf") return "restore_windows";
-          if (name === "r") return "restore_all";
+          if (name === "rc") return "save-prefs";
+          if (name === "rl") return "restore-layout";
+          if (name === "rv") return "restore-vms";
+          if (name === "rf") return "restore-windows";
+          if (name === "r") return "restore-all";
           return name;
         };
         const exact = findHelpPaletteCommand(cmdQuery);
@@ -26455,7 +26904,7 @@ ${pct}${padLine}`;
     const tSyncMs = Date.now() - tSync0;
     const tPostSyncScheduled = Date.now();
     STATE.startupDebugLog = [
-      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-29 06:42"}`,
+      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-29 07:49"}`,
       `scriptLoad=${tScriptMs}ms (registerEvents=${tEvMs}ms, registerKeys=${tKeyMs}ms)`,
       `firstTimerDelay=${tFirstTimerDelayMs}ms (expected ~50ms) | syncExistingWindows=${tSyncMs}ms`,
       syncReport

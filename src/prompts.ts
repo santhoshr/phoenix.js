@@ -1541,7 +1541,7 @@ export function queryWorkspace(): void {
       customTab: true,
       kind: 'workspace',
       renderSubPanel: buildWorkspaceMenuPanel,
-      doubleTapKeys: getActiveKeysForAction('ws_menu', 'f9', CONFIG.MOD),
+      doubleTapKeys: getActiveKeysForAction('ws-menu', 'f9', CONFIG.MOD),
       onDoubleTap: () => switchToPreviousWorkspaceOrFullScreen(),
       onSetup: (api) => {
         let compMatches: string[] = [];
@@ -2015,7 +2015,7 @@ export function queryVirtualMonitor(): void {
       customTab: true,
       kind: 'vm',
       renderSubPanel: buildVirtualMonitorMenuPanel,
-      doubleTapKeys: getActiveKeysForAction('vm_menu', 'f8', CONFIG.MOD),
+      doubleTapKeys: getActiveKeysForAction('vm-menu', 'f8', CONFIG.MOD),
       onDoubleTap: () => toggleFocusBetweenPhysicalAndLastVM(),
       onSetup: (api) => {
         let compMatches: string[] = [];
@@ -2434,8 +2434,8 @@ const HELP_PALETTE_COMMANDS: HelpPaletteCommand[] = [
     },
   },
   {
-    name: 'system_theme',
-    desc: 'Switch system dark/light mode: system_theme [dark|light|toggle] (also: theme dark|light|toggle)',
+    name: 'system-theme',
+    desc: 'Switch system dark/light mode: system-theme [dark|light|toggle] (also: theme dark|light|toggle)',
     run: () => {
       setSystemTheme('toggle', (res) => {
         notifyToast(res.message, 1.8);
@@ -2771,7 +2771,7 @@ function buildRulesTabCompletionCandidates(rawText: string, curInfo?: CurrentWin
           'rules',
           'goto',
           'pull',
-          'send_ws',
+          'send-ws',
           'vm',
           'ws',
           'keybind',
@@ -3146,7 +3146,7 @@ function buildTabCompletionCandidates(rawText: string): string[] {
     return candidates;
   }
 
-  if (cmd === 'demand_auto_jump') {
+  if (cmd === 'demand-auto-jump') {
     const partial = parts.length >= 2 && !trailingSpace ? parts[parts.length - 1].toLowerCase() : '';
     const prefixTokens =
       parts.length >= 2 && !trailingSpace ? parts.slice(0, -1) : parts.slice();
@@ -3486,53 +3486,53 @@ function buildMetaHelpLines(): string[] {
 }
 
 const ACTION_OPTION_HELP: Record<string, Record<string, string>> = {
-  demand_auto_jump: {
+  'demand-auto-jump': {
     none: 'Disable auto-jump; flag demanding windows in HUD only (META+I / META+O to jump)',
     off: 'Alias for none; disable auto-jump',
     all: 'Auto-jump on activate, spawn, and title triggers',
     activate: 'Auto-jump when a parked window is activated (Cmd+Tab, Cmd+~, Exposé, Dock)',
-    spawn: 'Auto-jump when a new window spawns onto a hidden workspace (rules / exec_on_tag)',
+    spawn: 'Auto-jump when a new window spawns onto a hidden workspace (rules / exec-on-tag)',
     title: 'Auto-jump when a hidden window changes title (e.g. unread badge / chat ping)',
-    '+activate': 'Add activate trigger to current demand_auto_jump set',
-    '+spawn': 'Add spawn trigger to current demand_auto_jump set',
-    '+title': 'Add title trigger to current demand_auto_jump set',
-    '-activate': 'Remove activate trigger from current demand_auto_jump set',
-    '-spawn': 'Remove spawn trigger from current demand_auto_jump set',
-    '-title': 'Remove title trigger from current demand_auto_jump set',
+    '+activate': 'Add activate trigger to current demand-auto-jump set',
+    '+spawn': 'Add spawn trigger to current demand-auto-jump set',
+    '+title': 'Add title trigger to current demand-auto-jump set',
+    '-activate': 'Remove activate trigger from current demand-auto-jump set',
+    '-spawn': 'Remove spawn trigger from current demand-auto-jump set',
+    '-title': 'Remove title trigger from current demand-auto-jump set',
   },
-  header_type: {
+  'header-type': {
     top_bar_active: 'Full-width top bar showing only the active frame tabs',
     top_bar_active_msplit: 'top_bar_active + keep per-frame tab headers on splits below top',
     top_bar_floating_above: 'Centered floating top bar rendered above tiled windows',
     top_bar_floating_above_msplit: 'top_bar_floating_above for top row + per-frame tab headers on splits below top',
-    top_bar_floating_below: 'Centered floating top bar rendered below windows (visible on desktop_bg)',
+    top_bar_floating_below: 'Centered floating top bar rendered below windows (visible on desktop-bg)',
     top_bar_floating_below_msplit: 'top_bar_floating_below for top row + per-frame tab headers on splits below top',
     top_bar_overwrite: 'Top bar drawn over the top edge without reserving tiling height',
     top_bar_overwrite_msplit: 'top_bar_overwrite for top row + per-frame tab headers on splits below top',
     msplit: 'Toggle _msplit variant on current top_bar_* header type',
     ws_bar: 'Compact workspace-only status bar (no frame tab strip)',
     hud_bar: 'Corner HUD overlay (no top bar)',
-    auto: 'Reset to platform default (top_bar_active when desktop_bg is on, else hud_bar)',
+    auto: 'Reset to platform default (top_bar_active when desktop-bg is on, else hud_bar)',
   },
-  header_pad: {
-    top: 'Set or +/- adjust fnwm tab header top padding in px (0..200, e.g. header_pad top 18)',
-    bottom: 'Set or +/- adjust tab header bottom padding in px (0..200, e.g. header_pad bottom 4)',
+  'header-pad': {
+    top: 'Set or +/- adjust fnwm tab header top padding in px (0..200, e.g. header-pad top 18)',
+    bottom: 'Set or +/- adjust tab header bottom padding in px (0..200, e.g. header-pad bottom 4)',
     clear: 'Reset tab header top/bottom padding to 0',
   },
-  title_when: {
+  'title-when': {
     always: 'Show title bar above every tiled window and tabbed bar on max frames (default)',
     multiple_tabs: 'Show tabbed title bar only on max frames with 2 or more windows',
     one_tab: 'Show title/tab bar on max frames with 1 or more windows',
-    never: 'Hide herbstluftwm title bars on desktop_bg',
+    never: 'Hide herbstluftwm title bars on desktop-bg',
     toggle: 'Toggle herbstluftwm title bars between never and active setting',
   },
-  float_placement: {
+  'float-placement': {
     client: 'Keep client-requested floating window size and position without resizing/cascading (default)',
     cascade: 'Cascade newly floated windows with default 62-72% geometry and +28px offset',
     toggle: 'Toggle floating placement between client and cascade',
   },
   wallpaper: {
-    on: 'Show OS desktop wallpaper behind desktop_bg (transparent backdrop; bars/headers unchanged)',
+    on: 'Show OS desktop wallpaper behind desktop-bg (transparent backdrop; bars/headers unchanged)',
     off: 'Use solid theme desktop backdrop color (default)',
     toggle: 'Toggle desktop wallpaper visibility on/off',
   },
@@ -3559,13 +3559,13 @@ const ACTION_OPTION_HELP: Record<string, Record<string, string>> = {
     simpleblue: '[fnwm official] look_simpleblue (navy / charcoal)',
     dynamic: 'Dynamic accent theme (sources: auto | accent | wallpaper | window)',
   },
-  dynamic_theme: {
+  'dynamic-theme': {
     auto: 'Default (1): wallpaper dominant color with OS accent fallback',
     accent: 'OS system accent color + dark/light polarity (0 permissions, instant)',
     wallpaper: 'Dominant color from current desktop wallpaper',
     window: 'Live content-band sample of focused window (needs Screen Recording on macOS)',
   },
-  desktop_bg: {
+  'desktop-bg': {
     on: 'Show solid desktop backdrop behind tiled windows',
     off: 'Hide desktop backdrop (normal wallpaper)',
     toggle: 'Toggle desktop backdrop on/off',
@@ -3580,39 +3580,39 @@ const ACTION_OPTION_HELP: Record<string, Record<string, string>> = {
     '+': 'Increase inter-frame gap by 2px',
     '-': 'Decrease inter-frame gap by 2px',
   },
-  wm_mode: {
+  'wm-mode': {
     hlwm: 'herbstluftwm mode (manual splits, per-frame layouts, first-class floats)',
     fakenotion: 'fakeNotionWM mode (Notion-style tabbed frames, floating frames)',
   },
-  set_layout: {
+  'set-layout': {
     vertical: 'Stack clients top-to-bottom inside active frame',
     horizontal: 'Tile clients left-to-right inside active frame',
     max: 'Full-frame tabbed stack (parks inactive tabs off-screen)',
     grid: '2D grid of clients inside active frame',
   },
-  layout_preset: {
+  'layout-preset': {
     full: 'Single full-screen root frame',
     half: '50/50 vertical split (Left | Right)',
     third: '67/33 vertical split (Main | Side)',
     middle: '3-column centered main layout (20 | 60 | 20)',
     '3col': 'Equal 3-column layout (33 | 33 | 33)',
   },
-  vm_preset: {
+  'vm-preset': {
     cycle: 'Cycle virtual monitor presets (1 -> 2 -> 3)',
     '1': 'Single physical monitor (dock all VMs)',
     '2': 'Dual-head 50/50 split (Physical | VM1)',
     '3': 'Triple-column split (Physical | VM1 | VM2)',
   },
-  last_win: {
+  'last-win': {
     ws: 'Jump to previously focused window in current workspace',
     other: 'Jump to previously focused window in another workspace',
     any: 'Jump to previously focused window across all workspaces',
   },
-  flip_ratio: {
+  'flip-ratio': {
     stay: 'Keep focus on the same side after flipping split ratio',
     jump: 'Follow focused content to the opposite side',
   },
-  swap_sides: {
+  'swap-sides': {
     stay: 'Keep focus on the same side after swapping split children',
     jump: 'Follow focused content to the opposite side',
   },
@@ -3620,15 +3620,15 @@ const ACTION_OPTION_HELP: Record<string, Record<string, string>> = {
 
 function getActionCurrentValue(name: string): string | null {
   switch (name) {
-    case 'demand_auto_jump': {
+    case 'demand-auto-jump': {
       const active = Array.from(STATE.demandAutoJump);
       return active.length > 0 ? active.join(', ') : 'none';
     }
-    case 'header_type':
+    case 'header-type':
       return STATE.headerType;
-    case 'title_when':
+    case 'title-when':
       return STATE.titleWhen;
-    case 'float_placement':
+    case 'float-placement':
       return STATE.floatPlacement;
     case 'wallpaper':
       return STATE.bgWallpaper ? 'on' : 'off';
@@ -3641,19 +3641,19 @@ function getActionCurrentValue(name: string): string | null {
       return STATE.hlwmTheme === 'dynamic'
         ? `dynamic (${STATE.dynamicThemeSource})`
         : STATE.hlwmTheme;
-    case 'dynamic_theme':
+    case 'dynamic-theme':
       return STATE.dynamicThemeSource;
-    case 'header_pad': {
+    case 'header-pad': {
       const ss = getScreenState(currentScreen());
       const ht = ss?.physicalPad?.headerTop || 0;
       const hb = ss?.physicalPad?.headerBottom || 0;
       return `HT:${ht} HB:${hb}`;
     }
-    case 'desktop_bg':
+    case 'desktop-bg':
       return STATE.desktopBg ? 'on' : 'off';
     case 'hud':
       return STATE.hudVisible ? 'on' : 'off';
-    case 'tab_bars':
+    case 'tab-bars':
       return CONFIG.SHOW_FRAME_TAB_BARS ? 'on' : 'off';
     case 'gap':
       return `${CONFIG.GAP}px`;
@@ -3740,7 +3740,7 @@ function buildCommandPaletteBodyLines(rawCmdText: string, cmdQuery: string): str
           parts.length >= 2 &&
           (parts[1].toLowerCase() === 'dynamic' || parts[1].toLowerCase() === 'auto')
         ) {
-          const dynMap = ACTION_OPTION_HELP.dynamic_theme || {};
+          const dynMap = ACTION_OPTION_HELP['dynamic-theme'] || {};
           const subTok = parts.length >= 3 ? parts[2].toLowerCase() : '';
           lines.push(`  > dynamic (current source: ${STATE.dynamicThemeSource}) :`);
           for (const [k, desc] of Object.entries(dynMap)) {
@@ -3822,11 +3822,11 @@ function resolveRuleTokenHelp(rawText: string): string | null {
   const eqIdx = lastTok.indexOf('=');
   const rawKey = (eqIdx >= 0 ? lastTok.slice(0, eqIdx) : lastTok).toLowerCase();
   const rawVal = eqIdx >= 0 ? lastTok.slice(eqIdx + 1).toLowerCase() : '';
-  if (rawKey === 'preset' && rawVal && ACTION_OPTION_HELP.layout_preset?.[rawVal]) {
-    return `preset=${rawVal} : ${ACTION_OPTION_HELP.layout_preset[rawVal]}`;
+  if (rawKey === 'preset' && rawVal && ACTION_OPTION_HELP['layout-preset']?.[rawVal]) {
+    return `preset=${rawVal} : ${ACTION_OPTION_HELP['layout-preset'][rawVal]}`;
   }
-  if (rawKey === 'layout' && rawVal && ACTION_OPTION_HELP.set_layout?.[rawVal]) {
-    return `layout=${rawVal} : ${ACTION_OPTION_HELP.set_layout[rawVal]}`;
+  if (rawKey === 'layout' && rawVal && ACTION_OPTION_HELP['set-layout']?.[rawVal]) {
+    return `layout=${rawVal} : ${ACTION_OPTION_HELP['set-layout'][rawVal]}`;
   }
   if (toks[0].toLowerCase() === 'autoapply' && toks.length >= 2 && ACTION_OPTION_HELP.autoapply?.[rawKey]) {
     return `autoapply ${rawKey} : ${ACTION_OPTION_HELP.autoapply[rawKey]}`;
@@ -4033,7 +4033,7 @@ function buildRulesPanelBodyLines(rawText: string): string[] {
     '  clear                             : Remove all window & workspace rules',
     '  Win Attrs: tag=<ws|sp> floating=on|off pseudotile=on|off pin=on|off scratchpad=on|off shade=on|off',
     '             size[-f|-p][=<WxH|%>] pos[-f|-p][=<center|top-right|x,y>] geom keys_inactive=on|off|<keys>',
-    '             keys_panel_enable=<all|off|help,command,rules,goto,pull,send_ws,vm,ws,keybind,shell> focus/switchtag/manage/once',
+    '             keys_panel_enable=<all|off|help,command,rules,goto,pull,send-ws,vm,ws,keybind,shell> focus/switchtag/manage/once',
     '  WS  Attrs: preset=<full|half|third|middle|3col> layout=<vertical|horizontal|max|grid> ratio=<10..90> floating=on|off'
   );
   return lines;
@@ -4374,8 +4374,8 @@ function openHelpSearchInput(asCommandMode = false, asRulesMode = false): void {
         notifyToast(res.ok ? `[debug] ${res.message}` : `⚠ ${res.message}`, 2.2);
         return;
       }
-      if (/^(?:system_theme|theme)\s+(?:dark|light|toggle)$/i.test(cmdQuery)) {
-        const rawArg = cmdQuery.replace(/^(?:system_theme|theme)\s+/i, '').trim().toLowerCase();
+      if (/^(?:system-theme|theme)\s+(?:dark|light|toggle)$/i.test(cmdQuery)) {
+        const rawArg = cmdQuery.replace(/^(?:system-theme|theme)\s+/i, '').trim().toLowerCase();
         recordCommandHistory(cmdQuery);
         closeHelpOverlay();
         const mode: SystemThemeMode = rawArg as SystemThemeMode;
@@ -4384,16 +4384,16 @@ function openHelpSearchInput(asCommandMode = false, asRulesMode = false): void {
             notifyToast(res.message, 1.8);
           });
         };
-        recordLastExecutedAction(`system_theme ${mode}`, runner);
+        recordLastExecutedAction(`system-theme ${mode}`, runner);
         runner();
         return;
       }
       const canonicalPaletteName = (name: string): string => {
-        if (name === 'rc') return 'save_prefs';
-        if (name === 'rl') return 'restore_layout';
-        if (name === 'rv') return 'restore_vms';
-        if (name === 'rf') return 'restore_windows';
-        if (name === 'r') return 'restore_all';
+        if (name === 'rc') return 'save-prefs';
+        if (name === 'rl') return 'restore-layout';
+        if (name === 'rv') return 'restore-vms';
+        if (name === 'rf') return 'restore-windows';
+        if (name === 'r') return 'restore-all';
         return name;
       };
       const exact = findHelpPaletteCommand(cmdQuery);

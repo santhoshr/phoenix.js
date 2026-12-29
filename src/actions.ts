@@ -13,6 +13,7 @@ import {
   unparkWindow,
 } from './layout';
 import { resolveRuleFloatRectForHash } from './rules';
+import { clampRestoreRectToConnectedScreens } from './restoreLedger';
 import { pruneStaleUrgentWindows, registerUrgentAutoJumpHandler } from './urgent';
 import {
   STATE,
@@ -1815,6 +1816,252 @@ export function toggleFloatFocusedWindow(): void {
     applyLayout(scr, { forceResize: true, raiseActive: true, focusActive: true });
     notifyToast(`Floating ${getWindowShortName(h).slice(0, 18)} (${ff.id})`, 1.1);
   }
+}
+
+/**
+ * Floats a tiled window back to its pre-WM original size & position (`initialRect`),
+ * or refloats an already-floating window back to its original size & position
+ * (matching what standalone `restore.sh` / `restore.cmd` would do for that window).
+ */
+export function restoreWindowToOriginalSize(): void {
+  const win = getActiveContextWindow();
+  if (!win) return;
+  const h = registerWindow(win);
+  if (!h) return;
+  const meta = STATE.windows[h];
+  if (!meta) return;
+  const scr = win.screen() || currentScreen();
+  if (!scr) return;
+
+  const preferredScreenId = meta.lastPlacement?.screenId || scr.identifier();
+  const targetRect = clampRestoreRectToConnectedScreens(
+    meta.initialRect || meta.floatRect,
+    preferredScreenId,
+    scr
+  );
+
+  STATE.shaded.delete(h);
+  meta.floatMaxH = null;
+  meta.floatMaxV = null;
+  meta.pseudoFloatRect = null;
+
+  const shortName = getWindowShortName(h).slice(0, 18);
+  const sizeLabel = `${targetRect.width}x${targetRect.height}`;
+  dlog(
+    'float',
+    () => `float-restore #${h} (${STATE.floating.has(h) ? 'refloat' : 'float'}) -> ${sizeLabel} ${fmtWin(win)}`
+  );
+
+  if (STATE.floating.has(h)) {
+    if (STATE.fakeNotionWM) {
+      const ffLoc = findWindowLocation(h);
+      if (ffLoc && ffLoc.type === 'floating_frame') {
+        ffLoc.frame.floatRect = { ...targetRect };
+        ffLoc.frame.floatMaxH = null;
+        ffLoc.frame.floatMaxV = null;
+        meta.floatRect = { ...targetRect };
+        meta.pseudoFloatRect = { ...targetRect };
+        meta.lastAppliedRect = null;
+        recordWindowFocus(h);
+        applyLayout(scr, { forceResize: true, raiseActive: true, focusActive: true });
+        notifyToast(`Restored ${shortName} (${sizeLabel})`, 1.2);
+        return;
+      }
+    }
+    meta.floatRect = { ...targetRect };
+    meta.lastAppliedRect = { ...targetRect };
+    recordWindowFocus(h);
+    try {
+      win.setFrame(targetRect);
+      win.raise();
+    } catch (e) {}
+    applyLayout(scr, { forceResize: false, raiseActive: true, focusActive: true });
+    notifyToast(`Restored ${shortName} (${sizeLabel})`, 1.2);
+    return;
+  }
+
+  const ctx = getActiveTreeContext(scr);
+  const preLoc = findWindowLocation(h);
+  const isFloatingCtx = ctx.isScratchpad
+    ? Boolean(ctx.screenState.scratchpad.floating)
+    : Boolean(ctx.workspace && ctx.workspace.floating);
+
+  // If the workspace/scratchpad is already in tag-floating mode (hlwm), keep the
+  // window in that floating container and restore its frame to original size.
+  if (!STATE.fakeNotionWM && isFloatingCtx) {
+    meta.floatRect = { ...targetRect };
+    meta.lastAppliedRect = null;
+    recordWindowFocus(h);
+    try {
+      win.setFrame(targetRect);
+      win.raise();
+    } catch (e) {}
+    applyLayout(scr, { forceResize: true, raiseActive: true, focusActive: true });
+    notifyToast(`Restored ${shortName} (${sizeLabel})`, 1.2);
+    return;
+  }
+
+  if (!STATE.fakeNotionWM) {
+    const returnPlacement: WindowPlacement | null =
+      preLoc && preLoc.type === 'workspace'
+        ? {
+            screenId: preLoc.screenState.screenId,
+            isScratchpad: false,
+            wsIndex: preLoc.workspace.index,
+            frameId: preLoc.frame.id,
+          }
+        : preLoc && preLoc.type === 'scratchpad'
+        ? {
+            screenId: preLoc.screenState.screenId,
+            isScratchpad: true,
+            wsIndex: preLoc.screenState.activeWsIndex,
+            frameId: preLoc.frame.id,
+          }
+        : null;
+    detachWindowEverywhere(h);
+    STATE.floating.add(h);
+    const ss = getScreenState(scr);
+    const vm = ss ? getFocusedVirtualMonitor(ss) : null;
+    const isSp = Boolean(ss && ss.scratchpad.visible && ss.scratchpad.focused);
+    const wsIndex = vm ? vm.wsIndex : ss ? ss.activeWsIndex : 0;
+    if (ss) {
+      meta.lastPlacement = {
+        screenId: ss.screenId,
+        isScratchpad: isSp,
+        wsIndex,
+        frameId: '',
+      };
+    }
+    meta.floatRect = { ...targetRect };
+    meta.returnPlacement = returnPlacement;
+    meta.lastAppliedRect = { ...targetRect };
+    recordWindowFocus(h);
+    try {
+      win.setFrame(targetRect);
+      win.raise();
+    } catch (e) {}
+    applyLayout(scr, { forceResize: false, raiseActive: true, focusActive: true });
+    notifyToast(`Restored ${shortName} -> float (${sizeLabel})`, 1.2);
+    return;
+  }
+
+  if (ctx.isScratchpad || (preLoc && preLoc.type === 'scratchpad')) {
+    notifyToast('Scratchpad clients stay tiled in fakeNotionWM', 1.2);
+    return;
+  }
+
+  const returnPlacement: WindowPlacement | null =
+    preLoc && preLoc.type === 'workspace'
+      ? {
+          screenId: preLoc.screenState.screenId,
+          isScratchpad: false,
+          wsIndex: preLoc.workspace.index,
+          frameId: preLoc.frame.id,
+        }
+      : null;
+
+  const floatFrames = ensureContextFloatingFrames(ctx);
+  const ff = createFloatingFrameNode({ ...targetRect });
+  floatFrames.push(ff);
+  attachWindowToFrame(win, ff);
+  ctx.activeFloatingFrameId = ff.id;
+  recordWindowFocus(h);
+  meta.floatRect = { ...targetRect };
+  meta.pseudoFloatRect = { ...targetRect };
+  meta.returnPlacement = returnPlacement;
+  meta.lastAppliedRect = null;
+  applyLayout(scr, { forceResize: true, raiseActive: true, focusActive: true });
+  notifyToast(`Restored ${shortName} -> ${ff.id} (${sizeLabel})`, 1.2);
+}
+
+function resolveWindowReturnFrame(ctx: TreeContext, h: number): FrameNode | null {
+  const ret = STATE.windows[h]?.returnPlacement;
+  if (
+    ret &&
+    ret.frameId &&
+    (!ret.screenId || ret.screenId === ctx.screenState.screenId) &&
+    (ctx.isScratchpad
+      ? ret.isScratchpad
+      : !ret.isScratchpad && Boolean(ctx.workspace && ret.wsIndex === ctx.workspace.index))
+  ) {
+    const found = findFrameById(ctx.root, ret.frameId);
+    if (found) return found;
+  }
+  return findFrameById(ctx.root, ctx.activeFrameId) || getLeafFrames(ctx.root)[0] || null;
+}
+
+/**
+ * Inverse of `float_restore`: returns the focused floating window back to its
+ * saved `returnPlacement` tiled frame (or the active tiled frame).
+ */
+export function tileRestoreFocusedWindow(): void {
+  const win = getActiveContextWindow();
+  if (!win) return;
+  const h = registerWindow(win);
+  if (!h) return;
+  const meta = STATE.windows[h];
+  if (!meta) return;
+  const scr = win.screen() || currentScreen();
+  if (!scr) return;
+
+  if (!STATE.floating.has(h)) {
+    notifyToast('Focused window is already tiled (use geom-tile-restore to snap geometry)', 1.2);
+    return;
+  }
+
+  const ctx = getActiveTreeContext(scr);
+  const dest = resolveWindowReturnFrame(ctx, h);
+  if (!dest) return;
+
+  STATE.shaded.delete(h);
+  STATE.pseudotiled.delete(h);
+  meta.floatMaxH = null;
+  meta.floatMaxV = null;
+  meta.pseudoFloatRect = null;
+  meta.lastAppliedRect = null;
+
+  attachWindowToFrame(win, dest);
+  ctx.activeFrameId = dest.id;
+  ctx.activeFloatingFrameId = null;
+  meta.returnPlacement = null;
+  recordWindowFocus(h);
+
+  const shortName = getWindowShortName(h).slice(0, 18);
+  dlog('float', () => `tile_restore #${h} -> ${dest.id} ${fmtWin(win)}`);
+  applyLayout(scr, { forceResize: true, raiseActive: true, focusActive: true });
+  notifyToast(`Tiled ${shortName} -> ${dest.id}`, 1.2);
+}
+
+/**
+ * Clears shade/pseudotile on the focused tiled window and forces its exact
+ * tiled frame geometry to be re-applied.
+ */
+export function geomTileRestoreFocusedWindow(): void {
+  const win = getActiveContextWindow();
+  if (!win) return;
+  const h = registerWindow(win);
+  if (!h) return;
+  const meta = STATE.windows[h];
+  if (!meta) return;
+  const scr = win.screen() || currentScreen();
+  if (!scr) return;
+
+  if (STATE.floating.has(h)) {
+    notifyToast('Focused window is floating (use tile-restore to tile it)', 1.2);
+    return;
+  }
+
+  STATE.shaded.delete(h);
+  STATE.pseudotiled.delete(h);
+  meta.floatMaxH = null;
+  meta.floatMaxV = null;
+  meta.pseudoFloatRect = null;
+  meta.lastAppliedRect = null;
+
+  const shortName = getWindowShortName(h).slice(0, 18);
+  dlog('float', () => `geom_tile_restore #${h} ${fmtWin(win)}`);
+  applyLayout(scr, { forceResize: true, raiseActive: true, focusActive: true });
+  notifyToast(`Restored tiled geometry: ${shortName}`, 1.1);
 }
 
 function jumpToUrgentWindow(

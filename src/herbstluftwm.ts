@@ -4,6 +4,7 @@ import { dlog, fmtCtx } from './debug';
 import { notifyToast, renderFrameTabBars, renderPersistentHUD } from './hud';
 import { applyLayout, cancelPendingFocusAssert, focusWindowReliably, parkWindow, unparkWindow } from './layout';
 import { resolveRuleFloatRectForHash, resolveRulePseudotileRectForHash } from './rules';
+import { clampRestoreRectToConnectedScreens } from './restoreLedger';
 import { saveUserPrefs } from './userPrefs';
 import {
   STATE,
@@ -346,6 +347,267 @@ export function hlwmToggleWorkspaceFloating(): void {
     applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
     notifyToast(`${ws.name}: Floating mode (tag floating)`, 1.2);
   }
+}
+
+/**
+ * Switches the active workspace (or focused Scratchpad) into floating mode (`ws.floating = true`)
+ * and restores every window/client in it back to its original pre-WM size & position.
+ */
+export function hlwmWorkspaceFloatRestore(): void {
+  const scr = currentScreen();
+  const ss = getScreenState(scr);
+  if (!scr || !ss) return;
+
+  const restoreHashToOriginal = (h: number, applyImmediately: boolean): Rectangle | null => {
+    const meta = STATE.windows[h];
+    if (!meta || !meta.win) return null;
+    STATE.shaded.delete(h);
+    meta.floatMaxH = null;
+    meta.floatMaxV = null;
+    meta.pseudoFloatRect = null;
+    const preferredScreenId = meta.lastPlacement?.screenId || scr.identifier();
+    const targetRect = clampRestoreRectToConnectedScreens(
+      meta.initialRect || meta.floatRect,
+      preferredScreenId,
+      scr
+    );
+    meta.floatRect = { ...targetRect };
+    meta.lastAppliedRect = null;
+    if (applyImmediately) {
+      try {
+        unparkWindow(h);
+        meta.win.setFrame(targetRect);
+        meta.lastAppliedRect = { ...targetRect };
+      } catch (e) {}
+    }
+    return targetRect;
+  };
+
+  if (ss.scratchpad.visible && ss.scratchpad.focused) {
+    const sp = ss.scratchpad;
+    sp.floating = true;
+    sp.zoomed = false;
+    const handled = new Set<number>();
+    for (const f of getLeafFrames(sp.root)) {
+      for (const h of f.tabs) {
+        if (handled.has(h)) continue;
+        if (restoreHashToOriginal(h, false)) handled.add(h);
+      }
+    }
+    for (const ff of getContainerFloatingFrames(sp)) {
+      let activeRect: Rectangle | null = null;
+      for (let i = 0; i < ff.tabs.length; i++) {
+        const h = ff.tabs[i];
+        const r = restoreHashToOriginal(h, false);
+        if (r) {
+          handled.add(h);
+          if (i === ff.activeTab || !activeRect) activeRect = r;
+        }
+      }
+      if (activeRect) {
+        ff.floatRect = { ...activeRect };
+        ff.floatMaxH = null;
+        ff.floatMaxV = null;
+      }
+    }
+    for (const h of Array.from(STATE.floating)) {
+      if (handled.has(h)) continue;
+      const lp = STATE.windows[h]?.lastPlacement;
+      if (lp && lp.isScratchpad && (!lp.screenId || lp.screenId === ss.screenId)) {
+        if (restoreHashToOriginal(h, true)) handled.add(h);
+      }
+    }
+    dlog('float', () => `FLOAT-SP restore (${handled.size} windows)`);
+    applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+    notifyToast(`Scratchpad: Floating + restored ${handled.size} window(s)`, 1.4);
+    return;
+  }
+
+  const ws = getActiveWorkspace(ss);
+  ws.floating = true;
+  ws.zoomed = false;
+  const handled = new Set<number>();
+
+  for (const f of getLeafFrames(ws.root)) {
+    for (const h of f.tabs) {
+      if (handled.has(h)) continue;
+      if (restoreHashToOriginal(h, false)) {
+        if (STATE.windows[h]) {
+          STATE.windows[h].returnPlacement = {
+            screenId: ss.screenId,
+            isScratchpad: false,
+            wsIndex: ws.index,
+            frameId: f.id,
+          };
+        }
+        handled.add(h);
+      }
+    }
+  }
+
+  for (const ff of getContainerFloatingFrames(ws)) {
+    let activeRect: Rectangle | null = null;
+    for (let i = 0; i < ff.tabs.length; i++) {
+      const h = ff.tabs[i];
+      const r = restoreHashToOriginal(h, false);
+      if (r) {
+        handled.add(h);
+        if (STATE.fakeNotionWM && STATE.windows[h]) {
+          STATE.windows[h].pseudoFloatRect = { ...r };
+        }
+        if (i === ff.activeTab || !activeRect) activeRect = r;
+      }
+    }
+    if (activeRect) {
+      ff.floatRect = { ...activeRect };
+      ff.floatMaxH = null;
+      ff.floatMaxV = null;
+    }
+  }
+
+  for (const h of Array.from(STATE.floating)) {
+    if (handled.has(h)) continue;
+    const lp = STATE.windows[h]?.lastPlacement;
+    if (lp && !lp.isScratchpad && (!lp.screenId || lp.screenId === ss.screenId) && lp.wsIndex === ws.index) {
+      if (restoreHashToOriginal(h, true)) handled.add(h);
+    }
+  }
+
+  if (STATE.fakeNotionWM) {
+    const beforeCount = getContainerFloatingFrames(ws).length;
+    convertFloatingContainerTabsToFrames(ws, getEffectivePhysicalBounds(ss, scr.flippedVisibleFrame(), scr));
+    const ffList = getContainerFloatingFrames(ws);
+    for (let i = beforeCount; i < ffList.length; i++) {
+      const ff = ffList[i];
+      const ah = ff.tabs[ff.activeTab] ?? ff.tabs[0];
+      const orig = ah ? STATE.windows[ah]?.floatRect : null;
+      if (orig) {
+        ff.floatRect = { ...orig };
+        if (STATE.windows[ah]) STATE.windows[ah].pseudoFloatRect = { ...orig };
+      }
+    }
+  }
+
+  dlog('float', () => `FLOAT-WS restore ${ws.name} (${handled.size} windows)`);
+  applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+  notifyToast(`${ws.name}: Floating + restored ${handled.size} window(s)`, 1.4);
+}
+
+/**
+ * Inverse of `workspace_float_restore`: switches the active workspace (or focused Scratchpad)
+ * back to tiling mode (`floating = false`) and re-tiles all its floating frames and per-client
+ * floating windows back into their saved `returnPlacement` tiled frames (or active tiled frame).
+ */
+export function hlwmWorkspaceTileRestore(): void {
+  const scr = currentScreen();
+  const ss = getScreenState(scr);
+  if (!scr || !ss) return;
+
+  const ctx = getActiveTreeContext(scr);
+  const owner = ctx.isScratchpad ? ctx.screenState.scratchpad : ctx.workspace;
+  if (!owner) return;
+
+  const resolveReturnFrame = (h: number): FrameNode | null => {
+    const ret = STATE.windows[h]?.returnPlacement;
+    if (
+      ret &&
+      ret.frameId &&
+      (!ret.screenId || ret.screenId === ctx.screenState.screenId) &&
+      (ctx.isScratchpad
+        ? ret.isScratchpad
+        : !ret.isScratchpad && Boolean(ctx.workspace && ret.wsIndex === ctx.workspace.index))
+    ) {
+      const found = findFrameById(ctx.root, ret.frameId);
+      if (found) return found;
+    }
+    return findFrameById(ctx.root, ctx.activeFrameId) || getLeafFrames(ctx.root)[0] || null;
+  };
+
+  let tiledCount = 0;
+
+  for (const f of getLeafFrames(owner.root)) {
+    for (const h of f.tabs) {
+      const meta = STATE.windows[h];
+      if (!meta || !meta.win) continue;
+      if (owner.floating) {
+        try {
+          const live = meta.win.frame();
+          if (live && live.width >= 100 && live.height >= 60) {
+            meta.floatRect = { ...live };
+          }
+        } catch (e) {}
+      }
+      STATE.shaded.delete(h);
+      STATE.pseudotiled.delete(h);
+      meta.floatMaxH = null;
+      meta.floatMaxV = null;
+      meta.pseudoFloatRect = null;
+      meta.lastAppliedRect = null;
+      tiledCount += 1;
+    }
+  }
+
+  const ffList = [...getContainerFloatingFrames(owner)];
+  for (const ff of ffList) {
+    const hashes = [...ff.tabs];
+    for (const h of hashes) {
+      const meta = STATE.windows[h];
+      if (!meta || !meta.win) continue;
+      const dest = resolveReturnFrame(h);
+      if (!dest) continue;
+      STATE.shaded.delete(h);
+      STATE.pseudotiled.delete(h);
+      meta.floatMaxH = null;
+      meta.floatMaxV = null;
+      meta.pseudoFloatRect = null;
+      meta.lastAppliedRect = null;
+      attachWindowToFrame(meta.win, dest);
+      meta.returnPlacement = null;
+      tiledCount += 1;
+    }
+  }
+  if (owner.floatingFrames) {
+    owner.floatingFrames = owner.floatingFrames.filter((ff) => ff.tabs.length > 0);
+  }
+
+  for (const h of Array.from(STATE.floating)) {
+    const meta = STATE.windows[h];
+    if (!meta || !meta.win) continue;
+    const lp = meta.lastPlacement;
+    const matchesContainer = ctx.isScratchpad
+      ? Boolean(lp && lp.isScratchpad && (!lp.screenId || lp.screenId === ss.screenId))
+      : Boolean(
+          lp &&
+            !lp.isScratchpad &&
+            (!lp.screenId || lp.screenId === ss.screenId) &&
+            ctx.workspace &&
+            lp.wsIndex === ctx.workspace.index
+        );
+    if (!matchesContainer) continue;
+    const dest = resolveReturnFrame(h);
+    if (!dest) continue;
+    STATE.shaded.delete(h);
+    STATE.pseudotiled.delete(h);
+    meta.floatMaxH = null;
+    meta.floatMaxV = null;
+    meta.pseudoFloatRect = null;
+    meta.lastAppliedRect = null;
+    attachWindowToFrame(meta.win, dest);
+    meta.returnPlacement = null;
+    tiledCount += 1;
+  }
+
+  owner.floating = false;
+  owner.activeFloatingFrameId = null;
+  dlog(
+    'float',
+    () => `workspace_tile_restore (${ctx.isScratchpad ? 'Scratchpad' : ctx.workspace?.name || 'WS'}, ${tiledCount} windows)`
+  );
+  applyLayout(scr, { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true });
+  notifyToast(
+    `${ctx.isScratchpad ? 'Scratchpad' : ctx.workspace?.name || 'Workspace'}: Tiling restored (${tiledCount})`,
+    1.3
+  );
 }
 
 export function getFocusedFloatingWindow(): { win: Window; hash: number; screen: Screen } | null {

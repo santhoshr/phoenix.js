@@ -14,6 +14,9 @@ import {
   scrollActiveFrameTabs,
   splitActiveFrame,
   switchTabInActiveFrame,
+  geomTileRestoreFocusedWindow,
+  restoreWindowToOriginalSize,
+  tileRestoreFocusedWindow,
   toggleFloatFocusedWindow,
   toggleMaximizeFrameDirection,
   toggleScratchpad,
@@ -67,6 +70,8 @@ import {
   hlwmToggleFloatingFocused,
   hlwmTogglePseudotile,
   hlwmToggleWorkspaceFloating,
+  hlwmWorkspaceFloatRestore,
+  hlwmWorkspaceTileRestore,
   hlwmToggleWorkspaceZoom,
   hlwmToggleZenMode,
   hlwmTransposeTree,
@@ -234,37 +239,37 @@ const NEVER_RECORDED_CALLBACKS = new WeakSet<() => void>();
 
 export const NAV_ACTION_NAMES = new Set<string>([
   'focus',
-  'focus_edge',
-  'floating_focused',
-  'cycle_all',
-  'cycle_tab',
-  'cycle_frame',
+  'focus-edge',
+  'floating-focused',
+  'cycle-all',
+  'cycle-tab',
+  'cycle-frame',
   'cycle',
-  'jump_urgent',
-  'notion_tab',
-  'notion_sub',
-  'focus_tab',
-  'scroll_tabs',
-  'last_win',
-  'use_ws',
-  'cycle_ws',
-  'prev_ws',
-  'cycle_monitor',
-  'focus_screen',
-  'toggle_vm',
+  'jump-urgent',
+  'notion-tab',
+  'notion-sub',
+  'focus-tab',
+  'scroll-tabs',
+  'last-win',
+  'use-ws',
+  'cycle-ws',
+  'prev-ws',
+  'cycle-monitor',
+  'focus-screen',
+  'toggle-vm',
 ]);
 
 export const NON_REPEATABLE_ACTION_NAMES = new Set<string>([
   ...NAV_ACTION_NAMES,
   'goto',
   'help',
-  'command_panel',
-  'rules_panel',
-  'repeat_last',
-  'repeat_nav',
-  'vm_menu',
-  'ws_menu',
-  'window_keybind',
+  'command-panel',
+  'rules-panel',
+  'repeat-last',
+  'repeat-nav',
+  'vm-menu',
+  'ws-menu',
+  'window-keybind',
   'pause',
   'passthrough',
 ]);
@@ -480,7 +485,7 @@ function resetCurrentWorkspaceOrScratchpad(): void {
 }
 
 function registerSharedKeybindings(): void {
-  // --- Screen, Virtual Monitors & Workspaces (navigation — ignored by repeat_last) ---
+  // --- Screen, Virtual Monitors & Workspaces (navigation — ignored by repeat-last) ---
   bindNavKey(
     'escape',
     MOD,
@@ -489,7 +494,7 @@ function registerSharedKeybindings(): void {
       const scr = currentScreen();
       if (scr) focusScreen(scr.next());
     },
-    'cycle_monitor next'
+    'cycle-monitor next'
   );
   bindNavKey(
     'escape',
@@ -499,14 +504,14 @@ function registerSharedKeybindings(): void {
       const scr = currentScreen();
       if (scr) focusScreen(scr.previous());
     },
-    'cycle_monitor prev'
+    'cycle-monitor prev'
   );
 
   for (let i = 1; i <= 9; i++) {
     const wsIdx = i - 1;
-    bindNavKey(String(i), MOD, () => switchToWorkspace(wsIdx), `use_ws ${i}`);
+    bindNavKey(String(i), MOD, () => switchToWorkspace(wsIdx), `use-ws ${i}`);
   }
-  bindNavKey('0', MOD, () => switchToWorkspace(9), 'use_ws 10');
+  bindNavKey('0', MOD, () => switchToWorkspace(9), 'use-ws 10');
 
   bindNavKey(
     'f1',
@@ -515,7 +520,7 @@ function registerSharedKeybindings(): void {
       const s = Screen.all()[0];
       if (s) focusScreen(s);
     },
-    'focus_screen 1'
+    'focus-screen 1'
   );
   bindNavKey(
     'f2',
@@ -524,7 +529,7 @@ function registerSharedKeybindings(): void {
       const s = Screen.all()[1];
       if (s) focusScreen(s);
     },
-    'focus_screen 2'
+    'focus-screen 2'
   );
   bindNavKey(
     'f3',
@@ -533,18 +538,18 @@ function registerSharedKeybindings(): void {
       const s = Screen.all()[2];
       if (s) focusScreen(s);
     },
-    'focus_screen 3'
+    'focus-screen 3'
   );
 
-  bindNavKey('`', MOD, () => cycleWorkspace(1), 'cycle_ws next');
-  bindNavKey('`', ALTMOD, () => cycleWorkspace(-1), 'cycle_ws prev');
+  bindNavKey('`', MOD, () => cycleWorkspace(1), 'cycle-ws next');
+  bindNavKey('`', ALTMOD, () => cycleWorkspace(-1), 'cycle-ws prev');
 
   // Restore layouts / Unified Save ALL (layouts, VMs, floating, & window map)
-  bindKey('f5', MOD, () => restoreSavedLayout(false), 'restore_layout');
-  bindKey('f5', ALTMOD, () => saveCurrentLayout(), 'save_all');
+  bindKey('f5', MOD, () => restoreSavedLayout(false), 'restore-layout');
+  bindKey('f5', ALTMOD, () => saveCurrentLayout(), 'save-all');
 
   // Restore/place open windows into saved workspaces & frames / Save common user prefs
-  bindKey('f6', MOD, () => restoreWindowAssignments(false), 'restore_windows');
+  bindKey('f6', MOD, () => restoreWindowAssignments(false), 'restore-windows');
   bindKey(
     'f6',
     ALTMOD,
@@ -555,33 +560,33 @@ function registerSharedKeybindings(): void {
         1.6
       );
     },
-    'save_prefs'
+    'save-prefs'
   );
 
   // Restore + launch closed/unavailable apps into matching workspaces & frames
-  bindKey('f7', MOD, () => restoreAndLaunchWindowAssignments(false), 'launch_windows');
+  bindKey('f7', MOD, () => restoreAndLaunchWindowAssignments(false), 'launch-windows');
 
   // Virtual Monitors (no mirroring: 1 unique workspace per monitor)
-  bindMetaMenuKey('f8', MOD, () => queryVirtualMonitor(), 'vm_menu');
+  bindMetaMenuKey('f8', MOD, () => queryVirtualMonitor(), 'vm-menu');
   bindKey('f8', ALTMOD, () => virtualizeOrDockCurrentWorkspace(), 'virtualize');
-  bindKey('f8', CTRLMOD, () => enterMonitorLayoutMode(), 'monitor_layout');
+  bindKey('f8', CTRLMOD, () => enterMonitorLayoutMode(), 'monitor-layout');
 
   // Query/rename workspace; Reset workspace (or Scratchpad when open)
-  bindMetaMenuKey('f9', MOD, () => queryWorkspace(), 'ws_menu');
-  bindKey('f9', ALTMOD, () => resetCurrentWorkspaceOrScratchpad(), 'reset_ws');
+  bindMetaMenuKey('f9', MOD, () => queryWorkspace(), 'ws-menu');
+  bindKey('f9', ALTMOD, () => resetCurrentWorkspaceOrScratchpad(), 'reset-ws');
 
   // Shared utilities
   bindKey('return', MOD, () => launchTerminal(), 'terminal');
   bindMetaMenuKey('g', MOD, () => queryGoToWindow(), 'goto');
   bindKey('g', ALTMOD, () => queryPullWindowToActiveFrame(), 'pull');
-  bindKey('g', CTRLMOD, () => querySendWindowToWorkspace(), 'send_ws');
-  bindMetaMenuKey('k', CTRLALTMOD, () => queryBindWindowKeybind(), 'window_keybind');
+  bindKey('g', CTRLMOD, () => querySendWindowToWorkspace(), 'send-ws');
+  bindMetaMenuKey('k', CTRLALTMOD, () => queryBindWindowKeybind(), 'window-keybind');
   bindKey('m', MOD, () => queryShellCommand(), 'shell');
   bindKey('/', MOD, openHelpHandler, 'help');
-  bindKey('/', ALTMOD, openCommandPanelHandler, 'command_panel');
-  bindKey('/', CTRLMOD, openRulesPanelHandler, 'rules_panel');
-  bindKey('.', ALTMOD, repeatLastExecutedAction, 'repeat_last');
-  bindKey('.', CTRLMOD, repeatLastNavAction, 'repeat_nav');
+  bindKey('/', ALTMOD, openCommandPanelHandler, 'command-panel');
+  bindKey('/', CTRLMOD, openRulesPanelHandler, 'rules-panel');
+  bindKey('.', ALTMOD, repeatLastExecutedAction, 'repeat-last');
+  bindKey('.', CTRLMOD, repeatLastNavAction, 'repeat-nav');
   bindKey(
     'u',
     ALTMOD,
@@ -598,13 +603,13 @@ function registerSharedKeybindings(): void {
     () => {
       toggleTabBarsOrHlwmTitles();
     },
-    'tab_bars'
+    'tab-bars'
   );
 
   // Tags (work in both modes)
   bindKey('t', MOD, () => toggleTagFocusedWindow(), 'tag');
-  bindKey('t', ALTMOD, () => clearAllTags(), 'clear_tags');
-  bindKey('n', MOD, () => attachTaggedWindowsToActiveFrame(), 'attach_tags');
+  bindKey('t', ALTMOD, () => clearAllTags(), 'clear-tags');
+  bindKey('n', MOD, () => attachTaggedWindowsToActiveFrame(), 'attach-tags');
 }
 
 function registerNotionWMKeybindings(): void {
@@ -617,13 +622,13 @@ function registerNotionWMKeybindings(): void {
         const screens = Screen.all();
         if (screens[idx]) focusScreen(screens[idx]);
       },
-      `focus_screen ${i}`
+      `focus-screen ${i}`
     );
   }
 
   // Forward / Backward horizontal or top-level circulate (raboof/notion META+Tab / ALTMETA+Tab)
-  bindNavKey('tab', MOD, () => notionCycleHorizontalOrTopLevel(1), 'notion_tab next');
-  bindNavKey('tab', ALTMOD, () => notionCycleHorizontalOrTopLevel(-1), 'notion_tab prev');
+  bindNavKey('tab', MOD, () => notionCycleHorizontalOrTopLevel(1), 'notion-tab next');
+  bindNavKey('tab', ALTMOD, () => notionCycleHorizontalOrTopLevel(-1), 'notion-tab prev');
 
   // Raise focused object
   bindKey(
@@ -638,7 +643,7 @@ function registerNotionWMKeybindings(): void {
 
   // Scratchpad
   bindKey('space', MOD, () => toggleScratchpad(), 'scratchpad');
-  bindKey('space', ALTMOD, () => moveFocusedWindowToOrFromScratchpad(), 'scratchpad_move');
+  bindKey('space', ALTMOD, () => moveFocusedWindowToOrFromScratchpad(), 'scratchpad-move');
 
   // Client windows
   bindKey(
@@ -663,35 +668,35 @@ function registerNotionWMKeybindings(): void {
   bindKey('s', ALTMOD, () => toggleShadeFocusedWindow(), 'shade');
 
   // Frames & Tabs
-  bindKey('r', MOD, () => enterResizeMode(), 'resize_mode');
-  bindKey('h', MOD, () => toggleMaximizeFrameDirection('v'), 'max_frame h');
-  bindKey('v', MOD, () => toggleMaximizeFrameDirection('h'), 'max_frame v');
+  bindKey('r', MOD, () => enterResizeMode(), 'resize-mode');
+  bindKey('h', MOD, () => toggleMaximizeFrameDirection('v'), 'max-frame h');
+  bindKey('v', MOD, () => toggleMaximizeFrameDirection('h'), 'max-frame v');
 
-  bindNavKey('a', MOD, () => switchTabInActiveFrame(0, false), 'focus_tab 1');
-  bindNavKey('s', MOD, () => switchTabInActiveFrame(1, false), 'focus_tab 2');
-  bindNavKey('d', MOD, () => switchTabInActiveFrame(2, false), 'focus_tab 3');
-  bindNavKey('f', MOD, () => switchTabInActiveFrame(3, false), 'focus_tab 4');
+  bindNavKey('a', MOD, () => switchTabInActiveFrame(0, false), 'focus-tab 1');
+  bindNavKey('s', MOD, () => switchTabInActiveFrame(1, false), 'focus-tab 2');
+  bindNavKey('d', MOD, () => switchTabInActiveFrame(2, false), 'focus-tab 3');
+  bindNavKey('f', MOD, () => switchTabInActiveFrame(3, false), 'focus-tab 4');
 
-  bindNavKey('.', MOD, () => switchTabInActiveFrame(1, true), 'cycle_tab next');
-  bindNavKey(',', MOD, () => switchTabInActiveFrame(-1, true), 'cycle_tab prev');
+  bindNavKey('.', MOD, () => switchTabInActiveFrame(1, true), 'cycle-tab next');
+  bindNavKey(',', MOD, () => switchTabInActiveFrame(-1, true), 'cycle-tab prev');
 
-  bindNavKey(']', ALTMOD, () => scrollActiveFrameTabs(1), 'scroll_tabs next');
-  bindNavKey('[', ALTMOD, () => scrollActiveFrameTabs(-1), 'scroll_tabs prev');
-  bindKey(']', MOD, () => moveTabInActiveFrame(1), 'move_tab next');
-  bindKey('[', MOD, () => moveTabInActiveFrame(-1), 'move_tab prev');
+  bindNavKey(']', ALTMOD, () => scrollActiveFrameTabs(1), 'scroll-tabs next');
+  bindNavKey('[', ALTMOD, () => scrollActiveFrameTabs(-1), 'scroll-tabs prev');
+  bindKey(']', MOD, () => moveTabInActiveFrame(1), 'move-tab next');
+  bindKey('[', MOD, () => moveTabInActiveFrame(-1), 'move-tab prev');
 
   // Tilings (raboof/notion cfg_tiling.lua: META+W/ALTMETA+W down/up, META+I columns, ALTMETA+I rows)
-  bindNavKey('w', MOD, () => notionCycleVerticalSubLevel(1), 'notion_sub next');
-  bindNavKey('w', ALTMOD, () => notionCycleVerticalSubLevel(-1), 'notion_sub prev');
+  bindNavKey('w', MOD, () => notionCycleVerticalSubLevel(1), 'notion-sub next');
+  bindNavKey('w', ALTMOD, () => notionCycleVerticalSubLevel(-1), 'notion-sub prev');
   bindKey('i', MOD, () => splitActiveFrame('v'), 'split v');
   bindKey('i', ALTMOD, () => splitActiveFrame('h'), 'split h');
   bindKey('x', MOD, () => destroyActiveFrame(), 'remove');
-  bindKey('x', ALTMOD, () => createRootFrame(), 'create_frame');
-  bindKey('b', ALTMOD, () => createRootFrame(), 'create_frame');
+  bindKey('x', ALTMOD, () => createRootFrame(), 'create-frame');
+  bindKey('b', ALTMOD, () => createRootFrame(), 'create-frame');
   bindKey('n', ALTMOD, () => queryPullWindowToActiveFrame(), 'pull');
 
   // Utilities
-  bindNavKey('o', MOD, () => jumpToNextUrgent(), 'jump_urgent');
+  bindNavKey('o', MOD, () => jumpToNextUrgent(), 'jump-urgent');
   bindKey('j', MOD, () => queryShellCommand(), 'shell');
   bindKey(
     'l',
@@ -699,7 +704,7 @@ function registerNotionWMKeybindings(): void {
     () => {
       lockScreen();
     },
-    'lock_screen'
+    'lock-screen'
   );
   bindKey('d', ALTMOD, () => toggleFloatFocusedWindow(), 'float');
 }
@@ -708,11 +713,11 @@ function registerHerbstluftWMKeybindings(): void {
   // Move focused window to workspace 1..10 (ALTMETA + 1..9, 0 -> move_index)
   for (let i = 1; i <= 9; i++) {
     const wsIdx = i - 1;
-    bindKey(String(i), ALTMOD, () => hlwmMoveFocusedWindowToWorkspace(wsIdx), `move_ws ${i}`);
+    bindKey(String(i), ALTMOD, () => hlwmMoveFocusedWindowToWorkspace(wsIdx), `move-ws ${i}`);
   }
-  bindKey('0', ALTMOD, () => hlwmMoveFocusedWindowToWorkspace(9), 'move_ws 10');
+  bindKey('0', ALTMOD, () => hlwmMoveFocusedWindowToWorkspace(9), 'move-ws 10');
 
-  // Directional focus: META + H/J/K/L & META + Arrows (navigation — ignored by repeat_last)
+  // Directional focus: META + H/J/K/L & META + Arrows (navigation — ignored by repeat-last)
   bindNavKey('h', MOD, () => hlwmFocusDirection('left'), 'focus left');
   bindNavKey('j', MOD, () => hlwmFocusDirection('down'), 'focus down');
   bindNavKey('k', MOD, () => hlwmFocusDirection('up'), 'focus up');
@@ -748,33 +753,33 @@ function registerHerbstluftWMKeybindings(): void {
   bindKey('o', ALTMOD, () => hlwmSplitExplode(), 'explode');
   bindKey('space', CTRLMOD, () => hlwmSplitExplode(), 'explode');
   bindKey('r', MOD, () => destroyActiveFrame(), 'remove');
-  bindKey('r', ALTMOD, () => enterResizeMode(), 'resize_mode');
+  bindKey('r', ALTMOD, () => enterResizeMode(), 'resize-mode');
 
   // Cycle frame layout algorithm: vertical -> horizontal -> max -> grid
-  bindKey('space', MOD, () => hlwmCycleLayout(), 'cycle_layout');
+  bindKey('space', MOD, () => hlwmCycleLayout(), 'cycle-layout');
 
   // Scratchpad (META+S toggle, ALTMETA+Space move to/from Scratchpad) & Tag Floating (ALTMETA+S)
   bindKey('s', MOD, () => toggleScratchpad(), 'scratchpad');
-  bindKey('space', ALTMOD, () => moveFocusedWindowToOrFromScratchpad(), 'scratchpad_move');
-  bindKey('s', ALTMOD, () => hlwmToggleWorkspaceFloating(), 'workspace_float');
+  bindKey('space', ALTMOD, () => moveFocusedWindowToOrFromScratchpad(), 'scratchpad-move');
+  bindKey('s', ALTMOD, () => hlwmToggleWorkspaceFloating(), 'workspace-float');
 
   // Workspace zoom (tmux-style), native fullscreen, client floating, pseudotile & LIFO minimize/unminimize
   bindKey('f', MOD, () => hlwmToggleWorkspaceZoom(), 'zoom');
   bindKey('f', ALTMOD, () => toggleNativeFullScreen(), 'fullscreen');
   bindKey('f', CTRLMOD, () => toggleFloatFocusedWindow(), 'float');
   bindKey('p', MOD, () => hlwmTogglePseudotile(), 'pseudotile');
-  bindKey('p', ALTMOD, () => hlwmCycleFramePseudotile(), 'cycle_frame_pseudotile');
+  bindKey('p', ALTMOD, () => hlwmCycleFramePseudotile(), 'cycle-frame-pseudotile');
   bindKey('m', ALTMOD, () => hlwmMinimizeFocusedWindow(), 'minimize');
   bindKey('m', CTRLMOD, () => hlwmUnminimizeLastWindow(), 'unminimize');
 
-  // Cycle windows & workspaces (navigation — ignored by repeat_last)
-  bindNavKey('tab', MOD, () => hlwmCycleAllWindows(1), 'cycle_all next');
-  bindNavKey('tab', ALTMOD, () => hlwmCycleAllWindows(-1), 'cycle_all prev');
+  // Cycle windows & workspaces (navigation — ignored by repeat-last)
+  bindNavKey('tab', MOD, () => hlwmCycleAllWindows(1), 'cycle-all next');
+  bindNavKey('tab', ALTMOD, () => hlwmCycleAllWindows(-1), 'cycle-all prev');
   bindNavKey('c', MOD, () => hlwmCycle(1), 'cycle next');
   bindKey('c', ALTMOD, () => closeActiveWindow(), 'close');
-  bindNavKey('.', MOD, () => cycleWorkspace(1), 'cycle_ws next');
-  bindNavKey(',', MOD, () => cycleWorkspace(-1), 'cycle_ws prev');
-  bindNavKey('i', MOD, () => jumpToNextUrgent(), 'jump_urgent');
+  bindNavKey('.', MOD, () => cycleWorkspace(1), 'cycle-ws next');
+  bindNavKey(',', MOD, () => cycleWorkspace(-1), 'cycle-ws prev');
+  bindNavKey('i', MOD, () => jumpToNextUrgent(), 'jump-urgent');
   bindNavKey(
     'delete',
     MOD,
@@ -783,7 +788,7 @@ function registerHerbstluftWMKeybindings(): void {
       const scr = currentScreen();
       if (scr) focusScreen(scr.next());
     },
-    'cycle_monitor next'
+    'cycle-monitor next'
   );
 
   bindKey('z', MOD, () => toggleShadeFocusedWindow(), 'shade');
@@ -820,7 +825,7 @@ function registerFakeNotionWMKeybindings(): void {
   bindKey('space', CTRLMOD, () => hlwmSplitExplode(), 'explode');
   bindKey('f', CTRLMOD, () => toggleFloatFocusedWindow(), 'float');
   bindKey('p', MOD, () => hlwmTogglePseudotile(), 'pseudotile');
-  bindKey('p', ALTMOD, () => hlwmCycleFramePseudotile(), 'cycle_frame_pseudotile');
+  bindKey('p', ALTMOD, () => hlwmCycleFramePseudotile(), 'cycle-frame-pseudotile');
   bindKey('m', ALTMOD, () => hlwmMinimizeFocusedWindow(), 'minimize');
   bindKey('m', CTRLMOD, () => hlwmUnminimizeLastWindow(), 'unminimize');
 }
@@ -1007,7 +1012,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     },
   },
   {
-    name: 'reset_size',
+    name: 'reset-size',
     defaultKeys: 'Resize Mode: =',
     desc: 'Reset focused floating/pseudotile size, nearest split to 50/50, or Scratchpad/VM box',
     resolve: () => () => {
@@ -1017,7 +1022,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     },
   },
   {
-    name: 'float_move',
+    name: 'float-move',
     options: '<left|down|up|right>',
     defaultKeys: 'Resize Mode: Ctrl+HJKL/Arrows',
     desc: 'Free-move (nudge) focused floating window by ~5% without snapping',
@@ -1058,19 +1063,19 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     resolve: () => () => destroyActiveFrame(),
   },
   {
-    name: 'close_or_remove',
+    name: 'close-or-remove',
     defaultKeys: 'none',
     desc: 'Close focused window, or remove active frame if empty',
     resolve: () => () => hlwmCloseOrRemove(),
   },
   {
-    name: 'close_and_remove',
+    name: 'close-and-remove',
     defaultKeys: 'none',
     desc: 'Close focused window and remove its frame if it was the last window',
     resolve: () => () => hlwmCloseAndRemove(),
   },
   {
-    name: 'close_or_kill',
+    name: 'close-or-kill',
     defaultKeys: 'none',
     desc: 'Polite close on presses 1-2; force-kill app on 3rd press within 3s',
     resolve: () => () => hlwmCloseOrKill(),
@@ -1088,7 +1093,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     resolve: () => () => hlwmTransposeTree(),
   },
   {
-    name: 'flip_ratio',
+    name: 'flip-ratio',
     options: '<stay|jump>',
     defaultKeys: 'none',
     desc: 'Invert active split ratio (67/33 <-> 33/67); pass "jump" to also focus sibling pane',
@@ -1100,7 +1105,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     },
   },
   {
-    name: 'swap_sides',
+    name: 'swap-sides',
     options: '<stay|jump>',
     defaultKeys: 'none',
     desc: 'Swap sides of active split keeping ratio; pass "jump" to also focus sibling pane',
@@ -1125,7 +1130,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     },
   },
   {
-    name: 'set_layout',
+    name: 'set-layout',
     options: '<vertical|horizontal|max|grid>',
     defaultKeys: 'none',
     desc: 'Set active frame layout algorithm directly without cycling',
@@ -1139,7 +1144,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     },
   },
   {
-    name: 'split_focus',
+    name: 'split-focus',
     options: '<left|right|top|bottom>',
     defaultKeys: 'none',
     desc: '4-way split active frame and immediately focus & arm the new empty frame',
@@ -1153,7 +1158,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     },
   },
   {
-    name: 'focus_edge',
+    name: 'focus-edge',
     options: '<left|down|up|right>',
     defaultKeys: 'none',
     desc: 'Jump focus directly to the outermost frame on that edge of the workspace',
@@ -1163,7 +1168,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     },
   },
   {
-    name: 'shift_edge',
+    name: 'shift-edge',
     options: '<left|down|up|right>',
     defaultKeys: 'none',
     desc: 'Shift focused window directly to the outermost frame on that edge',
@@ -1173,7 +1178,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     },
   },
   {
-    name: 'root_ratio',
+    name: 'root-ratio',
     options: '<cycle|50|67|33|10..90>',
     defaultKeys: 'none',
     desc: 'Cycle workspace root split ratio (50/67/33) or set exact percentage',
@@ -1185,7 +1190,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     },
   },
   {
-    name: 'layout_preset',
+    name: 'layout-preset',
     options: '<full|half|third|middle|3col>',
     defaultKeys: 'none',
     desc: 'Apply named split template (full, 50/50, 25/75, 20/60/20, 33/34/33)',
@@ -1198,7 +1203,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     },
   },
   {
-    name: 'fast_strip',
+    name: 'fast-strip',
     options: '<top|bottom>',
     defaultKeys: 'none',
     desc: 'Wrap workspace tree under a new root split with a 22% full-width top/bottom strip',
@@ -1239,21 +1244,21 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     },
   },
   {
-    name: 'create_frame',
+    name: 'create-frame',
     defaultKeys: 'none',
     fakeNotionKeys: 'ALTMETA+X, ALTMETA+B',
     desc: 'Stop workspace floating and enable tiling with a single root frame',
     resolve: () => () => createRootFrame(),
   },
   {
-    name: 'cycle_layout',
+    name: 'cycle-layout',
     defaultKeys: 'META+Space',
     fakeNotionKeys: 'none',
     desc: 'Cycle frame layout algorithm (vertical -> horizontal -> max -> grid)',
     resolve: () => () => hlwmCycleLayout(),
   },
   {
-    name: 'resize_mode',
+    name: 'resize-mode',
     defaultKeys: 'ALTMETA+R',
     fakeNotionKeys: 'META+R',
     desc: 'Enter interactive Resize Mode (HJKL/Arrows, = 50/50, c center, Esc exit)',
@@ -1281,14 +1286,44 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     resolve: () => () => toggleFloatFocusedWindow(),
   },
   {
-    name: 'workspace_float',
+    name: 'float-restore',
+    defaultKeys: 'none',
+    desc: 'Float or refloat focused window back to its pre-WM original size & position',
+    resolve: () => () => restoreWindowToOriginalSize(),
+  },
+  {
+    name: 'tile-restore',
+    defaultKeys: 'none',
+    desc: 'Return focused floating window back to its saved tiled frame',
+    resolve: () => () => tileRestoreFocusedWindow(),
+  },
+  {
+    name: 'geom-tile-restore',
+    defaultKeys: 'none',
+    desc: 'Clear shade/pseudotile on focused tiled window and re-apply exact tiled geometry',
+    resolve: () => () => geomTileRestoreFocusedWindow(),
+  },
+  {
+    name: 'workspace-float',
     defaultKeys: 'ALTMETA+S',
     fakeNotionKeys: 'none',
     desc: 'Toggle workspace/tag floating mode (independent floating layout)',
     resolve: () => () => hlwmToggleWorkspaceFloating(),
   },
   {
-    name: 'floating_focused',
+    name: 'workspace-float-restore',
+    defaultKeys: 'none',
+    desc: 'Switch workspace to floating mode and restore all its windows to pre-WM original sizes',
+    resolve: () => () => hlwmWorkspaceFloatRestore(),
+  },
+  {
+    name: 'workspace-tile-restore',
+    defaultKeys: 'none',
+    desc: 'Switch workspace back to tiling mode and re-tile all its floating windows/frames',
+    resolve: () => () => hlwmWorkspaceTileRestore(),
+  },
+  {
+    name: 'floating-focused',
     defaultKeys: 'none',
     desc: 'Toggle focus between floating layer and tiled layer in current workspace',
     resolve: () => () => hlwmToggleFloatingFocused(),
@@ -1318,7 +1353,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     resolve: () => () => toggleFloatMon(),
   },
   {
-    name: 'vm_preset',
+    name: 'vm-preset',
     options: '<cycle|1|2|3>',
     defaultKeys: 'none',
     desc: 'Cycle ultrawide VM layouts (1: 100%, 2: 25|75, 3: 24|52|24)',
@@ -1332,7 +1367,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     },
   },
   {
-    name: 'shift_to_monitor',
+    name: 'shift-to-monitor',
     options: '<next|prev|0..N>',
     defaultKeys: 'none',
     desc: 'Move focused window directly to another Virtual Monitor or display',
@@ -1346,7 +1381,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     },
   },
   {
-    name: 'move_ws_follow',
+    name: 'move-ws-follow',
     options: '<next|prev|1..20>',
     defaultKeys: 'none',
     desc: 'Move focused window to adjacent WS (skipping VM-visible) or WS N and follow it',
@@ -1359,7 +1394,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     },
   },
   {
-    name: 'merge_tag',
+    name: 'merge-tag',
     options: '<src> [dst]',
     defaultKeys: 'none',
     desc: 'Move all windows from workspace <src> (1..20) into [dst] (default: active WS)',
@@ -1383,7 +1418,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     resolve: () => () => hlwmTogglePseudotile(),
   },
   {
-    name: 'cycle_frame_pseudotile',
+    name: 'cycle-frame-pseudotile',
     defaultKeys: 'ALTMETA+P',
     desc: 'Cycle frame pseudotile (on -> off -> toggle/invert original)',
     resolve: () => () => hlwmCycleFramePseudotile(),
@@ -1408,7 +1443,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     resolve: () => () => hlwmUnminimizeLastWindow(),
   },
   {
-    name: 'unminimize_fifo',
+    name: 'unminimize-fifo',
     defaultKeys: 'none',
     desc: 'Restore longest-minimized (oldest) window in current workspace (FIFO)',
     resolve: () => () => hlwmUnminimizeFifo(),
@@ -1431,7 +1466,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     },
   },
   {
-    name: 'cycle_all',
+    name: 'cycle-all',
     options: '<next|prev>',
     defaultKeys: 'META+Tab (next), ALTMETA+Tab (prev)',
     fakeNotionKeys: 'none',
@@ -1442,7 +1477,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     },
   },
   {
-    name: 'cycle_tab',
+    name: 'cycle-tab',
     options: '<next|prev>',
     defaultKeys: 'none',
     fakeNotionKeys: 'META+. (next), META+, (prev)',
@@ -1453,7 +1488,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     },
   },
   {
-    name: 'cycle_frame',
+    name: 'cycle-frame',
     options: '<next|prev>',
     defaultKeys: 'none',
     desc: 'Cycle focus across split frames in traversal order (wraps, frames only)',
@@ -1473,7 +1508,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     },
   },
   {
-    name: 'notion_tab',
+    name: 'notion-tab',
     options: '<next|prev>',
     defaultKeys: 'none',
     fakeNotionKeys: 'META+Tab (right/top-level), ALTMETA+Tab (left/top-level)',
@@ -1484,7 +1519,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     },
   },
   {
-    name: 'notion_sub',
+    name: 'notion-sub',
     options: '<next|prev>',
     defaultKeys: 'none',
     fakeNotionKeys: 'META+W (down), ALTMETA+W (up)',
@@ -1495,7 +1530,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     },
   },
   {
-    name: 'jump_urgent',
+    name: 'jump-urgent',
     defaultKeys: 'META+I',
     fakeNotionKeys: 'META+O',
     desc: 'Jump to next urgent/demanding window (background activate, spawn, or title change)',
@@ -1508,13 +1543,13 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     resolve: () => () => toggleTagFocusedWindow(),
   },
   {
-    name: 'clear_tags',
+    name: 'clear-tags',
     defaultKeys: 'ALTMETA+T',
     desc: 'Clear all tagged windows',
     resolve: () => () => clearAllTags(),
   },
   {
-    name: 'attach_tags',
+    name: 'attach-tags',
     defaultKeys: 'META+N',
     desc: 'Attach all tagged windows into active frame',
     resolve: () => () => attachTaggedWindowsToActiveFrame(),
@@ -1527,13 +1562,13 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     resolve: () => () => toggleScratchpad(),
   },
   {
-    name: 'scratchpad_move',
+    name: 'scratchpad-move',
     defaultKeys: 'ALTMETA+Space',
     desc: 'Move focused window into or out of Scratchpad',
     resolve: () => () => moveFocusedWindowToOrFromScratchpad(),
   },
   {
-    name: 'use_ws',
+    name: 'use-ws',
     options: '<1..20>',
     defaultKeys: 'META+1..9, 0',
     desc: 'Switch to workspace N (repeat alternates if previous WS is 11+)',
@@ -1543,7 +1578,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     },
   },
   {
-    name: 'move_ws',
+    name: 'move-ws',
     options: '<1..20>',
     defaultKeys: 'ALTMETA+1..9, 0',
     fakeNotionKeys: 'none',
@@ -1554,7 +1589,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     },
   },
   {
-    name: 'cycle_ws',
+    name: 'cycle-ws',
     options: '<next|prev>',
     defaultKeys: 'META+`/. (next), ALTMETA+`/META+, (prev)',
     fakeNotionKeys: 'META+` (next), ALTMETA+` (prev)',
@@ -1565,7 +1600,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     },
   },
   {
-    name: 'cycle_monitor',
+    name: 'cycle-monitor',
     options: '<next|prev>',
     defaultKeys: 'META+Esc/Delete (next), ALTMETA+Esc (prev)',
     fakeNotionKeys: 'META+Esc (next), ALTMETA+Esc (prev)',
@@ -1582,7 +1617,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     },
   },
   {
-    name: 'focus_screen',
+    name: 'focus-screen',
     options: '<1|2|3>',
     defaultKeys: 'META+F1/F2/F3',
     fakeNotionKeys: 'META+F1/F2/F3, ALTMETA+1..9',
@@ -1598,7 +1633,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     },
   },
   {
-    name: 'vm_menu',
+    name: 'vm-menu',
     defaultKeys: 'META+F8',
     desc: 'Open Virtual Monitor Menu (cr, size, pos, pin, bind, keybind, hide/show)',
     resolve: () => () => queryVirtualMonitor(),
@@ -1610,19 +1645,19 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     resolve: () => () => virtualizeOrDockCurrentWorkspace(),
   },
   {
-    name: 'monitor_layout',
+    name: 'monitor-layout',
     defaultKeys: 'CTRL+META+F8',
     desc: 'Open HUD Monitor Layout Designer (split/swap/resize/pin/pad/gap)',
     resolve: () => () => enterMonitorLayoutMode(),
   },
   {
-    name: 'ws_menu',
+    name: 'ws-menu',
     defaultKeys: 'META+F9',
     desc: 'Open Workspace Menu (switch, rename, cr/rm 11+, restore)',
     resolve: () => () => queryWorkspace(),
   },
   {
-    name: 'reset_ws',
+    name: 'reset-ws',
     defaultKeys: 'ALTMETA+F9',
     desc: 'Reset current workspace (or Scratchpad when visible) to default layout',
     resolve: () => () => resetCurrentWorkspaceOrScratchpad(),
@@ -1641,13 +1676,13 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     resolve: () => () => queryPullWindowToActiveFrame(),
   },
   {
-    name: 'send_ws',
+    name: 'send-ws',
     defaultKeys: 'CTRL+META+G',
     desc: 'Send focused window to workspace (by #, name, or VM name)',
     resolve: () => () => querySendWindowToWorkspace(),
   },
   {
-    name: 'window_keybind',
+    name: 'window-keybind',
     defaultKeys: 'CTRL+ALTMETA+K',
     desc: 'Bind persistent vim shortcut to focus/cycle app or window class',
     resolve: () => () => queryBindWindowKeybind(),
@@ -1689,13 +1724,13 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     resolve: () => openHelpHandler,
   },
   {
-    name: 'command_panel',
+    name: 'command-panel',
     defaultKeys: 'ALTMETA+/',
     desc: 'Open Command Panel (commands, WM actions, history ↑/↓, Tab completion)',
     resolve: () => openCommandPanelHandler,
   },
   {
-    name: 'rules_panel',
+    name: 'rules-panel',
     defaultKeys: 'CTRL+META+/',
     desc: 'Open Window Rules & Current App Info panel (rule/unrule/apply/unapply/autoapply)',
     resolve: () => openRulesPanelHandler,
@@ -1763,7 +1798,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     },
   },
   {
-    name: 'exec_on_tag',
+    name: 'exec-on-tag',
     options: '<ws|sp> <app_or_cmd>',
     defaultKeys: 'none',
     desc: 'One-shot spawn an app or shell command directly onto target workspace <ws> or Scratchpad (sp)',
@@ -1787,7 +1822,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     },
   },
   {
-    name: 'demand_auto_jump',
+    name: 'demand-auto-jump',
     options: '<none|all|activate|spawn|title|+flag|-flag>',
     defaultKeys: 'none',
     desc: 'Auto-jump immediately to demanding windows for selected trigger flags (default: activate)',
@@ -1870,7 +1905,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     },
   },
   {
-    name: 'desktop_bg',
+    name: 'desktop-bg',
     options: '<toggle|on|off>',
     defaultKeys: 'none',
     desc: 'Toggle live herbstluftwm desktop background, top bar & live HUD publishing',
@@ -1899,7 +1934,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     },
   },
   {
-    name: 'header_type',
+    name: 'header-type',
     options: '<top_bar_active[_msplit]|top_bar_floating_above[_msplit]|top_bar_floating_below[_msplit]|top_bar_overwrite[_msplit]|msplit|ws_bar|hud_bar|auto>',
     defaultKeys: 'none',
     desc: 'Tab header placement (append _msplit or pass msplit for per-frame headers on splits below top)',
@@ -1982,24 +2017,24 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     },
   },
   {
-    name: 'header_pad',
+    name: 'header-pad',
     options: '<top [bottom]|top [+/-]px|bottom [+/-]px|clear>',
     defaultKeys: 'none',
-    desc: 'Set fakeNotionWM tab header / top header strip top & bottom padding (0..200px, e.g. header_pad 18, header_pad 18 4, header_pad clear)',
+    desc: 'Set fakeNotionWM tab header / top header strip top & bottom padding (0..200px, e.g. header-pad 18, header-pad 18 4, header-pad clear)',
     resolve: (arg) => {
       const a = (arg || '').trim();
       return () => {
         if (!fnwmSetHeaderPadding(a)) {
-          notifyToast(`Invalid header_pad args: ${a}`, 1.6);
+          notifyToast(`Invalid header-pad args: ${a}`, 1.6);
         }
       };
     },
   },
   {
-    name: 'title_when',
+    name: 'title-when',
     options: '<always|multiple_tabs|one_tab|never|toggle>',
     defaultKeys: 'none',
-    desc: 'When to show herbstluftwm window title/tab bars on desktop_bg (default: always)',
+    desc: 'When to show herbstluftwm window title/tab bars on desktop-bg (default: always)',
     resolve: (arg) => {
       const raw = (arg || '').trim().toLowerCase();
       const map: Record<string, TitleWhen> = {
@@ -2047,7 +2082,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     },
   },
   {
-    name: 'float_placement',
+    name: 'float-placement',
     options: '<client|cascade|toggle>',
     defaultKeys: 'none',
     desc: 'Floating layer geometry mode: client (keep client-requested size/position, default) or cascade (62-72% cascaded)',
@@ -2084,7 +2119,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     name: 'wallpaper',
     options: '<on|off|toggle>',
     defaultKeys: 'none',
-    desc: 'Show OS desktop wallpaper behind desktop_bg frames/bars (transparent backdrop; bars/headers unchanged)',
+    desc: 'Show OS desktop wallpaper behind desktop-bg frames/bars (transparent backdrop; bars/headers unchanged)',
     resolve: (arg) => {
       const raw = (arg || '').trim().toLowerCase();
       if (raw !== '' && raw !== 'toggle' && raw !== 'on' && raw !== 'off' && raw !== 'true' && raw !== 'false') {
@@ -2106,7 +2141,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     name: 'theme',
     options: '<name|dynamic|next|prev|default>',
     defaultKeys: 'none',
-    desc: 'Switch desktop_bg color theme for active mode (hlwm: default/nord/gruvbox/dracula/solarized/amber/monochrome/dynamic; fnwm: official look_* themes + dynamic)',
+    desc: 'Switch desktop-bg color theme for active mode (hlwm: default/nord/gruvbox/dracula/solarized/amber/monochrome/dynamic; fnwm: official look_* themes + dynamic)',
     resolve: (arg) => {
       const tokens = (arg || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
       const first = tokens[0] || '';
@@ -2207,7 +2242,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     },
   },
   {
-    name: 'dynamic_theme',
+    name: 'dynamic-theme',
     options: '<auto|accent|wallpaper|window>',
     defaultKeys: 'none',
     desc: 'Configure dynamic theme accent source (default auto = wallpaper with OS accent fallback)',
@@ -2216,14 +2251,14 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
       return () => {
         if (!raw) {
           notifyToast(
-            `dynamic_theme: ${STATE.dynamicThemeSource} (options: ${DYNAMIC_THEME_SOURCES.join('|')})`,
+            `dynamic-theme: ${STATE.dynamicThemeSource} (options: ${DYNAMIC_THEME_SOURCES.join('|')})`,
             1.6
           );
           return;
         }
         if (!isValidDynamicThemeSource(raw)) {
           notifyToast(
-            `Unknown dynamic_theme source "${raw}" (${DYNAMIC_THEME_SOURCES.join('|')})`,
+            `Unknown dynamic-theme source "${raw}" (${DYNAMIC_THEME_SOURCES.join('|')})`,
             2.0
           );
           return;
@@ -2235,44 +2270,44 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
         syncDynamicThemePoller(renderPersistentHUD);
         refreshDynamicTheme({ reason: 'cmd', force: true, onUpdate: renderPersistentHUD });
         renderPersistentHUD();
-        notifyToast(`dynamic_theme: ${raw} (active)`, 1.4);
+        notifyToast(`dynamic-theme: ${raw} (active)`, 1.4);
       };
     },
   },
   {
-    name: 'tab_bars',
+    name: 'tab-bars',
     defaultKeys: 'META+B',
-    desc: 'Toggle per-frame / per-window top Tab Bar overlays (or herbstluftwm title bars on desktop_bg)',
+    desc: 'Toggle per-frame / per-window top Tab Bar overlays (or herbstluftwm title bars on desktop-bg)',
     resolve: () => () => {
       toggleTabBarsOrHlwmTitles();
     },
   },
   {
-    name: 'save_all',
+    name: 'save-all',
     defaultKeys: 'ALTMETA+F5',
     desc: 'Save ALL (layouts, VMs, padding, gaps, floatRect, window map)',
     resolve: () => () => saveCurrentLayout(),
   },
   {
-    name: 'restore_layout',
+    name: 'restore-layout',
     defaultKeys: 'META+F5',
     desc: 'Restore saved workspace & VM layouts only',
     resolve: () => () => restoreSavedLayout(false),
   },
   {
-    name: 'restore_windows',
+    name: 'restore-windows',
     defaultKeys: 'META+F6',
     desc: 'Place currently open windows into saved frames',
     resolve: () => () => restoreWindowAssignments(false),
   },
   {
-    name: 'launch_windows',
+    name: 'launch-windows',
     defaultKeys: 'META+F7',
     desc: 'Launch closed apps & place into saved frames',
     resolve: () => () => restoreAndLaunchWindowAssignments(false),
   },
   {
-    name: 'save_prefs',
+    name: 'save-prefs',
     defaultKeys: 'ALTMETA+F6',
     desc: 'Save common user prefs (META/ALTMETA, keybinds, HUD/bars, gap)',
     resolve: () => () => {
@@ -2292,7 +2327,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
       applyLayout(currentScreen(), { forceResize: true, raiseAll: true, raiseActive: true, focusActive: true }),
   },
   {
-    name: 'lock_screen',
+    name: 'lock-screen',
     defaultKeys: 'none',
     fakeNotionKeys: 'META+L',
     desc: 'Trigger screensaver or lock screen (without turning off monitor)',
@@ -2301,7 +2336,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     },
   },
   {
-    name: 'sleep_display',
+    name: 'sleep-display',
     defaultKeys: 'none',
     desc: 'Put display to sleep (pmset displaysleepnow)',
     resolve: () => () => {
@@ -2309,13 +2344,13 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     },
   },
   {
-    name: 'repeat_last',
+    name: 'repeat-last',
     defaultKeys: 'ALTMETA+.',
     desc: 'Repeat the last executed WM action (ignores navigation commands)',
     resolve: () => repeatLastExecutedAction,
   },
   {
-    name: 'repeat_nav',
+    name: 'repeat-nav',
     defaultKeys: 'CTRL+META+.',
     desc: 'Repeat the last navigation / focus / workspace-switch command',
     resolve: () => repeatLastNavAction,
@@ -2333,7 +2368,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     resolve: () => () => toggleHotkeysPassthrough(),
   },
   {
-    name: 'wm_mode',
+    name: 'wm-mode',
     options: '<hlwm|fakenotion>',
     defaultKeys: 'META+F11 (hlwm), ALTMETA+F11 (fakenotion)',
     desc: 'Switch WM mode to herbstluftwm or fakeNotionWM',
@@ -2347,7 +2382,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     },
   },
   {
-    name: 'focus_tab',
+    name: 'focus-tab',
     options: '<1..9>',
     defaultKeys: 'none',
     fakeNotionKeys: 'META+A/S/D/F',
@@ -2358,7 +2393,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     },
   },
   {
-    name: 'move_tab',
+    name: 'move-tab',
     options: '<next|prev>',
     defaultKeys: 'none',
     fakeNotionKeys: 'META+] (next), META+[ (prev)',
@@ -2369,7 +2404,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     },
   },
   {
-    name: 'scroll_tabs',
+    name: 'scroll-tabs',
     options: '<next|prev>',
     defaultKeys: 'none',
     fakeNotionKeys: 'ALTMETA+] (next), ALTMETA+[ (prev)',
@@ -2380,7 +2415,7 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     },
   },
   {
-    name: 'max_frame',
+    name: 'max-frame',
     options: '<h|v>',
     defaultKeys: 'none',
     fakeNotionKeys: 'META+H (h), META+V (v)',
@@ -2403,13 +2438,13 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     },
   },
   {
-    name: 'prev_ws',
+    name: 'prev-ws',
     defaultKeys: 'META+F9 Enter',
     desc: 'Switch to previous workspace or native full-screen Space',
     resolve: () => () => switchToPreviousWorkspaceOrFullScreen(),
   },
   {
-    name: 'last_win',
+    name: 'last-win',
     options: '<ws|other|any>',
     defaultKeys: 'META+G Enter (ws) / Tab (other) / G (any)',
     desc: 'Jump to last focused window in current WS, other WS, or anywhere',
@@ -2422,19 +2457,19 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     },
   },
   {
-    name: 'toggle_vm',
+    name: 'toggle-vm',
     defaultKeys: 'META+F8 Enter',
     desc: 'Toggle focus between Physical monitor and last Virtual Monitor',
     resolve: () => () => toggleFocusBetweenPhysicalAndLastVM(),
   },
   {
-    name: 'restore_vms',
+    name: 'restore-vms',
     defaultKeys: 'none',
     desc: 'Restore saved Virtual Monitors & monitor layout (Command Panel: rv)',
     resolve: () => () => restoreSavedVirtualMonitors(),
   },
   {
-    name: 'restore_all',
+    name: 'restore-all',
     defaultKeys: 'none',
     desc: 'Restore ALL: layouts + VMs + launch & place apps (Command Panel: r)',
     resolve: () => () => {
