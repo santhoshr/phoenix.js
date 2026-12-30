@@ -6,6 +6,8 @@ setlocal EnableExtensions EnableDelayedExpansion
 :: Works even when phoenix-win.exe is not running (e.g. after crash/taskkill).
 :: ============================================================================
 
+set "PHOENIX_RESTORE_SELF=%~f0"
+set "PHOENIX_RESTORE_NAME=%~nx0"
 set "DO_STOP=0"
 set "DRY_RUN=0"
 set "VERBOSE=0"
@@ -18,36 +20,35 @@ if /I "%ARG%"=="help"        goto :show_help
 if /I "%ARG%"=="-h"          goto :show_help
 if /I "%ARG%"=="--help"      goto :show_help
 if /I "%ARG%"=="/?"          goto :show_help
-if /I "%ARG%"=="--stop"      (set "DO_STOP=1" & shift & goto :parse_args)
-if /I "%ARG%"=="--kill"      (set "DO_STOP=1" & shift & goto :parse_args)
-if /I "%ARG%"=="--dry-run"   (set "DRY_RUN=1" & shift & goto :parse_args)
-if /I "%ARG%"=="-n"          (set "DRY_RUN=1" & shift & goto :parse_args)
-if /I "%ARG%"=="--verbose"   (set "VERBOSE=1" & shift & goto :parse_args)
-if /I "%ARG%"=="-v"          (set "VERBOSE=1" & shift & goto :parse_args)
+if /I "%ARG%"=="--stop"      (set "DO_STOP=1" & shift /1 & goto :parse_args)
+if /I "%ARG%"=="--kill"      (set "DO_STOP=1" & shift /1 & goto :parse_args)
+if /I "%ARG%"=="--dry-run"   (set "DRY_RUN=1" & shift /1 & goto :parse_args)
+if /I "%ARG%"=="-n"          (set "DRY_RUN=1" & shift /1 & goto :parse_args)
+if /I "%ARG%"=="--verbose"   (set "VERBOSE=1" & shift /1 & goto :parse_args)
+if /I "%ARG%"=="-v"          (set "VERBOSE=1" & shift /1 & goto :parse_args)
 if /I "%ARG%"=="--data-dir" (
     if "%~2"=="" (
         echo [ERROR] --data-dir requires a directory path.
         exit /b 1
     )
     set "DATA_DIR=%~2"
-    shift
-    shift
+    shift /1
+    shift /1
     goto :parse_args
 )
 
 echo [ERROR] Unknown argument: %ARG%
-echo Run "%~nx0 --help" for usage.
+echo Run "%PHOENIX_RESTORE_NAME% --help" for usage.
 exit /b 1
 
 :args_done
-set "PHOENIX_RESTORE_SELF=%~f0"
 set "PHOENIX_RESTORE_STOP=%DO_STOP%"
 set "PHOENIX_RESTORE_DRY=%DRY_RUN%"
 set "PHOENIX_RESTORE_VERBOSE=%VERBOSE%"
 set "PHOENIX_RESTORE_DATADIR=%DATA_DIR%"
 
 powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ^
-  "$raw = [IO.File]::ReadAllText($env:PHOENIX_RESTORE_SELF); $m = ':: === POWERSHELL_PAYLOAD ==='; $i = $raw.IndexOf($m); if ($i -lt 0) { exit 2 }; $code = $raw.Substring($i + $m.Length); & ([ScriptBlock]::Create($code))"
+  "$raw = [IO.File]::ReadAllText($env:PHOENIX_RESTORE_SELF); $m = ':: === ' + 'POWERSHELL_PAYLOAD ==='; $i = $raw.LastIndexOf($m); if ($i -lt 0) { exit 2 }; $code = $raw.Substring($i + $m.Length); & ([ScriptBlock]::Create($code))"
 exit /b %ERRORLEVEL%
 
 :show_help
@@ -543,7 +544,7 @@ foreach ($c in $candidates) {
 
 function Write-FileAtomic([string]$path, [string]$content) {
     $tmp = $path + '.tmp'
-    Set-Content -LiteralPath $tmp -Value $content -Encoding UTF8
+    [System.IO.File]::WriteAllText($tmp, $content, [System.Text.UTF8Encoding]::new($false))
     Move-Item -LiteralPath $tmp -Destination $path -Force
 }
 
