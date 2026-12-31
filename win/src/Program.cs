@@ -73,6 +73,7 @@ internal static class Program
         var keys = new KeyService(keyboardHook);
         var events = new EventService(winEvents);
         desktopBg.HudClicked += json => dispatcher.Post(() => events.EmitHudClick(json));
+        desktopBg.WorkAreaChanged += () => dispatcher.Post(() => events.EmitScreensChanged());
         var tasks = new TaskService(dispatcher);
         var desktop = new DesktopService(displays, batcher, ledger);
 
@@ -131,6 +132,7 @@ internal static class Program
         // Guaranteed window size/position recovery on exit or unhandled crash.
         AppDomain.CurrentDomain.UnhandledException += (_, _) =>
         {
+            try { desktopBg.Dispose(); } catch { }
             ledger.RestoreAll(displays.AllWorkAreas(), displays.PrimaryWorkArea);
         };
         Application.ApplicationExit += (_, _) =>

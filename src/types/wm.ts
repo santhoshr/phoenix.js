@@ -642,6 +642,7 @@ export interface WMState {
   hudVisible: boolean;
   desktopBg: boolean;
   bgWallpaper: boolean;
+  winosAppbar: boolean;
   hlwmTheme: HlwmThemeName;
   fnwmTheme: FnwmThemeName;
   dynamicThemeSource: DynamicThemeSource;

@@ -598,6 +598,70 @@ public sealed class HostTests
         Assert.True(clamped.Top >= primary.Top && clamped.Bottom <= primary.Bottom);
     }
 
+    [Fact]
+    public void DesktopBgService_ComputeAppBarReservations_HandlesModesHeadersPaddingAndToggle()
+    {
+        // Disabled via winos-appbar=false -> zero OS reservation in any mode
+        var disabled = new LiveHudSnapshot
+        {
+            Mode = "hlwm",
+            WinosAppbar = false,
+            Pad = new LiveHudPad { BarTop = 4, BarBottom = 2 },
+        };
+        Assert.Equal((0, 0), DesktopBgService.ComputeAppBarReservations(disabled, 96));
+
+        // hlwm at 96 DPI (scale 1.0): top = 18 + barTop + barBottom, bottom = 0
+        var hlwm = new LiveHudSnapshot
+        {
+            Mode = "hlwm",
+            WinosAppbar = true,
+            Pad = new LiveHudPad { BarTop = 4, BarBottom = 2 },
+        };
+        Assert.Equal((24, 0), DesktopBgService.ComputeAppBarReservations(hlwm, 96));
+
+        // hlwm at 144 DPI (scale 1.5): rowH=27, barTop=6, barBottom=3 -> 36
+        Assert.Equal((36, 0), DesktopBgService.ComputeAppBarReservations(hlwm, 144));
+
+        // fnwm top_bar_active: bottom = 18 + barTop + barBottom, top = headerTop only
+        var fnwmActive = new LiveHudSnapshot
+        {
+            Mode = "notion",
+            HeaderType = "top_bar_active",
+            WinosAppbar = true,
+            Pad = new LiveHudPad { BarTop = 3, BarBottom = 1, HeaderTop = 5, HeaderBottom = 2 },
+        };
+        Assert.Equal((5, 22), DesktopBgService.ComputeAppBarReservations(fnwmActive, 96));
+
+        // fnwm top_bar_overwrite_msplit: 1-row top band + headerTop + headerBottom
+        var fnwmOverwrite = new LiveHudSnapshot
+        {
+            Mode = "notion",
+            HeaderType = "top_bar_overwrite_msplit",
+            WinosAppbar = true,
+            Pad = new LiveHudPad { BarTop = 2, BarBottom = 2, HeaderTop = 4, HeaderBottom = 3 },
+        };
+        Assert.Equal((25, 22), DesktopBgService.ComputeAppBarReservations(fnwmOverwrite, 96));
+
+        // fnwm top_bar_floating_above & top_bar_floating_below: 2-row top band + headerTop + headerBottom
+        var fnwmFloatAbove = new LiveHudSnapshot
+        {
+            Mode = "notion",
+            HeaderType = "top_bar_floating_above",
+            WinosAppbar = true,
+            Pad = new LiveHudPad { HeaderTop = 4, HeaderBottom = 2 },
+        };
+        Assert.Equal((42, 18), DesktopBgService.ComputeAppBarReservations(fnwmFloatAbove, 96));
+
+        var fnwmFloatBelow = new LiveHudSnapshot
+        {
+            Mode = "notion",
+            HeaderType = "top_bar_floating_below_msplit",
+            WinosAppbar = true,
+            Pad = new LiveHudPad { HeaderTop = 4, HeaderBottom = 2 },
+        };
+        Assert.Equal((42, 18), DesktopBgService.ComputeAppBarReservations(fnwmFloatBelow, 96));
+    }
+
     private static string FindUpward(params string[] relativeParts)
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

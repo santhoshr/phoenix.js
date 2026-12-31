@@ -67,6 +67,11 @@ QueryFullProcessImageNameW
 OpenProcessToken
 GetTokenInformation
 
+// Shell AppBar
+SHAppBarMessage
+APPBARDATA
+RegisterWindowMessageW
+
 // Structs, Enums & Constants
 MONITORINFOEXW
 WINDOW_STYLE

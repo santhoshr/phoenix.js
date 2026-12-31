@@ -36,6 +36,7 @@ interface StoredUserPrefs {
   hudVisible?: boolean;
   desktopBg?: boolean;
   bgWallpaper?: boolean;
+  winosAppbar?: boolean;
   hlwmTheme?: HlwmThemeName;
   fnwmTheme?: FnwmThemeName;
   dynamicThemeSource?: DynamicThemeSource;
@@ -248,6 +249,7 @@ export function saveUserPrefs(): void {
     hudVisible: STATE.hudVisible,
     desktopBg: STATE.desktopBg,
     bgWallpaper: STATE.bgWallpaper,
+    winosAppbar: STATE.winosAppbar,
     hlwmTheme: STATE.hlwmTheme,
     fnwmTheme: STATE.fnwmTheme,
     dynamicThemeSource: STATE.dynamicThemeSource,
@@ -299,6 +301,9 @@ export function loadUserPrefs(): void {
     }
     if (typeof stored.bgWallpaper === 'boolean') {
       STATE.bgWallpaper = stored.bgWallpaper;
+    }
+    if (typeof stored.winosAppbar === 'boolean') {
+      STATE.winosAppbar = stored.winosAppbar;
     }
     if (isValidHlwmTheme(stored.hlwmTheme)) {
       STATE.hlwmTheme = stored.hlwmTheme;
@@ -419,6 +424,7 @@ export function resetUserPrefs(): void {
   STATE.hudVisible = true;
   STATE.desktopBg = isLinux();
   STATE.bgWallpaper = false;
+  STATE.winosAppbar = true;
   STATE.hlwmTheme = 'default';
   STATE.fnwmTheme = 'newviolet';
   STATE.dynamicThemeSource = 'auto';

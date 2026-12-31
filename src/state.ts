@@ -85,6 +85,7 @@ export const STATE: WMState = {
   hudVisible: true,
   desktopBg: isLinux(),
   bgWallpaper: false,
+  winosAppbar: true,
   hlwmTheme: 'default',
   fnwmTheme: 'newviolet',
   dynamicThemeSource: 'auto',
@@ -371,6 +372,7 @@ function computeNotionTopReservation(
   scr?: Screen
 ): number {
   if (!STATE.fakeNotionWM) return 0;
+  if (isWindows() && STATE.winosAppbar && STATE.desktopBg) return 0;
   const rawPad = screenState.physicalPad;
   const headerTop = Math.max(0, Math.round(rawPad?.headerTop || 0));
   const headerBottom = Math.max(0, Math.round(rawPad?.headerBottom || 0));
@@ -397,6 +399,7 @@ function computeHlwmTopBarReservation(
   scr?: Screen
 ): number {
   if (STATE.fakeNotionWM || !STATE.desktopBg) return 0;
+  if (isWindows() && STATE.winosAppbar) return 0;
   const rawPad = screenState.physicalPad;
   const barTop = Math.max(0, Math.round(rawPad?.barTop || 0));
   const barBottom = Math.max(0, Math.round(rawPad?.barBottom || 0));
@@ -416,14 +419,19 @@ export function getEffectivePhysicalBounds(
   const { physicalBox } = getEffectiveMonitorBoxes(screenState);
   const rawPad = screenState.physicalPad;
   const scale = scr ? getScreenScale(scr) : getScreenScaleById(screenState.screenId);
+  const winAppbarActive = isWindows() && STATE.winosAppbar && STATE.desktopBg;
   const barTop = Math.max(0, Math.round(rawPad?.barTop || 0));
   const barBottom = Math.max(0, Math.round(rawPad?.barBottom || 0));
-  const barExtra =
-    (barTop > 0 ? Math.ceil(barTop * scale) : 0) +
-    (barBottom > 0 ? Math.ceil(barBottom * scale) : 0);
+  const barExtra = winAppbarActive
+    ? 0
+    : (barTop > 0 ? Math.ceil(barTop * scale) : 0) +
+      (barBottom > 0 ? Math.ceil(barBottom * scale) : 0);
   // In fakeNotionWM + live desktopBg mode, the 18px status bar moves to the bottom:
   // reclaim top bar padding and reserve 18px (DPI-scaled on Windows) at the bottom without mutating saved herbstluftwm padding.
-  const bottomBarH = STATE.fakeNotionWM && STATE.desktopBg ? Math.max(16, Math.ceil(18 * scale)) : 0;
+  const bottomBarH =
+    STATE.fakeNotionWM && STATE.desktopBg && !winAppbarActive
+      ? Math.max(16, Math.ceil(18 * scale))
+      : 0;
   const notionTop = computeNotionTopReservation(screenState, svf, scale, scr);
   const hlwmTopBar = computeHlwmTopBarReservation(screenState, svf, scale, scr);
   const hlwmTop = Math.max(hlwmTopBar, (rawPad?.top || 0) + barExtra);

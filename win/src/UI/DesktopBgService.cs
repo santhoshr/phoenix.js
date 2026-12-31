@@ -190,6 +190,7 @@ public sealed class LiveHudSnapshot
     [JsonPropertyName("screen")] public string Screen { get; set; } = string.Empty;
     [JsonPropertyName("mode")] public string Mode { get; set; } = string.Empty;
     [JsonPropertyName("bgWallpaper")] public bool BgWallpaper { get; set; }
+    [JsonPropertyName("winosAppbar")] public bool WinosAppbar { get; set; } = true;
     [JsonPropertyName("themeName")] public string ThemeName { get; set; } = string.Empty;
     [JsonPropertyName("theme")] public LiveHudTheme? Theme { get; set; }
     [JsonPropertyName("tabBarHeight")] public double TabBarHeight { get; set; }
@@ -516,6 +517,8 @@ public sealed class DesktopBgService : IDisposable
         public string LastHeaderBarKey { get; set; } = string.Empty;
         public string LastHeaderBandKey { get; set; } = string.Empty;
         public Rectangle LastWorkArea { get; set; }
+        public Rectangle LastTopAppBarRect { get; set; }
+        public Rectangle LastBottomAppBarRect { get; set; }
         public uint LastDpi { get; set; }
         public bool HiddenByFullscreen { get; set; }
         public LiveHudSnapshot? LastSnapshot { get; set; }
@@ -545,12 +548,14 @@ public sealed class DesktopBgService : IDisposable
     private static readonly uint SelfPid = (uint)Environment.ProcessId;
 
     private readonly Displays _displays;
+    private readonly AppBarManager _appBars = new();
     private readonly Dictionary<string, MonitorSurfaces> _surfaces = new(StringComparer.OrdinalIgnoreCase);
     private WinFormsTimer? _clockTimer;
     private long _lastMinuteBucket = -1;
     private bool _enabled;
 
     public event Action<string>? HudClicked;
+    public event Action? WorkAreaChanged;
     private bool _disposed;
 
     public event Action<string>? DiagnosticLog;
@@ -558,6 +563,48 @@ public sealed class DesktopBgService : IDisposable
     public DesktopBgService(Displays displays)
     {
         _displays = displays;
+        _appBars.ExternalPosChanged += () =>
+        {
+            OnDisplaySettingsChanged();
+            WorkAreaChanged?.Invoke();
+        };
+        _appBars.FullscreenAppChanged += OnForegroundChanged;
+    }
+
+    public static (int TopReserve, int BottomReserve) ComputeAppBarReservations(LiveHudSnapshot snap, uint dpi)
+    {
+        if (!snap.WinosAppbar) return (0, 0);
+
+        float scale = Math.Max(1.0f, dpi / 96.0f);
+        int rowH = TopBarForm.ComputeBarHeight(dpi);
+        int barTop = (snap.Pad is not null && snap.Pad.BarTop > 0)
+            ? (int)Math.Ceiling(snap.Pad.BarTop * scale)
+            : 0;
+        int barBottom = (snap.Pad is not null && snap.Pad.BarBottom > 0)
+            ? (int)Math.Ceiling(snap.Pad.BarBottom * scale)
+            : 0;
+
+        if (!snap.IsNotionMode)
+        {
+            return (rowH + barTop + barBottom, 0);
+        }
+
+        int bottomReserve = rowH + barTop + barBottom;
+        int hdrTop = (snap.Pad is not null && snap.Pad.HeaderTop > 0)
+            ? (int)Math.Ceiling(snap.Pad.HeaderTop * scale)
+            : 0;
+        int hdrBottom = (snap.Pad is not null && snap.Pad.HeaderBottom > 0)
+            ? (int)Math.Ceiling(snap.Pad.HeaderBottom * scale)
+            : 0;
+
+        int topReserve = hdrTop;
+        if (snap.IsLayeredHeaderMode)
+        {
+            int rows = (snap.IsFloatingBandHeaderMode || snap.IsFloatingBelowHeaderMode) ? 2 : 1;
+            topReserve = Math.Max(topReserve, rows * rowH + hdrTop + hdrBottom);
+        }
+
+        return (topReserve, bottomReserve);
     }
 
     public static long CurrentMinuteBucket() => DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 60;
@@ -597,6 +644,15 @@ public sealed class DesktopBgService : IDisposable
         _enabled = true;
         EnsureClockTimer();
 
+        var (topReserve, bottomReserve) = ComputeAppBarReservations(snap, target.Dpi);
+        bool appBarChanged = _appBars.SetReservations(target, topReserve, bottomReserve);
+        if (appBarChanged)
+        {
+            var refreshed = ResolveDisplay(_displays.All(), target.Id);
+            if (refreshed is not null) target = refreshed;
+        }
+        var (topAppBarRect, bottomAppBarRect) = _appBars.GetGrantedRects(target.Id);
+
         if (!_surfaces.TryGetValue(target.Id, out var surf))
         {
             surf = new MonitorSurfaces();
@@ -614,11 +670,16 @@ public sealed class DesktopBgService : IDisposable
 
         string framesKey = snap.ComputeFramesRenderKey();
         string barKey = snap.ComputeBarRenderKey(minute);
-        bool geometryChanged = surf.LastWorkArea != target.WorkArea || surf.LastDpi != target.Dpi;
+        bool geometryChanged = surf.LastWorkArea != target.WorkArea
+            || surf.LastDpi != target.Dpi
+            || surf.LastTopAppBarRect != topAppBarRect
+            || surf.LastBottomAppBarRect != bottomAppBarRect;
         bool isFullscreen = IsMonitorCoveredByFullscreenApp(target);
         bool fullscreenChanged = isFullscreen != surf.HiddenByFullscreen;
 
         surf.LastWorkArea = target.WorkArea;
+        surf.LastTopAppBarRect = topAppBarRect;
+        surf.LastBottomAppBarRect = bottomAppBarRect;
         surf.LastDpi = target.Dpi;
         surf.HiddenByFullscreen = isFullscreen;
 
@@ -634,7 +695,7 @@ public sealed class DesktopBgService : IDisposable
         if (barChanged)
         {
             surf.LastBarKey = barKey;
-            surf.Bar.UpdateSnapshot(snap, target.WorkArea, target.Dpi, hiddenByFullscreen: isFullscreen);
+            surf.Bar.UpdateSnapshot(snap, target.WorkArea, target.Dpi, hiddenByFullscreen: isFullscreen, topAppBarRect: topAppBarRect, bottomAppBarRect: bottomAppBarRect);
         }
 
         string headerKey = snap.ComputeHeaderBarRenderKey();
@@ -647,7 +708,7 @@ public sealed class DesktopBgService : IDisposable
         else if (!surf.HeaderBar.Visible || fullscreenChanged || geometryChanged || !string.Equals(headerKey, surf.LastHeaderBarKey, StringComparison.Ordinal))
         {
             surf.LastHeaderBarKey = headerKey;
-            surf.HeaderBar.UpdateSnapshot(snap, target.WorkArea, target.Dpi, hiddenByFullscreen: false);
+            surf.HeaderBar.UpdateSnapshot(snap, target.WorkArea, target.Dpi, hiddenByFullscreen: false, topAppBarRect: topAppBarRect, bottomAppBarRect: bottomAppBarRect);
         }
 
         string bandKey = snap.ComputeHeaderBandRenderKey();
@@ -660,7 +721,14 @@ public sealed class DesktopBgService : IDisposable
         else if (!surf.HeaderBand.Visible || fullscreenChanged || geometryChanged || !string.Equals(bandKey, surf.LastHeaderBandKey, StringComparison.Ordinal))
         {
             surf.LastHeaderBandKey = bandKey;
-            surf.HeaderBand.UpdateSnapshot(snap, target.WorkArea, target.Dpi, hiddenByFullscreen: false);
+            surf.HeaderBand.UpdateSnapshot(snap, target.WorkArea, target.Dpi, hiddenByFullscreen: false, topAppBarRect: topAppBarRect, bottomAppBarRect: bottomAppBarRect);
+        }
+
+        if (appBarChanged)
+        {
+            DiagnosticLog?.Invoke(
+                $"DesktopBgService: AppBar updated screen={target.Id} top={topReserve} ({topAppBarRect}) bottom={bottomReserve} ({bottomAppBarRect}) work={target.WorkArea}");
+            WorkAreaChanged?.Invoke();
         }
 
         if (framesChanged || barChanged)
@@ -675,6 +743,8 @@ public sealed class DesktopBgService : IDisposable
         if (_disposed || !_enabled) return;
 
         var all = _displays.All();
+        _appBars.OnDisplaySettingsChanged(all);
+        all = _displays.All();
         var byId = all.ToDictionary(d => d.Id, StringComparer.OrdinalIgnoreCase);
 
         // Remove surfaces for disconnected monitors
@@ -689,15 +759,24 @@ public sealed class DesktopBgService : IDisposable
         foreach (var (id, surf) in _surfaces)
         {
             if (!byId.TryGetValue(id, out var disp) || surf.LastSnapshot is null) continue;
+            var (topReserve, bottomReserve) = ComputeAppBarReservations(surf.LastSnapshot, disp.Dpi);
+            if (_appBars.SetReservations(disp, topReserve, bottomReserve))
+            {
+                var refreshed = ResolveDisplay(_displays.All(), id);
+                if (refreshed is not null) disp = refreshed;
+            }
+            var (topAppBarRect, bottomAppBarRect) = _appBars.GetGrantedRects(id);
             bool isFs = IsMonitorCoveredByFullscreenApp(disp);
             surf.LastWorkArea = disp.WorkArea;
+            surf.LastTopAppBarRect = topAppBarRect;
+            surf.LastBottomAppBarRect = bottomAppBarRect;
             surf.LastDpi = disp.Dpi;
             surf.HiddenByFullscreen = isFs;
             surf.Bg.UpdateSnapshot(surf.LastSnapshot, disp.WorkArea, forceRepaint: true);
-            surf.Bar.UpdateSnapshot(surf.LastSnapshot, disp.WorkArea, disp.Dpi, hiddenByFullscreen: isFs, forceRepaint: true);
+            surf.Bar.UpdateSnapshot(surf.LastSnapshot, disp.WorkArea, disp.Dpi, hiddenByFullscreen: isFs, forceRepaint: true, topAppBarRect: topAppBarRect, bottomAppBarRect: bottomAppBarRect);
             if (!isFs && surf.LastSnapshot.ComputeHeaderBarRenderKey().Length > 0)
             {
-                surf.HeaderBar.UpdateSnapshot(surf.LastSnapshot, disp.WorkArea, disp.Dpi, hiddenByFullscreen: false, forceRepaint: true);
+                surf.HeaderBar.UpdateSnapshot(surf.LastSnapshot, disp.WorkArea, disp.Dpi, hiddenByFullscreen: false, forceRepaint: true, topAppBarRect: topAppBarRect, bottomAppBarRect: bottomAppBarRect);
             }
             else
             {
@@ -705,7 +784,7 @@ public sealed class DesktopBgService : IDisposable
             }
             if (!isFs && surf.LastSnapshot.ComputeHeaderBandRenderKey().Length > 0)
             {
-                surf.HeaderBand.UpdateSnapshot(surf.LastSnapshot, disp.WorkArea, disp.Dpi, hiddenByFullscreen: false, forceRepaint: true);
+                surf.HeaderBand.UpdateSnapshot(surf.LastSnapshot, disp.WorkArea, disp.Dpi, hiddenByFullscreen: false, forceRepaint: true, topAppBarRect: topAppBarRect, bottomAppBarRect: bottomAppBarRect);
             }
             else
             {
@@ -739,19 +818,20 @@ public sealed class DesktopBgService : IDisposable
             }
             else
             {
+                var (topAppBarRect, bottomAppBarRect) = _appBars.GetGrantedRects(id);
                 surf.LastBarKey = surf.LastSnapshot.ComputeBarRenderKey(minute);
-                surf.Bar.UpdateSnapshot(surf.LastSnapshot, disp.WorkArea, disp.Dpi, hiddenByFullscreen: false, forceRepaint: true);
+                surf.Bar.UpdateSnapshot(surf.LastSnapshot, disp.WorkArea, disp.Dpi, hiddenByFullscreen: false, forceRepaint: true, topAppBarRect: topAppBarRect, bottomAppBarRect: bottomAppBarRect);
                 string hk = surf.LastSnapshot.ComputeHeaderBarRenderKey();
                 if (hk.Length > 0)
                 {
                     surf.LastHeaderBarKey = hk;
-                    surf.HeaderBar.UpdateSnapshot(surf.LastSnapshot, disp.WorkArea, disp.Dpi, hiddenByFullscreen: false, forceRepaint: true);
+                    surf.HeaderBar.UpdateSnapshot(surf.LastSnapshot, disp.WorkArea, disp.Dpi, hiddenByFullscreen: false, forceRepaint: true, topAppBarRect: topAppBarRect, bottomAppBarRect: bottomAppBarRect);
                 }
                 string bk = surf.LastSnapshot.ComputeHeaderBandRenderKey();
                 if (bk.Length > 0)
                 {
                     surf.LastHeaderBandKey = bk;
-                    surf.HeaderBand.UpdateSnapshot(surf.LastSnapshot, disp.WorkArea, disp.Dpi, hiddenByFullscreen: false, forceRepaint: true);
+                    surf.HeaderBand.UpdateSnapshot(surf.LastSnapshot, disp.WorkArea, disp.Dpi, hiddenByFullscreen: false, forceRepaint: true, topAppBarRect: topAppBarRect, bottomAppBarRect: bottomAppBarRect);
                 }
             }
         }
@@ -787,9 +867,14 @@ public sealed class DesktopBgService : IDisposable
     {
         _enabled = false;
         _clockTimer?.Stop();
+        bool removed = _appBars.RemoveAll();
         foreach (var surf in _surfaces.Values)
         {
             surf.HideAll();
+        }
+        if (removed)
+        {
+            WorkAreaChanged?.Invoke();
         }
         DiagnosticLog?.Invoke("DesktopBgService: disabled (surfaces hidden).");
     }
@@ -882,6 +967,7 @@ public sealed class DesktopBgService : IDisposable
         _clockTimer?.Stop();
         _clockTimer?.Dispose();
         _clockTimer = null;
+        _appBars.Dispose();
         foreach (var surf in _surfaces.Values)
         {
             surf.Dispose();

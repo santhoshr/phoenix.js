@@ -547,6 +547,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
     hudVisible: true,
     desktopBg: isLinux(),
     bgWallpaper: false,
+    winosAppbar: true,
     hlwmTheme: "default",
     fnwmTheme: "newviolet",
     dynamicThemeSource: "auto",
@@ -785,6 +786,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
   }
   function computeNotionTopReservation(screenState, svf, scale, scr) {
     if (!STATE.fakeNotionWM) return 0;
+    if (isWindows() && STATE.winosAppbar && STATE.desktopBg) return 0;
     const rawPad = screenState.physicalPad;
     const headerTop = Math.max(0, Math.round(rawPad?.headerTop || 0));
     const headerBottom = Math.max(0, Math.round(rawPad?.headerBottom || 0));
@@ -802,6 +804,7 @@ tell application "System Events" to tell appearance preferences to get dark mode
   }
   function computeHlwmTopBarReservation(screenState, svf, scale, scr) {
     if (STATE.fakeNotionWM || !STATE.desktopBg) return 0;
+    if (isWindows() && STATE.winosAppbar) return 0;
     const rawPad = screenState.physicalPad;
     const barTop = Math.max(0, Math.round(rawPad?.barTop || 0));
     const barBottom = Math.max(0, Math.round(rawPad?.barBottom || 0));
@@ -814,10 +817,11 @@ tell application "System Events" to tell appearance preferences to get dark mode
     const { physicalBox } = getEffectiveMonitorBoxes(screenState);
     const rawPad = screenState.physicalPad;
     const scale = scr ? getScreenScale(scr) : getScreenScaleById(screenState.screenId);
+    const winAppbarActive = isWindows() && STATE.winosAppbar && STATE.desktopBg;
     const barTop = Math.max(0, Math.round(rawPad?.barTop || 0));
     const barBottom = Math.max(0, Math.round(rawPad?.barBottom || 0));
-    const barExtra = (barTop > 0 ? Math.ceil(barTop * scale) : 0) + (barBottom > 0 ? Math.ceil(barBottom * scale) : 0);
-    const bottomBarH = STATE.fakeNotionWM && STATE.desktopBg ? Math.max(16, Math.ceil(18 * scale)) : 0;
+    const barExtra = winAppbarActive ? 0 : (barTop > 0 ? Math.ceil(barTop * scale) : 0) + (barBottom > 0 ? Math.ceil(barBottom * scale) : 0);
+    const bottomBarH = STATE.fakeNotionWM && STATE.desktopBg && !winAppbarActive ? Math.max(16, Math.ceil(18 * scale)) : 0;
     const notionTop = computeNotionTopReservation(screenState, svf, scale, scr);
     const hlwmTopBar = computeHlwmTopBarReservation(screenState, svf, scale, scr);
     const hlwmTop = Math.max(hlwmTopBar, (rawPad?.top || 0) + barExtra);
@@ -2745,6 +2749,7 @@ else:
       hudVisible: STATE.hudVisible,
       desktopBg: STATE.desktopBg,
       bgWallpaper: STATE.bgWallpaper,
+      winosAppbar: STATE.winosAppbar,
       hlwmTheme: STATE.hlwmTheme,
       fnwmTheme: STATE.fnwmTheme,
       dynamicThemeSource: STATE.dynamicThemeSource,
@@ -2791,6 +2796,9 @@ else:
       }
       if (typeof stored.bgWallpaper === "boolean") {
         STATE.bgWallpaper = stored.bgWallpaper;
+      }
+      if (typeof stored.winosAppbar === "boolean") {
+        STATE.winosAppbar = stored.winosAppbar;
       }
       if (isValidHlwmTheme(stored.hlwmTheme)) {
         STATE.hlwmTheme = stored.hlwmTheme;
@@ -2887,6 +2895,7 @@ else:
     STATE.hudVisible = true;
     STATE.desktopBg = isLinux();
     STATE.bgWallpaper = false;
+    STATE.winosAppbar = true;
     STATE.hlwmTheme = "default";
     STATE.fnwmTheme = "newviolet";
     STATE.dynamicThemeSource = "auto";
@@ -4455,7 +4464,7 @@ else:
       sessionHeaderQueued = true;
       const mode = STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm";
       chunk = `
-===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-29 20:35"} =====
+===== session ${mode} ${(/* @__PURE__ */ new Date()).toString()} build=${"2026-12-31 11:22"} =====
 ` + chunk;
     }
     const script = [
@@ -11370,6 +11379,7 @@ else:
         screen: scr.identifier(),
         mode: isNotion ? "notion" : "hlwm",
         bgWallpaper: Boolean(STATE.bgWallpaper),
+        winosAppbar: Boolean(STATE.winosAppbar),
         themeName: activeTheme.name,
         theme: activeTheme,
         tabBarHeight: isNotion ? NOTION_TAB_STRIP_HEIGHT : HLWM_TITLE_BAR_HEIGHT,
@@ -19591,6 +19601,36 @@ else:
       }
     },
     {
+      name: "winos-appbar",
+      options: "<on|off|toggle>",
+      defaultKeys: "none",
+      desc: "Reserve Windows OS work area via SHAppBarMessage for workspace/header bars (default: on)",
+      resolve: (arg) => {
+        const raw = (arg || "").trim().toLowerCase();
+        if (raw !== "" && raw !== "toggle" && raw !== "on" && raw !== "off" && raw !== "true" && raw !== "false") {
+          return null;
+        }
+        return () => {
+          if (raw === "" || raw === "toggle") {
+            STATE.winosAppbar = !STATE.winosAppbar;
+          } else {
+            STATE.winosAppbar = raw === "on" || raw === "true";
+          }
+          saveUserPrefs();
+          const scr = currentScreen();
+          if (scr) {
+            applyLayout(scr, { forceResize: true, raiseAll: false, raiseActive: true, focusActive: false });
+          } else {
+            renderPersistentHUD(scr);
+          }
+          notifyToast(
+            `Windows OS AppBar: ${STATE.winosAppbar ? "ON (OS work area reserved)" : "OFF (WM-only padding)"}`,
+            1.2
+          );
+        };
+      }
+    },
+    {
       name: "theme",
       options: "<name|dynamic|next|prev|default>",
       defaultKeys: "none",
@@ -23169,6 +23209,11 @@ else:
       off: "Use solid theme desktop backdrop color (default)",
       toggle: "Toggle desktop wallpaper visibility on/off"
     },
+    "winos-appbar": {
+      on: "Reserve Windows OS work area via SHAppBarMessage for workspace/header bars (default)",
+      off: "Use WM-only monitor padding without reserving Windows OS work area",
+      toggle: "Toggle Windows OS AppBar work-area reservation on/off"
+    },
     theme: {
       next: "Cycle to next theme for the active WM mode",
       prev: "Cycle to previous theme for the active WM mode",
@@ -23264,6 +23309,8 @@ else:
         return STATE.floatPlacement;
       case "wallpaper":
         return STATE.bgWallpaper ? "on" : "off";
+      case "winos-appbar":
+        return STATE.winosAppbar ? "on" : "off";
       case "theme":
         if (STATE.fakeNotionWM) {
           return STATE.fnwmTheme === "dynamic" ? `dynamic (${STATE.dynamicThemeSource})` : `look_${STATE.fnwmTheme}`;
@@ -26930,7 +26977,7 @@ ${pct}${padLine}`;
     const tSyncMs = Date.now() - tSync0;
     const tPostSyncScheduled = Date.now();
     STATE.startupDebugLog = [
-      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-29 20:35"}`,
+      `[Phoenix Startup Debug] mode=${STATE.fakeNotionWM ? "fakeNotionWM" : "herbstluftwm"} keys=${STATE.managedKeys.length}+${STATE.masterKeys.length} build=${"2026-12-31 11:22"}`,
       `scriptLoad=${tScriptMs}ms (registerEvents=${tEvMs}ms, registerKeys=${tKeyMs}ms)`,
       `firstTimerDelay=${tFirstTimerDelayMs}ms (expected ~50ms) | syncExistingWindows=${tSyncMs}ms`,
       syncReport

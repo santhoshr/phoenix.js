@@ -425,7 +425,14 @@ public sealed class TopBarForm : Form
         return Math.Max(16, (int)Math.Ceiling(LogicalHeight * scale));
     }
 
-    public void UpdateSnapshot(LiveHudSnapshot snapshot, Rectangle monitorWorkArea, uint dpi, bool hiddenByFullscreen = false, bool forceRepaint = false)
+    public void UpdateSnapshot(
+        LiveHudSnapshot snapshot,
+        Rectangle monitorWorkArea,
+        uint dpi,
+        bool hiddenByFullscreen = false,
+        bool forceRepaint = false,
+        Rectangle? topAppBarRect = null,
+        Rectangle? bottomAppBarRect = null)
     {
         _snapshot = snapshot;
         float scale = Math.Max(1.0f, dpi / 96.0f);
@@ -451,10 +458,14 @@ public sealed class TopBarForm : Form
                     : 0;
         int rowH = ComputeBarHeight(dpi);
         int barH = rowH * (HeaderOnly && !BandOnly ? snapshot.HeaderBarRows : 1) + padTop + padBottom;
-        int barTop = (!HeaderOnly && snapshot.IsNotionMode)
-            ? (monitorWorkArea.Bottom - barH)
-            : monitorWorkArea.Top + (BandOnly ? rowH + hdrTop : 0);
-        var bounds = new Rectangle(monitorWorkArea.Left, barTop, monitorWorkArea.Width, barH);
+        bool isBottomBar = !HeaderOnly && snapshot.IsNotionMode;
+        Rectangle anchorRect = isBottomBar
+            ? (bottomAppBarRect is { Height: > 0, Width: > 0 } botRect ? botRect : monitorWorkArea)
+            : (topAppBarRect is { Height: > 0, Width: > 0 } topRect ? topRect : monitorWorkArea);
+        int barTop = isBottomBar
+            ? (anchorRect.Bottom - barH)
+            : anchorRect.Top + (BandOnly ? rowH + hdrTop : 0);
+        var bounds = new Rectangle(anchorRect.Left, barTop, anchorRect.Width, barH);
         bool boundsChanged = _targetBounds != bounds;
         _targetBounds = bounds;
 

@@ -2128,6 +2128,36 @@ export const KEYBIND_ACTIONS: KeybindActionDef[] = [
     },
   },
   {
+    name: 'winos-appbar',
+    options: '<on|off|toggle>',
+    defaultKeys: 'none',
+    desc: 'Reserve Windows OS work area via SHAppBarMessage for workspace/header bars (default: on)',
+    resolve: (arg) => {
+      const raw = (arg || '').trim().toLowerCase();
+      if (raw !== '' && raw !== 'toggle' && raw !== 'on' && raw !== 'off' && raw !== 'true' && raw !== 'false') {
+        return null;
+      }
+      return () => {
+        if (raw === '' || raw === 'toggle') {
+          STATE.winosAppbar = !STATE.winosAppbar;
+        } else {
+          STATE.winosAppbar = raw === 'on' || raw === 'true';
+        }
+        saveUserPrefs();
+        const scr = currentScreen();
+        if (scr) {
+          applyLayout(scr, { forceResize: true, raiseAll: false, raiseActive: true, focusActive: false });
+        } else {
+          renderPersistentHUD(scr);
+        }
+        notifyToast(
+          `Windows OS AppBar: ${STATE.winosAppbar ? 'ON (OS work area reserved)' : 'OFF (WM-only padding)'}`,
+          1.2
+        );
+      };
+    },
+  },
+  {
     name: 'theme',
     options: '<name|dynamic|next|prev|default>',
     defaultKeys: 'none',

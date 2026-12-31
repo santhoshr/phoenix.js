@@ -1048,6 +1048,7 @@ function publishLiveHudSnapshot(scr: Screen, ss: ReturnType<typeof getScreenStat
       screen: scr.identifier(),
       mode: isNotion ? 'notion' : 'hlwm',
       bgWallpaper: Boolean(STATE.bgWallpaper),
+      winosAppbar: Boolean(STATE.winosAppbar),
       themeName: activeTheme.name,
       theme: activeTheme,
       tabBarHeight: isNotion ? NOTION_TAB_STRIP_HEIGHT : HLWM_TITLE_BAR_HEIGHT,

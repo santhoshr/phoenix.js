@@ -3538,6 +3538,11 @@ const ACTION_OPTION_HELP: Record<string, Record<string, string>> = {
     off: 'Use solid theme desktop backdrop color (default)',
     toggle: 'Toggle desktop wallpaper visibility on/off',
   },
+  'winos-appbar': {
+    on: 'Reserve Windows OS work area via SHAppBarMessage for workspace/header bars (default)',
+    off: 'Use WM-only monitor padding without reserving Windows OS work area',
+    toggle: 'Toggle Windows OS AppBar work-area reservation on/off',
+  },
   theme: {
     next: 'Cycle to next theme for the active WM mode',
     prev: 'Cycle to previous theme for the active WM mode',
@@ -3634,6 +3639,8 @@ function getActionCurrentValue(name: string): string | null {
       return STATE.floatPlacement;
     case 'wallpaper':
       return STATE.bgWallpaper ? 'on' : 'off';
+    case 'winos-appbar':
+      return STATE.winosAppbar ? 'on' : 'off';
     case 'theme':
       if (STATE.fakeNotionWM) {
         return STATE.fnwmTheme === 'dynamic'
